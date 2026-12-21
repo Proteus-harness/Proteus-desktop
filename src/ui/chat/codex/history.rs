@@ -144,7 +144,6 @@ impl Chat {
                                 if anchor.is_some() { return Err(crate::agents::codex::Error::Protocol("Reading anchor is no longer in Codex history; use the latest-message button".into())); }
                                 return Ok((None, None));
                             }
-                            if page.next_cursor == cursor { return Err(crate::agents::codex::Error::Protocol("Codex history cursor did not advance".into())); }
                             cursor = page.next_cursor;
                         }
                     }

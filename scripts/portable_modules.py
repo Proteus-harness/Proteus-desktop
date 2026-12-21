@@ -80,7 +80,10 @@ def verify_hooks(portable, *, required=False):
         if not with_adapter:
             return  # A standalone worker doesn't require the Claude adapter.
         member(adapter / "LICENSE")
-        member(adapter / "src/entry.mjs")
+        # The two entry points import these adapter siblings. An otherwise
+        # complete retained bundle cannot start the hooks without them.
+        for name in ("entry.mjs", "config.mjs", "matcher.mjs", "sdk.mjs"):
+            member(adapter / "src" / name)
         if (adapter / "tests/worker.test.mjs").is_file():
             member(root / "share" / HOOK_WIRE_FIXTURE)
         pin = json.loads(member(adapter / "sdk-pin.json").read_text(encoding="utf-8"))

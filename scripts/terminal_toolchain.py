@@ -8,6 +8,7 @@ files. Existing Cargo/Zig caches are retained.
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import hashlib
 import fcntl
 import json
@@ -53,16 +54,24 @@ PACKAGES = [
 ]
 
 
-def download(url: str, destination: Path, sha256: str | None = None) -> str:
+def download(url: str, destination: Path, sha256: str | None = None, *, offline: bool = False) -> str:
+    if destination.exists():
+        digest = file_sha256(destination)
+        if not sha256 or digest == sha256:
+            return digest
+        if offline:
+            raise RuntimeError(f"{destination}: SHA256 mismatch: {digest}")
+    elif offline:
+        raise RuntimeError(f"Offline Ghostty toolchain cache is missing {destination}; prepare it once online")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if not destination.exists():
-        import urllib.request
+    import urllib.request
 
-        with staged_file(destination, prefix=".zig-download.") as temporary:
-            with urllib.request.urlopen(url, timeout=60) as response, temporary.open("wb") as output:
-                shutil.copyfileobj(response, output)
-            if sha256 and (digest := file_sha256(temporary)) != sha256:
-                raise RuntimeError(f"{url}: SHA256 mismatch: {digest}")
+    # Keep the old cache entry until the entire replacement is verified.
+    with staged_file(destination, prefix=".zig-download.") as temporary:
+        with urllib.request.urlopen(url, timeout=60) as response, temporary.open("wb") as output:
+            shutil.copyfileobj(response, output)
+        if sha256 and (digest := file_sha256(temporary)) != sha256:
+            raise RuntimeError(f"{url}: SHA256 mismatch: {digest}")
     digest = file_sha256(destination)
     if sha256 and digest != sha256:
         raise RuntimeError(f"{destination}: SHA256 mismatch: {digest}")
@@ -99,12 +108,23 @@ def flatten_archive(source: Path, destination: Path) -> None:
                 continue
             contents = archive.extractfile(member) if member.isfile() else None
             member.name = "/".join(parts[1:])
+            # tarfile otherwise writes the original PAX path over the new name.
+            member.pax_headers.pop("path", None)
             output.addfile(member, contents)
 
 
+_ZIG_METADATA_TIMEOUT = 15
+
+
 def _zig_stdout(zig: str, environ: dict[str, str], *args: str) -> str:
-    return subprocess.run([zig, *args], env=environ, check=True,
-                          capture_output=True, text=True).stdout
+    # These local queries must not hold the shared prepare lock indefinitely.
+    # Fetch processes consume packages and have no metadata-query deadline.
+    timeout = _ZIG_METADATA_TIMEOUT if args in (("version",), ("env",)) else None
+    try:
+        return subprocess.run([zig, *args], env=environ, check=True,
+                              capture_output=True, encoding="utf-8", timeout=timeout).stdout
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"Zig {args[0]} timed out after {timeout}s: {zig}") from error
 
 
 def fingerprint(path: Path) -> list[int]:
@@ -128,6 +148,8 @@ def receipt_valid(receipt: object, specification: dict) -> bool:
 
 def _prepare_locked(tools: Path, environ: dict[str, str] | None) -> dict[str, str]:
     environment = dict(os.environ if environ is None else environ)
+    offline = environment.get("CARGO_NET_OFFLINE", "").lower() in ("1", "true", "yes", "on")
+    fetch = partial(download, offline=True) if offline else download
     explicit = environment.get("ZIG")
     zig = explicit or shutil.which("zig", path=environment.get("PATH"))
     verified = None
@@ -142,7 +164,7 @@ def _prepare_locked(tools: Path, environ: dict[str, str] | None) -> dict[str, st
         if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
             raise RuntimeError(f"Install Zig {ZIG_VERSION} and set ZIG for this platform")
         archive = tools / ZIG_ARCHIVE
-        download(ZIG_URL, archive, ZIG_SHA256)
+        fetch(ZIG_URL, archive, ZIG_SHA256)
         binary = tools / ZIG_DISTRIBUTION / "zig"
         # The binary path already exists while tar is still writing its bytes.
         # Only a completed extraction may be reused on the next build.
@@ -189,7 +211,7 @@ def _prepare_locked(tools: Path, environ: dict[str, str] | None) -> dict[str, st
         # nor the flattened archive may be reused across a different source pin.
         pin = hashlib.sha256(json.dumps([url, expected]).encode()).hexdigest()
         archive = tools / "ghostty-deps" / pin / f"{name}.tar.gz"
-        digest = download(url, archive)
+        digest = fetch(url, archive)
         flat = archive.with_name(f"{name}-flat.tar.gz")
         # The flattened file is only a transport to Zig. In particular, an
         # older derived archive can't attest to the raw bytes just hashed.

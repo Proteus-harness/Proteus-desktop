@@ -30,6 +30,14 @@ impl ContextRequests {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    /// A stopped Core cannot supply usage for the replacement connection.
+    /// Keep the generation monotonic so queued replies cannot use its slot.
+    pub fn retire_connection(&mut self) {
+        self.invalidate();
+        self.in_flight = None;
+        self.pending = false;
+    }
+
     /// Called for success and failure; neither may leave the slot occupied.
     pub fn finish(&mut self, generation: u64) -> Completion {
         if self.in_flight != Some(generation) {
@@ -68,6 +76,21 @@ mod tests {
         assert!(completed.apply);
         assert!(completed.next.is_none());
         assert!(requests.in_flight.is_none());
+    }
+
+    #[test]
+    fn retiring_core_releases_pending_reads_without_accepting_old_replies() {
+        let mut requests = ContextRequests::default();
+        let old = requests.request().unwrap();
+        assert!(requests.request().is_none());
+
+        requests.retire_connection();
+        let replacement = requests.request().unwrap();
+        assert_ne!(old, replacement);
+        let obsolete = requests.finish(old);
+        assert!(!obsolete.apply && obsolete.next.is_none());
+        let fresh = requests.finish(replacement);
+        assert!(fresh.apply && fresh.next.is_none());
     }
 
     #[test]

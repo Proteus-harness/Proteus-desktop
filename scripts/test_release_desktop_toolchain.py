@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import cargo_binary
 import desktop_toolchain
@@ -113,8 +113,11 @@ other = []
         ]))
         environment = {"ZIG": "/custom/zig", "CARGO_TARGET_DIR": "/cache with spaces"}
         previous = dict(os.environ)
-        with patch.object(cargo_binary.subprocess, "run",
-                          return_value=subprocess.CompletedProcess([], 0, stdout)) as run, \
+        child = MagicMock()
+        child.__enter__.return_value = child
+        child.stdout = io.StringIO(stdout)
+        child.wait.return_value = 0
+        with patch.object(cargo_binary.subprocess, "Popen", return_value=child) as run, \
              contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cargo_binary.build_binary(self.root, "proteus-native", "proteus-native",
                              [], self.root / "Cargo.toml", environ=environment), output)

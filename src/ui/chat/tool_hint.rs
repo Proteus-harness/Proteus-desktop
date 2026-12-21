@@ -134,6 +134,7 @@ fn prefix_end(text: &str, chars: usize) -> usize {
 struct Preview {
     text: String,
     remaining: usize,
+    clipped: bool,
     nodes: usize,
 }
 impl Preview {
@@ -141,10 +142,11 @@ impl Preview {
         let mut out = Self {
             text: String::new(),
             remaining: limit,
+            clipped: false,
             nodes: 24,
         };
         write(&mut out);
-        if out.remaining == 0 && limit > 0 {
+        if out.clipped && limit > 0 {
             out.text.pop();
             out.text.push('…');
         }
@@ -152,10 +154,12 @@ impl Preview {
     }
 
     fn push(&mut self, text: &str) {
-        for ch in text.chars().take(self.remaining) {
+        let mut chars = text.chars();
+        for ch in chars.by_ref().take(self.remaining) {
             self.text.push(ch);
             self.remaining -= 1;
         }
+        self.clipped |= chars.next().is_some();
     }
     fn node(&mut self, depth: usize) -> bool {
         if self.remaining == 0 {

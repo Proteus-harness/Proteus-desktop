@@ -38,6 +38,21 @@ impl Target {
         )
     }
 
+    /// A task link and catalog row may encode different hints for the same
+    /// saved session. Return the retained tab's exact address, never rekey it.
+    pub fn retained_id<'a>(&self, layout: &'a crate::tabs::TabLayout) -> Option<&'a str> {
+        layout
+            .panes()
+            .into_iter()
+            .flat_map(|pane| pane.tabs.iter())
+            .find(|id| {
+                Self::parse(id).is_some_and(|shown| {
+                    shown.owner == self.owner && shown.session == self.session
+                })
+            })
+            .map(String::as_str)
+    }
+
     pub fn parse(id: &str) -> Option<Self> {
         let target: Self = serde_json::from_str(id.strip_prefix(PREFIX)?).ok()?;
         (crate::tabs::chat_key(&target.owner).is_some()
@@ -125,6 +140,27 @@ impl Chat {
         // The first actual paint loads the saved tail. No pump, resume,
         // config/model request, runtime or composer contribution is started.
         chat
+    }
+
+    /// Keep the same saved document and viewport across a managed Core restart.
+    /// Its next visible paint can refresh; parked documents remain passive.
+    pub(in crate::ui) fn rebind_readonly_core(
+        &mut self,
+        previous: u64,
+        api: &Api,
+        cx: &mut Context<Self>,
+    ) {
+        if self.core_connection() != Some(previous) || api.connection_id() == previous {
+            return;
+        }
+        let Some(binding) = &mut self.readonly else {
+            return;
+        };
+        self.api = Some(api.clone());
+        self.history.retire_read_connection();
+        binding.error = None;
+        binding.dirty = true;
+        cx.notify();
     }
 
     pub(in crate::ui) fn readonly_target(&self) -> Option<&Target> {
@@ -430,6 +466,58 @@ mod tests {
         };
         assert_eq!(Target::parse(&target.id()), Some(target));
         assert!(Target::parse("subagent:00000000-0000-0000-0000-000000000019").is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_rebound_saved_document_keeps_its_identity_but_not_the_old_read_slot() {
+        let mut cx = ::gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let old = Api::new("http://127.0.0.1:1", "fixture-old");
+        let new = Api::new("http://127.0.0.1:2", "fixture-new");
+        let another = Api::new("http://127.0.0.1:3", "fixture-unrelated");
+        cx.add_empty_window().update(|window, cx| {
+            let parent = crate::tabs::chat(std::path::Path::new("/saved/parent"));
+            let target = Target {
+                owner: parent.clone(),
+                parent,
+                child_thread_id: None,
+                session: AppSubagentSession {
+                    session_id: uuid::Uuid::from_u128(2),
+                    session_dir: "/saved/child".into(),
+                },
+            };
+            let document = target.id();
+            let chat = cx.new(|cx| {
+                Chat::saved_subagent(
+                    old.clone(),
+                    WeakEntity::new_invalid(),
+                    &document,
+                    target,
+                    Some("completed".into()),
+                    window,
+                    cx,
+                )
+            });
+            chat.update(cx, |chat, cx| {
+                let before = chat.begin_history_request(true).unwrap();
+                chat.rebind_readonly_core(another.connection_id(), &new, cx);
+                assert_eq!(chat.core_connection(), Some(old.connection_id()));
+                assert!(chat.history.read_in_flight());
+
+                chat.rebind_readonly_core(old.connection_id(), &new, cx);
+                assert_eq!(chat.core_connection(), Some(new.connection_id()));
+                assert_eq!(chat.readonly_target().unwrap().id(), document);
+                assert!(!chat.history.read_in_flight());
+                assert!(chat._pump.is_none() && chat.composer_host.is_none());
+                let after = chat.begin_history_request(false).unwrap();
+                assert_ne!(before, after);
+                assert!(!chat.finish_history_request(before, cx));
+                assert!(chat.finish_history_request(after, cx));
+            });
+        });
     }
 
     #[::core::prelude::v1::test]

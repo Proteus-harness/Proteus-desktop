@@ -4,29 +4,22 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
-use proteus_contracts::app_protocol::AppSessionActivityStatus;
 
 use super::extensions::OpenDocument;
 use super::prefs;
 use super::workspace::Workspace;
+use crate::attention::Attention;
 use crate::notify;
 use crate::preferences::Notifications;
-
-impl Global for crate::attention::Tracker {}
 
 impl Workspace {
     pub(super) fn attend(
         &mut self,
+        connection: u64,
         dir: &Path,
-        status: AppSessionActivityStatus,
+        attention: Attention,
         cx: &mut Context<Self>,
     ) {
-        let Some(attention) = cx
-            .default_global::<crate::attention::Tracker>()
-            .observe(dir, status)
-        else {
-            return;
-        };
         let wanted = prefs::current(cx).notifications == Notifications::Background;
         if !wanted || cx.active_window().is_some() {
             return;
@@ -38,8 +31,12 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             if opened.recv().await.is_ok() {
                 let _ = cx.update_window(handle, |_, window, cx| {
-                    window.activate_window();
-                    this.update(cx, |this, cx| show_chat(this, dir, window, cx))
+                    this.update(cx, |this, cx| {
+                        if this.has_core_connection(connection) {
+                            window.activate_window();
+                            show_chat(this, dir, window, cx);
+                        }
+                    })
                 });
             }
         })

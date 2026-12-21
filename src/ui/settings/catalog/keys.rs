@@ -94,8 +94,7 @@ impl SettingsView {
     fn step_catalog(&mut self, offset: isize, cx: &mut Context<Self>) {
         let installed = &prefs::current(cx).catalogs.installed;
         let shown: Vec<_> = if self.catalog_browsing() {
-            self.filter_catalog_items(self.iter_catalog_items(installed, None))
-                .collect()
+            self.shown_catalog_items(installed).collect()
         } else {
             let (updates, installed) = overview_rows(self.iter_catalog_items(installed, None));
             updates.into_iter().chain(installed).collect()

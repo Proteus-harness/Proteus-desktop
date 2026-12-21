@@ -52,6 +52,11 @@ def environment(inherited):
             if value:
                 result[name] = result[name.upper()] = value
         ignored = setting(SCHEMA, "ignore-hosts") or []
+    # An explicit '*' already includes loopback and must stay a standalone value.
+    explicit_bypass = result.get("no_proxy", result.get("NO_PROXY", ""))
+    if explicit_bypass.strip() == "*":
+        result["no_proxy"] = result["NO_PROXY"] = "*"
+        return result
     # The owned app-server and stdio processes must still reach loopback directly.
     bypass = [result.get("no_proxy", ""), result.get("NO_PROXY", ""), *ignored,
               "localhost", "127.0.0.1", "::1"]

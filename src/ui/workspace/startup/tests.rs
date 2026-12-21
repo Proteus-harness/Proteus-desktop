@@ -262,6 +262,7 @@ fn fresh_codex_launch_creates_own_thread_without_choosing_other_clients_history(
     assert!(boot.api.is_none());
     assert_eq!(boot.codex_opened[0].metadata.id, "opaque:own-new");
     assert!(boot.codex.is_some());
+    assert_eq!(boot.codex_models[0].model, "fixture-model");
 }
 
 #[test]
@@ -278,6 +279,7 @@ fn failed_codex_thread_is_local_and_does_not_create_a_replacement_thread() {
     assert!(boot.codex.is_some());
     assert!(boot.codex_opened.is_empty());
     assert_eq!(boot.codex_failed.len(), 1);
+    assert!(boot.codex_models.is_empty());
     assert_eq!(boot.codex_failed[0].0, "codex:opaque:missing");
     assert!(boot.codex_failed[0].1.contains("synthetic missing thread"));
 }
@@ -298,6 +300,7 @@ fn missing_codex_thread_preserves_healthy_split_restoration() {
     assert_eq!(boot.codex_opened.len(), 1);
     assert_eq!(boot.codex_opened[0].metadata.id, "opaque:healthy");
     assert_eq!(boot.codex_failed.len(), 1);
+    assert_eq!(boot.codex_models[0].model, "fixture-model");
 }
 
 #[test]
@@ -480,7 +483,11 @@ for line in sys.stdin:
     elif method=='thread/items/list':
         assert p['threadId'] in expected and p['limit']==50 and p['sortDirection']=='desc'
         result={'data':[],'nextCursor':None}
-    elif method=='model/list': result={'data':[],'nextCursor':None}
+    elif method=='model/list':
+        if fail and expected and all('missing' in thread for thread in expected):
+            print(json.dumps({'id':msg['id'],'error':{'code':-32000,'message':'unused model catalog failed'}}),flush=True)
+            continue
+        result={'data':[{'id':'fixture','model':'fixture-model'}],'nextCursor':None}
     elif method=='thread/unsubscribe': result={}
     else: raise AssertionError('Unexpected startup method: '+method)
     print(json.dumps({'id':msg['id'],'result':result}),flush=True)

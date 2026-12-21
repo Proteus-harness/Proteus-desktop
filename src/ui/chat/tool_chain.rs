@@ -128,7 +128,7 @@ pub(super) fn render_chain_header(
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.chat_secondary_foreground;
-    let summary = summary::summarize(entries);
+    let summary = summary::summarize(entries, connected);
     let status = summary.status;
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))

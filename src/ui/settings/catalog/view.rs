@@ -80,27 +80,47 @@ impl SettingsView {
         let installed = &prefs::current(cx).catalogs.installed;
         let browsing = self.catalog_browsing();
         let target = details.filter(|_| phase > 0.).map(|pane| pane.key.as_ref());
-        // Keep closing details alive, but count only updates reachable
-        // in the active tab, source and search.
-        let mut empty = true;
+        // The list and its count share the query-first iterator. Update
+        // rows are visible in every show mode.
+        let empty = !self
+            .catalogs
+            .loaded
+            .iter()
+            .any(|(_, catalog)| !catalog.entries.is_empty());
         let mut updates = 0;
         let mut selected = None;
-        let items = self.iter_catalog_items(installed, None).inspect(|item| {
-            empty = false;
-            updates +=
-                usize::from(item.status == Status::Update && self.matches_catalog_query(item));
+        let mut observe = |item| {
+            let item: Item = item;
+            updates += usize::from(item.status == Status::Update);
             if selected.is_none()
                 && target.is_some_and(|(source, id)| item.key() == (source, id.as_str()))
             {
-                selected = Some(*item);
+                selected = Some(item);
             }
-        });
+        };
         let (overview, shown) = if browsing {
-            let shown = self.filter_catalog_items(items).count();
+            let shown = self.shown_catalog_items(installed).fold(0, |count, item| {
+                observe(item);
+                count + 1
+            });
             (Overview::default(), shown)
         } else {
-            (Overview::new(items), 0)
+            (
+                Overview::new(
+                    self.iter_catalog_items(installed, None)
+                        .inspect(|item| observe(*item)),
+                ),
+                0,
+            )
         };
+        // Details may be closing or outside the list filter. Only resolve
+        // their exact key separately if the scan did not already find it.
+        let selected = selected.or_else(|| {
+            target.and_then(|(source, id)| {
+                self.iter_catalog_items(installed, Some((source, id)))
+                    .next()
+            })
+        });
         let selected = selected.as_ref();
         let loading = &self.catalogs.loading;
         let width = self.catalogs.width.clone();
@@ -165,7 +185,7 @@ impl SettingsView {
                         cx.processor(move |this, range: Range<usize>, _, cx| {
                             let installed = &prefs::current(cx).catalogs.installed;
                             let profile = this.profile_blocked();
-                            this.filter_catalog_items(this.iter_catalog_items(installed, None))
+                            this.shown_catalog_items(installed)
                                 .skip(range.start)
                                 .take(range.len())
                                 .map(|item| {

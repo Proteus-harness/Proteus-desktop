@@ -7,7 +7,7 @@ use proteus_contracts::contracts::{
     UserInputAnswer, UserInputQuestion, UserInputRequest, UserInputResponse,
 };
 
-use super::Chat;
+use super::{Chat, question_card::QuestionControl};
 use crate::ui::kit;
 
 /// The dock supplies the first question; the card supplies its current page.
@@ -147,12 +147,19 @@ impl UserInputDrafts {
                 .masked(secret)
         });
         let request_id = request.to_owned();
+        let question_id = question.to_owned();
         let subscription = cx.subscribe_in(
             &input,
             window,
             move |chat, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => chat.next_question(&request_id, window, cx),
+                InputEvent::PressEnter { .. } => chat.control_shown_question(
+                    &request_id,
+                    &question_id,
+                    QuestionControl::Next,
+                    window,
+                    cx,
+                ),
                 _ => {}
             },
         );

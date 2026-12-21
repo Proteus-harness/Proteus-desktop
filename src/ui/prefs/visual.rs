@@ -297,7 +297,10 @@ fn load_selection(selection: WindowSelection, window: &mut Window, cx: &mut App)
         let (selection, agent, loaded) = load.await;
         let _ = handle.update(cx, |_, window, cx| {
             let state = cx.global_mut::<WindowVisualPreferences>();
-            if state.source_generation != generation {
+            // The current automatic source may already be installed. In
+            // that case switching back schedules no newer read, but a read
+            // started for the previous agent still cannot publish.
+            if state.source_generation != generation || (!manual && state.agent_path != agent) {
                 return;
             }
             if manual && state.agent_path != agent {

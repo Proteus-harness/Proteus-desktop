@@ -13,6 +13,7 @@ const NODE_WIDTH: f32 = 180.;
 const NODE_HEIGHT: f32 = 64.;
 
 type EdgeLine = (Point<f32>, Point<f32>, Hsla, bool, bool);
+type EdgeFrame = (Rc<Vec<EdgeLine>>, bool);
 
 fn paint_order(lines: &[EdgeLine], mixed: bool) -> impl Iterator<Item = &EdgeLine> {
     // Keep source order within each priority, with only one pass for uniform edges.
@@ -33,6 +34,7 @@ pub(super) struct Graph {
     offset: Point<Pixels>,
     zoom: f32,
     positions: HashMap<String, Point<f32>>,
+    edge_frame: Option<([Hsla; 2], EdgeFrame)>,
     drag: Option<Drag>,
     area: Rc<Cell<Option<Bounds<Pixels>>>>,
     fit: bool,
@@ -47,6 +49,7 @@ impl Graph {
             offset: point(px(0.), px(0.)),
             zoom: 1.,
             positions: HashMap::new(),
+            edge_frame: None,
             drag: None,
             area: Rc::default(),
             fit: true,
@@ -87,6 +90,7 @@ impl Graph {
         }
         self.nodes = nodes;
         self.edges = edges;
+        self.edge_frame = None;
         cx.notify();
     }
 
@@ -148,6 +152,20 @@ impl Graph {
         (lines, classes == 3)
     }
 
+    fn edge_frame(&mut self, border: Hsla, primary: Hsla) -> EdgeFrame {
+        // Pan and zoom change only the later viewport transform.
+        let key = [border, primary];
+        if let Some((colors, frame)) = &self.edge_frame
+            && *colors == key
+        {
+            return frame.clone();
+        }
+        let (lines, mixed) = self.edge_lines(border, primary);
+        let frame = (Rc::new(lines), mixed);
+        self.edge_frame = Some((key, frame.clone()));
+        frame
+    }
+
     fn zoom_at(&mut self, factor: f32, position: Option<Point<Pixels>>) {
         let Some(area) = self.area.get() else {
             return;
@@ -200,7 +218,7 @@ impl Render for Graph {
             theme.muted_foreground,
             theme.primary,
         );
-        let (lines, mixed) = self.edge_lines(border, primary);
+        let (lines, mixed) = self.edge_frame(border, primary);
         let area = self.area.clone();
         let view = cx.entity_id();
         let edges = canvas(
@@ -318,6 +336,7 @@ impl Render for Graph {
                         } else {
                             this.positions.insert(id.clone(), next);
                         }
+                        this.edge_frame = None;
                     }
                     None => return,
                 }

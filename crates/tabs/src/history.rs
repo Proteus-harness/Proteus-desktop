@@ -89,12 +89,33 @@ impl TabLayout {
     /// Takes the latest closed page that is still available. A tab already
     /// opened by another action is skipped rather than opened twice.
     pub fn take_closed(&mut self, available: impl Fn(&str) -> bool) -> Option<ClosedTab> {
-        while let Some(tab) = self.closed.pop_back() {
-            if !self.contains(&tab.id) && available(&tab.id) {
-                return Some(tab);
+        self.take_closed_preserving(available, |_| false)
+    }
+
+    /// Skip unavailable pages, keeping ones whose availability is not yet known.
+    /// Their relative order and restore positions survive reopening an older page.
+    pub fn take_closed_preserving(
+        &mut self,
+        available: impl Fn(&str) -> bool,
+        deferred: impl Fn(&str) -> bool,
+    ) -> Option<ClosedTab> {
+        let mut waiting = Vec::new();
+        let selected = loop {
+            let Some(tab) = self.closed.pop_back() else {
+                break None;
+            };
+            if self.contains(&tab.id) {
+                continue;
             }
-        }
-        None
+            if available(&tab.id) {
+                break Some(tab);
+            }
+            if deferred(&tab.id) {
+                waiting.push(tab);
+            }
+        };
+        self.closed.extend(waiting.into_iter().rev());
+        selected
     }
 
     /// Restores the page after its document or session is ready. The old

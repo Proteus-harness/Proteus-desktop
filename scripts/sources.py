@@ -36,18 +36,39 @@ def _run_git(args, cwd):
 
 @contextmanager
 def source_checkout(destination, spec, *, run=_run_git):
-    """Yield (checkout, fresh), publishing a new checkout only after success."""
+    """Prepare one managed checkout at a time, publishing only a complete clone."""
+    import fcntl
+
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists():
-        yield destination, False
-        return
-    url = spec["url"]
-    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-        staged = Path(temporary) / "checkout"
-        run(["git", "init", "--quiet", "--object-format=sha1", staged], Path(temporary))
-        run(["git", "remote", "add", "origin", url], staged)
-        yield staged, True
-        staged.rename(destination)
+    # Keep this sibling inode after release: waiters and new builds must lock the same file.
+    lock_path = destination.parent / f".{destination.name}.checkout.lock"
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if destination.exists():
+            require_checkout_root(destination)
+            yield destination, False
+            return
+        url = spec["url"]
+        with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+            staged = Path(temporary) / "checkout"
+            run(["git", "init", "--quiet", "--object-format=sha1", staged], Path(temporary))
+            run(["git", "remote", "add", "origin", url], staged)
+            yield staged, True
+            staged.rename(destination)
+
+
+def require_checkout_root(path):
+    # Git may find an enclosing product checkout from an ordinary cache
+    # directory. Do not accidentally use that other working tree.
+    if path.is_dir():
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], cwd=path,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        actual = os.fsdecode(result.stdout.removesuffix(b"\n"))
+        if result.returncode == 0 and actual and Path(actual).resolve() == path.resolve():
+            return
+    raise SystemExit(f"Expected a managed Git checkout rooted at {path}; inspect it before retrying")
 
 
 def require_source_pin(name, spec):

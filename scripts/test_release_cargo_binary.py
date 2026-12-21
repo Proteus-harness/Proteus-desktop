@@ -12,7 +12,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from _fixture_source import load_file, write_advertised_protocol
 from _fixture_source import write_text_fixture
@@ -52,10 +52,13 @@ class CargoBinaryTests(unittest.TestCase):
         if finished:
             records = [*records, {"reason": "build-finished", "success": True}]
         stdout = raw if raw is not None else "\n".join(map(json.dumps, records)) + "\n"
-        result = subprocess.CompletedProcess(["cargo"], status, stdout)
-        self.run = Mock(return_value=result)
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = io.StringIO(stdout, newline=None)
+        process.wait.return_value = status
+        self.run = Mock(return_value=process)
         self.stderr = io.StringIO()
-        with patch.object(cargo_binary.subprocess, "run", self.run):
+        with patch.object(cargo_binary.subprocess, "Popen", self.run):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.stderr):
                 return cargo_binary.build_binary(
                     self.cwd, "proteus-core", "proteus", ["--release"], self.manifest,
@@ -90,8 +93,26 @@ class CargoBinaryTests(unittest.TestCase):
             "--bin", "proteus", "--message-format=json-render-diagnostics",
         ])
         self.assertEqual(kwargs, {
-            "cwd": self.cwd, "stdout": subprocess.PIPE, "encoding": "utf-8", "check": False,
+            "cwd": self.cwd, "stdout": subprocess.PIPE, "encoding": "utf-8",
         })
+
+    def test_pipe_interruption_kills_and_reaps_cargo(self):
+        class Interrupted:
+            def __iter__(self):
+                raise KeyboardInterrupt()
+
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = Interrupted()
+        with patch.object(cargo_binary.subprocess, "Popen", return_value=process):
+            with self.assertRaises(KeyboardInterrupt):
+                cargo_binary.build_binary(self.cwd, "proteus-core", "proteus", ["--release"], self.manifest)
+        process.kill.assert_called_once_with()
+        process.wait.assert_called_once_with()
+
+    def test_lone_carriage_return_keeps_existing_translation(self):
+        raw = "\r".join(map(json.dumps, [self.artifact(), {"reason": "build-finished", "success": True}]))
+        self.assertEqual(self.invoke([], raw=raw), self.output)
 
     def test_wrong_package_same_binary_name_rejected(self):
         with self.assertRaisesRegex(SystemExit, "exactly one"):

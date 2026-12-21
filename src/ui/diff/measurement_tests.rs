@@ -75,7 +75,7 @@ fn stable_diff_geometry_survives_until_a_disclosure_and_after_its_final_frame() 
         view.remeasure_disclosures(before_toggle, cx)
     });
     assert!(list.bounds_for_item(0).is_none());
-    assert!(list.bounds_for_item(1).is_none());
+    assert!(list.bounds_for_item(1).is_some(), "unrelated row stays measured");
 
     measure(&list, &rows, cx);
     let settled = Instant::now() + Duration::from_secs(60);
@@ -86,6 +86,7 @@ fn stable_diff_geometry_survives_until_a_disclosure_and_after_its_final_frame() 
         list.bounds_for_item(0).is_none(),
         "measure the final endpoint"
     );
+    assert!(list.bounds_for_item(1).is_some());
     measure(&list, &rows, cx);
     update(&view, cx, |view, cx| {
         view.remeasure_disclosures(settled, cx)
@@ -381,5 +382,40 @@ fn wide_diff_measurement_handles_replacement_and_matches_the_window_shaper() {
             assert_eq!(view.measured.get(0), expected);
             assert!(!view.measure_widths(font, size, window, cx));
         })
+    });
+}
+
+#[::core::prelude::v1::test]
+fn retained_file_disclosure_follows_its_path_not_the_old_visible_index() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::init(cx);
+        prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    cx.update(|window, cx| prefs::initialize_visual_window(window, cx));
+    let patch = |paths: &[&str]| {
+        Arc::new(
+            paths
+                .iter()
+                .map(|path| format!("diff --git a/{path} b/{path}\n@@ -1 +1 @@\n-old\n+new\n"))
+                .collect::<String>(),
+        )
+    };
+    let view = cx.update(|_, cx| {
+        cx.new(|cx| DiffView::new(patch(&["a.rs", "b.rs"]), Vec::new(), cx))
+    });
+
+    update(&view, cx, |view, cx| {
+        let drawn_file = view.files[0].clone();
+        view.set_document_patch(&patch(&["b.rs", "a.rs"]), &[], cx);
+        view.toggle_drawn_file(0, &drawn_file.path, false, cx);
+        assert!(view.folded.contains("a.rs"));
+        assert!(!view.folded.contains("b.rs"));
+
+        view.set_document_patch(&patch(&["b.rs"]), &[], cx);
+        view.toggle_drawn_file(0, &drawn_file.path, false, cx);
+        assert!(view.folded.is_empty());
     });
 }

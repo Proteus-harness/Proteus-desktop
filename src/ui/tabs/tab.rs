@@ -223,7 +223,7 @@ impl Workspace {
                     cx.new(|_| dragged.clone())
                 }
             })
-            .right_click_menu(move |popup, _, _| menu.build(popup, &workspace))
+            .right_click_menu(move |popup, _, cx| menu.build(popup, &workspace, cx))
             .trigger_style(StyleRefinement::default().h_full().flex_none())
     }
 }

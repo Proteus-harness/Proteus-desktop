@@ -18,7 +18,7 @@ pub(super) struct Request {
 
 #[derive(Default)]
 pub(super) struct Queue {
-    pub running: usize,
+    active: [Option<(u64, Key)>; MAX_RUNNING],
     pending: VecDeque<Request>,
     capacity_wakeup_needed: bool,
 }
@@ -57,25 +57,34 @@ impl Queue {
         }
     }
 
-    fn begin(&mut self) -> bool {
-        if self.running >= MAX_RUNNING {
-            return false;
-        }
-        self.running += 1;
-        true
+    fn next(&mut self) -> Option<Request> {
+        let free = self.active.iter().position(Option::is_none)?;
+        // An exact match may reuse the first worker's cache publication.
+        // Skip it for now without blocking unrelated thumbnails behind it.
+        let Some(index) = self.pending.iter().position(|request| {
+            request.owner.strong_count() > 0
+                && !self
+                    .active
+                    .iter()
+                    .flatten()
+                    .any(|(_, key)| key == &request.key)
+        }) else {
+            // No eligible job may mean there are dead waiters, not a full queue.
+            self.prune_pending();
+            return None;
+        };
+        let request = self.pending.remove(index)?;
+        self.active[free] = Some((request.ticket, request.key.clone()));
+        Some(request)
     }
 
-    fn next(&mut self) -> Option<Request> {
-        if self.running >= MAX_RUNNING {
-            return None;
-        }
-        while let Some(request) = self.pending.pop_front() {
-            if request.owner.strong_count() > 0 {
-                assert!(self.begin());
-                return Some(request);
-            }
-        }
-        None
+    fn finish(&mut self, ticket: u64) {
+        let slot = self
+            .active
+            .iter_mut()
+            .find(|active| active.as_ref().is_some_and(|(id, _)| *id == ticket))
+            .expect("thumbnail reservation must be active until completion");
+        *slot = None;
     }
 }
 
@@ -120,7 +129,7 @@ pub(super) fn drain(cx: &mut App) {
             .ok()
             .flatten();
         let Some(api) = input else {
-            SHARED.with(|shared| shared.borrow_mut().queue.running -= 1);
+            SHARED.with(|shared| shared.borrow_mut().queue.finish(request.ticket));
             continue;
         };
         cx.spawn(async move |cx| {
@@ -163,7 +172,7 @@ pub(super) fn drain(cx: &mut App) {
                     .ok();
                 // Retain the reservation through HTTP, decode, completed result
                 // and owner validation. Cancellation never frees an active worker.
-                SHARED.with(|shared| shared.borrow_mut().queue.running -= 1);
+                SHARED.with(|shared| shared.borrow_mut().queue.finish(request.ticket));
                 drain(cx);
             });
         })
@@ -202,19 +211,69 @@ mod tests {
         );
     }
 
+    fn queued(owner: &std::sync::Arc<()>, id: &str, ticket: u64) -> Request {
+        Request {
+            chat: WeakEntity::new_invalid(),
+            owner: std::sync::Arc::downgrade(owner),
+            key: Key {
+                connection: 1,
+                dir: "session".into(),
+                id: id.into(),
+                edge: 96,
+            },
+            ticket,
+        }
+    }
+
+    fn start_two(queue: &mut Queue, owner: &std::sync::Arc<()>) {
+        assert!(queue.push(queued(owner, "running one", 1)));
+        assert!(queue.push(queued(owner, "running two", 2)));
+        assert_eq!(queue.next().unwrap().ticket, 1);
+        assert_eq!(queue.next().unwrap().ticket, 2);
+        assert!(queue.next().is_none());
+    }
+
     #[::core::prelude::v1::test]
-    fn one_global_budget_covers_owners_and_stale_active_results() {
-        // Owner cancellation removes pending metadata, but an already admitted
-        // operation is released only after its actual result has been consumed.
+    fn exact_duplicates_wait_but_do_not_block_unrelated_previews() {
+        let first = std::sync::Arc::new(());
+        let waiting = std::sync::Arc::new(());
         let mut queue = Queue::default();
-        assert!(queue.begin()); // first owner
-        assert!(queue.begin()); // another owner
-        assert!(!queue.begin());
-        let _cancelled_owner = (); // cancellation intentionally does not decrement
-        assert!(!queue.begin());
-        queue.running -= 1; // first worker completes, even if its owner is gone
-        assert!(queue.begin());
-        assert_eq!(queue.running, MAX_RUNNING);
+        for (id, ticket) in [("a", 1), ("a", 2), ("b", 3), ("c", 4)] {
+            let owner = if ticket == 1 { &first } else { &waiting };
+            assert!(queue.push(queued(owner, id, ticket)));
+        }
+        assert_eq!(queue.next().unwrap().ticket, 1);
+        assert_eq!(queue.next().unwrap().ticket, 3);
+        assert!(queue.next().is_none());
+        queue.finish(3);
+        assert_eq!(queue.next().unwrap().ticket, 4);
+        queue.finish(4);
+        // Owner cancellation does not release capacity held by an active worker.
+        drop(first);
+        queue.release_closed();
+        assert!(queue.next().is_none());
+        queue.finish(1);
+        assert_eq!(queue.next().unwrap().ticket, 2);
+        queue.finish(2);
+        assert!(queue.next().is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn identical_image_ids_at_different_connections_paths_or_scales_are_independent() {
+        let owner = std::sync::Arc::new(());
+        for change in 0..3 {
+            let mut queue = Queue::default();
+            assert!(queue.push(queued(&owner, "same", 1)));
+            let mut independent = queued(&owner, "same", 2);
+            match change {
+                0 => independent.key.connection += 1,
+                1 => independent.key.dir.push("other session"),
+                _ => independent.key.edge *= 2,
+            }
+            assert!(queue.push(independent));
+            assert_eq!(queue.next().unwrap().ticket, 1);
+            assert_eq!(queue.next().unwrap().ticket, 2);
+        }
     }
 
     #[::core::prelude::v1::test]
@@ -227,8 +286,8 @@ mod tests {
         let previous = SHARED.with_borrow_mut(|shared| {
             let queue = &mut shared.queue;
             let previous = std::mem::take(queue);
-            assert!(queue.begin() && queue.begin());
-            for ticket in 1u64..=4 {
+            start_two(queue, &std::sync::Arc::new(()));
+            for ticket in 3u64..=6 {
                 let view = if ticket % 2 == 0 {
                     &mut live
                 } else {
@@ -260,46 +319,35 @@ mod tests {
         drop(closing);
         SHARED.with_borrow_mut(|shared| {
             let queue = &mut shared.queue;
-            assert!(queue.pending.iter().map(|req| req.ticket).eq([2, 4]));
+            assert!(queue.pending.iter().map(|req| req.ticket).eq([4, 6]));
             assert!(queue.next().is_none());
         });
         drop(live);
         SHARED.with_borrow_mut(|shared| {
             let queue = std::mem::replace(&mut shared.queue, previous);
             assert_eq!(queue.pending.capacity(), 0);
-            assert_eq!(queue.running, MAX_RUNNING);
+            assert_eq!(queue.active.iter().flatten().count(), MAX_RUNNING);
         });
     }
 
     #[::core::prelude::v1::test]
     fn full_queue_waits_then_wakes_once_and_accepts_retry_without_busy_loop() {
         let owner = std::sync::Arc::new(());
-        let request = || Request {
-            chat: WeakEntity::new_invalid(),
-            owner: std::sync::Arc::downgrade(&owner),
-            key: Key {
-                connection: 1,
-                dir: "session".into(),
-                id: "image".into(),
-                edge: 96,
-            },
-            ticket: 1,
-        };
+        let request = |ticket| queued(&owner, "image", ticket);
         let mut queue = Queue::default();
-        assert!(queue.begin());
-        assert!(queue.begin());
-        for _ in 0..MAX_PENDING {
-            assert!(queue.push(request()));
+        start_two(&mut queue, &owner);
+        for i in 0..MAX_PENDING {
+            assert!(queue.push(request(3 + i as u64)));
         }
-        assert!(!queue.push(request()));
+        assert!(!queue.push(request(u64::MAX)));
         assert!(queue.next().is_none()); // both workers are still running
         assert!(!queue.take_capacity_wakeup()); // no self-refresh while full
         assert!(!queue.take_capacity_wakeup());
-        queue.running -= 1; // real worker completion
+        queue.finish(1); // real worker completion
         assert!(queue.next().is_some()); // frees one pending slot and starts work
         assert!(queue.take_capacity_wakeup());
         assert!(!queue.take_capacity_wakeup()); // one shared wakeup only
-        assert!(queue.push(request())); // previously refused row can retry
+        assert!(queue.push(request(u64::MAX))); // previously refused row can retry
         assert_eq!(queue.pending.len(), MAX_PENDING);
         assert!(!queue.take_capacity_wakeup());
     }

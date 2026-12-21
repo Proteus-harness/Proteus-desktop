@@ -3,6 +3,7 @@
 //! recheck readiness without rendering the view or retaining its widgets.
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     rc::{Rc, Weak},
 };
 
@@ -108,8 +109,44 @@ impl Observation {
     }
 }
 
+// Most rows have only a few asynchronous views. Large Markdown/extension
+// rows need indexed deduplication, but cached rows do not need to retain it.
+const INDEX_AT: usize = 96;
+
+struct ActiveObservation {
+    observation: Observation,
+    known: Option<HashSet<*const Readiness>>,
+}
+
+impl ActiveObservation {
+    fn track(&mut self, token: &Rc<Readiness>) {
+        let key = Rc::as_ptr(token);
+        let new = if self.observation.tokens.len() < INDEX_AT {
+            !self
+                .observation
+                .tokens
+                .iter()
+                .any(|other| other.as_ptr() == key)
+        } else {
+            self.insert_indexed(key)
+        };
+        if new {
+            self.observation.tokens.push(Rc::downgrade(token));
+        }
+    }
+
+    #[cold]
+    fn insert_indexed(&mut self, key: *const Readiness) -> bool {
+        // Raw addresses are only membership keys. The weak references
+        // keep their allocations distinct until this active scope ends.
+        self.known
+            .get_or_insert_with(|| self.observation.tokens.iter().map(Weak::as_ptr).collect())
+            .insert(key)
+    }
+}
+
 thread_local! {
-    static SCOPES: RefCell<Vec<Observation>> = const { RefCell::new(Vec::new()) };
+    static SCOPES: RefCell<Vec<ActiveObservation>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Scope {
@@ -126,7 +163,10 @@ impl Scope {
         let depth = SCOPES.with(|scopes| {
             let mut scopes = scopes.borrow_mut();
             let depth = scopes.len();
-            scopes.push(observation);
+            scopes.push(ActiveObservation {
+                observation,
+                known: None,
+            });
             depth
         });
         Self {
@@ -139,7 +179,10 @@ impl Scope {
         let observation = SCOPES.with(|scopes| {
             let mut scopes = scopes.borrow_mut();
             debug_assert_eq!(scopes.len(), self.depth + 1);
-            scopes.pop().expect("active native layout observation")
+            scopes
+                .pop()
+                .expect("active native layout observation")
+                .observation
         });
         self.active = false;
         observation
@@ -165,12 +208,9 @@ pub(crate) fn observe<T>(previous: Observation, layout: impl FnOnce() -> T) -> (
 /// Register a content view in every containing layout, including ready views
 /// that can become pending again without the surrounding row being rendered.
 pub(crate) fn track(token: &Token) {
-    let token = Rc::downgrade(&token.0);
     SCOPES.with(|scopes| {
         for scope in scopes.borrow_mut().iter_mut() {
-            if !scope.tokens.iter().any(|other| other.ptr_eq(&token)) {
-                scope.tokens.push(token.clone());
-            }
+            scope.track(&token.0);
         }
     });
 }
@@ -180,7 +220,7 @@ pub(crate) fn track(token: &Token) {
 pub(crate) fn pending() {
     SCOPES.with(|scopes| {
         for scope in scopes.borrow_mut().iter_mut() {
-            scope.pending = true;
+            scope.observation.pending = true;
         }
     });
 }
@@ -238,6 +278,41 @@ mod tests {
         assert_eq!(outer.tokens.len(), 1);
         assert!(!outer.is_ready());
         token.set_ready(true);
+        assert!(outer.is_ready());
+    }
+
+    #[::core::prelude::v1::test]
+    fn large_observation_deduplicates_cached_and_nested_tokens_without_retaining_views() {
+        let mut tokens: Vec<_> = (0..96).map(|_| Token::default()).collect();
+        for token in &tokens {
+            token.set_ready(true);
+        }
+        let (_, first) = observe(Observation::default(), || {
+            tokens.iter().for_each(track);
+        });
+        assert_eq!(first.tokens.len(), 96);
+        let retired = tokens.remove(20);
+        drop(retired);
+        let replacement = Token::default();
+        let ((_, inner), outer) = observe(first, || {
+            track(&replacement);
+            observe(Observation::default(), || {
+                tokens.iter().rev().for_each(track);
+                track(&replacement);
+                tokens.iter().for_each(track);
+            })
+        });
+        assert_eq!(inner.tokens.len(), 96);
+        assert_eq!(outer.tokens.len(), 96);
+        assert!(!inner.is_ready());
+        assert!(!outer.is_ready());
+        replacement.set_ready(true);
+        assert!(inner.is_ready());
+        assert!(outer.is_ready());
+        tokens[0].set_ready(false);
+        assert!(!inner.is_ready());
+        assert!(!outer.is_ready());
+        drop(tokens);
         assert!(outer.is_ready());
     }
 

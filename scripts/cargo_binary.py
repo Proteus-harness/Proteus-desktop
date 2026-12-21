@@ -5,8 +5,6 @@ from pathlib import Path
 import subprocess
 import sys
 
-from json_lines import output_lines
-
 
 def build_binary(cwd, package, binary, flags, manifest, *, environ=None):
     """Build the selected binary and return the exact existing Cargo output.
@@ -22,23 +20,48 @@ def build_binary(cwd, package, binary, flags, manifest, *, environ=None):
         "--message-format=json-render-diagnostics",
     ]
     print("+", " ".join(command), flush=True)
-    # stderr stays attached for Cargo progress/errors. Buffer only its JSON
-    # stdout so failed builds can still have all rendered diagnostics forwarded.
-    # Cargo emits UTF-8 JSON regardless of the calling shell's locale.
+    # Drain diagnostics as they arrive instead of retaining the full transcript.
+    # Keep the previous UTF-8 decoding and universal-newline handling.
     environment = {} if environ is None else {"env": environ}
-    result = subprocess.run(
-        command, cwd=cwd, stdout=subprocess.PIPE, encoding="utf-8", check=False,
-        **environment,
-    )
+    with subprocess.Popen(
+        command, cwd=cwd, stdout=subprocess.PIPE, encoding="utf-8", **environment,
+    ) as process:
+        try:
+            assert process.stdout is not None
+            selected_executable, finished, invalid = _scan_messages(process.stdout, cwd, binary, manifest)
+            status = process.wait()
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+    if status:
+        raise subprocess.CalledProcessError(status, command)
+    if invalid or finished != 1 or selected_executable is None:
+        raise SystemExit(
+            f"Cargo did not emit exactly one valid executable and successful completion "
+            f"for {package}/{binary}"
+        )
+    output = cwd / selected_executable
+    if not output.is_file():
+        raise SystemExit(f"Cargo executable does not exist: {output}")
+    return output
+
+
+def _scan_messages(stream, cwd, binary, manifest):
+    """Forward diagnostics and retain only the requested artifact and verdict."""
     selected_executable = None
     finished = 0
     invalid = False
-    for line in output_lines(result.stdout):
+    for line in stream:
+        line = line.removesuffix("\n")
         try:
             message = json.loads(line)
         except json.JSONDecodeError:
             print(line, file=sys.stderr)
-            invalid = True
+            # Cargo JSON mode does not cover every build participant.
+            # Keep malformed object records distinct from ordinary prose.
+            if line.lstrip().startswith("{"):
+                invalid = True
             continue
         match message:
             case {"reason": "build-finished", "success": True}:
@@ -67,14 +90,4 @@ def build_binary(cwd, package, binary, flags, manifest, *, environ=None):
                 pass  # Other Cargo events, such as build-script-executed.
             case _:
                 invalid = True
-    if result.returncode:
-        raise subprocess.CalledProcessError(result.returncode, command, output=result.stdout)
-    if invalid or finished != 1 or selected_executable is None:
-        raise SystemExit(
-            f"Cargo did not emit exactly one valid executable and successful completion "
-            f"for {package}/{binary}"
-        )
-    output = cwd / selected_executable
-    if not output.is_file():
-        raise SystemExit(f"Cargo executable does not exist: {output}")
-    return output
+    return selected_executable, finished, invalid

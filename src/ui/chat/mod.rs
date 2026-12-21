@@ -88,6 +88,8 @@ pub(super) enum ComposerSlot {
 }
 
 pub(super) enum ChatEvent {
+    /// The effective configuration path for this chat changed.
+    ProfileChanged,
     SessionStateChanged(u64),
     SessionEntriesChanged {
         change: crate::transcript::Change,
@@ -112,6 +114,7 @@ pub(super) enum ChatEvent {
     },
     /// Activity of some session; every session stream carries all of them.
     Activity {
+        connection: u64,
         session_dir: PathBuf,
         activity: AppSessionActivity,
     },
@@ -222,6 +225,7 @@ pub(super) struct Chat {
     thinking_caption: Entity<super::motion::Shimmer>,
     run_elapsed: Option<(std::time::Instant, Entity<tool_row::ElapsedView>)>,
     attachments: Attachments,
+    image_picker_open: bool,
     attachments_loading: bool,
     /// A delayed picker/read must not land in a newer composer draft.
     attachment_generation: u64,
@@ -237,6 +241,7 @@ pub(super) struct Chat {
     /// Shared diff state survives folding and virtualized chat rows.
     tool_diffs: HashMap<u64, patch::PreparedDiff>,
     patch_stats: patch::PatchStats,
+    tool_result_lines: tool_row::ResultLines,
     /// Folded tool runs the user opened, by the key of their first row.
     open_chains: HashSet<u64>,
     /// Rows pushed by live events, for enter motion.
@@ -376,6 +381,7 @@ impl Chat {
         }
         self._pump = None;
         self.config_generation = self.config_generation.wrapping_add(1);
+        self.context_requests.retire_connection();
         self.session.stream_disconnected(report.to_owned());
         self.backend_stopped = true;
         self.session.pending = None;
@@ -512,6 +518,7 @@ impl Chat {
             thinking_caption: cx.new(|_| super::motion::Shimmer::new("Думаю")),
             run_elapsed: None,
             attachments: Attachments::default(),
+            image_picker_open: false,
             attachments_loading: false,
             attachment_generation: 0,
             saved_drafts: Vec::new(),
@@ -523,6 +530,7 @@ impl Chat {
             full_blocks: HashMap::new(),
             tool_diffs: HashMap::new(),
             patch_stats: patch::PatchStats::default(),
+            tool_result_lines: tool_row::ResultLines::default(),
             open_chains: HashSet::new(),
             fresh_rows: Recent::default(),
             stamp_tail: None,

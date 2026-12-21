@@ -17,6 +17,12 @@ use crate::ui::kit;
 use crate::ui::kit::Hint as _;
 use crate::ui::kit::Pressable as _;
 
+pub(super) enum QuestionControl {
+    Page(usize),
+    Skip,
+    Next,
+}
+
 enum OptionTarget<'a> {
     Digit(usize),
     Row {
@@ -46,9 +52,11 @@ impl UserInputDrafts {
         let answered = self.is_answered(&rid, &question.id, cx);
         let input = self.text_input(&rid, &question.id, question.is_secret, window, cx);
         let title = question_title(request, Some(question));
+        let qid = SharedString::from(&question.id);
 
         let pager = (count > 1).then(|| {
             let (back, next) = (rid.clone(), rid.clone());
+            let (back_question, next_question) = (qid.clone(), qid.clone());
             h_flex()
                 .gap_1()
                 .text_xs()
@@ -59,9 +67,14 @@ impl UserInputDrafts {
                         .quiet(cx)
                         .xsmall()
                         .disabled(page == 0)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.user_input.set_page(&back, page.saturating_sub(1));
-                            cx.notify();
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.control_shown_question(
+                                &back,
+                                &back_question,
+                                QuestionControl::Page(page.saturating_sub(1)),
+                                window,
+                                cx,
+                            );
                         })),
                 )
                 .child(format!("{} из {count}", page + 1))
@@ -71,9 +84,14 @@ impl UserInputDrafts {
                         .quiet(cx)
                         .xsmall()
                         .disabled(last)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.user_input.set_page(&next, page + 1);
-                            cx.notify();
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.control_shown_question(
+                                &next,
+                                &next_question,
+                                QuestionControl::Page(page + 1),
+                                window,
+                                cx,
+                            );
                         })),
                 )
         });
@@ -101,7 +119,6 @@ impl UserInputDrafts {
             );
 
         let options = (!question.options.is_empty()).then(|| {
-            let qid = SharedString::from(&question.id);
             v_flex().gap_0p5().children(
                 question.options.iter().enumerate().map(|(ix, option)| {
                     self.render_option(rid.clone(), qid.clone(), ix, option, cx)
@@ -110,6 +127,7 @@ impl UserInputDrafts {
         });
 
         let (skip, go) = (rid.clone(), rid.clone());
+        let (skip_question, go_question) = (qid.clone(), qid);
         let footer = h_flex()
             .gap_2()
             .child(Icon::new(Lucide::Pencil).xsmall().tone(IconTone::Muted))
@@ -124,7 +142,13 @@ impl UserInputDrafts {
                     .faded_label("Пропустить")
                     .small()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.skip_question(&skip, window, cx)
+                        this.control_shown_question(
+                            &skip,
+                            &skip_question,
+                            QuestionControl::Skip,
+                            window,
+                            cx,
+                        )
                     })),
             )
             .child(
@@ -137,9 +161,15 @@ impl UserInputDrafts {
                     .primary()
                     .small()
                     .disabled(!answered)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.next_question(&go, window, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.control_shown_question(
+                            &go,
+                            &go_question,
+                            QuestionControl::Next,
+                            window,
+                            cx,
+                        )
+                    })),
             );
 
         let prompt = SharedString::from(&question.question);
@@ -220,6 +250,36 @@ impl UserInputDrafts {
 }
 
 impl Chat {
+    /// Controls retained by a mouse click or text-input event belong to the
+    /// same live request and question that produced them, not the new page.
+    pub(super) fn control_shown_question(
+        &mut self,
+        rid: &str,
+        qid: &str,
+        control: QuestionControl,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.activity_dock.selected(), Some(ActivityId::Question(id)) if id == rid)
+            || !self.user_input_request(rid).is_some_and(|request| {
+                request
+                    .questions
+                    .get(self.user_input.page(request))
+                    .is_some_and(|question| question.id == qid)
+            })
+        {
+            return;
+        }
+        match control {
+            QuestionControl::Page(page) => {
+                self.user_input.set_page(rid, page);
+                cx.notify();
+            }
+            QuestionControl::Skip => self.skip_question(rid, window, cx),
+            QuestionControl::Next => self.next_question(rid, window, cx),
+        }
+    }
+
     /// "Далее": the next question, or sending after the last one. An
     /// unanswered question stays.
     pub(super) fn next_question(&mut self, rid: &str, window: &mut Window, cx: &mut Context<Self>) {

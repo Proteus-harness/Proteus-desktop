@@ -6,11 +6,19 @@
 set -eu
 
 here=$(dirname "$(readlink -f "$0")")
+# Mirror the native binary's read-only version request: no config or helpers.
+case "$#:${1-}" in
+  1:--version|1:-V) exec "${here}/bin/proteus-native" "$@" ;;
+esac
+
 config_home=${PROTEUS_CONFIG_HOME:-"${XDG_CONFIG_HOME:-${HOME}/.config}/Proteus-harness"}
 export PROTEUS_CONFIG_HOME="${config_home}"
 if [ -f "${config_home}/environment" ]; then
   # Common environment for the GUI, owned server and process extensions.
   . "${config_home}/environment"
+  # Seed and upgrade only the root inherited by Desktop/Core.
+  config_home=${PROTEUS_CONFIG_HOME:-"${XDG_CONFIG_HOME:-${HOME}/.config}/Proteus-harness"}
+  export PROTEUS_CONFIG_HOME="${config_home}"
 fi
 
 # With no arguments the app opens the default profile. Older restored profiles

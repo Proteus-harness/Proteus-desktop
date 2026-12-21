@@ -14,11 +14,25 @@ pub(super) struct Limit {
 
 impl Limit {
     pub(super) fn new(protected: &[Entry], moving_at_edge: bool) -> Self {
+        let rows = CACHE_ROWS.saturating_sub(protected.len());
+        // A lookahead needs a full browse page and at least one extra row.
+        // Only motion at a folded edge can exceed the row allowance.
+        let bytes = if rows <= BROWSE_ROWS && !moving_at_edge {
+            0
+        } else {
+            // An exhausted budget stays exhausted. Do not walk nested tool
+            // arguments in the remaining rows just to subtract from zero.
+            protected
+                .iter()
+                .try_fold(CACHE_BYTES, |left, row| {
+                    left.checked_sub(row.retained_bytes())
+                        .filter(|&left| left > 0)
+                })
+                .unwrap_or(0)
+        };
         Self {
-            rows: CACHE_ROWS.saturating_sub(protected.len()),
-            bytes: protected.iter().fold(CACHE_BYTES, |budget, r| {
-                budget.saturating_sub(r.retained_bytes())
-            }),
+            rows,
+            bytes,
             moving_at_edge,
         }
     }
@@ -77,7 +91,7 @@ pub(super) fn browse(
         }
         return (cursor, Ok(page));
     }
-    let Some(limit) = limit.filter(|_| one_run(&page)) else {
+    let Some(limit) = limit.filter(|limit| limit.bytes > 0 && one_run(&page)) else {
         return (cursor, Ok(page));
     };
     let (before, extra) = match direction {
@@ -129,4 +143,35 @@ pub(super) fn browse(
         }
     }
     (cursor, Ok(page))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcript::Role;
+
+    fn row(text: &str) -> Entry {
+        Entry {
+            key: 1,
+            message_id: None,
+            role: Role::Assistant,
+            text: text.into(),
+            images: Vec::new(),
+            tool: None,
+            subagent: None,
+            turn_metrics: None,
+            streaming: false,
+            time: None,
+        }
+    }
+
+    #[test]
+    fn lookahead_allowance_keeps_the_moving_edge_exception_without_a_byte_exception() {
+        let protected = vec![row("preview"); CACHE_ROWS.saturating_sub(BROWSE_ROWS)];
+        assert_eq!(Limit::new(&protected, false).bytes, 0);
+        assert!(Limit::new(&protected, true).bytes > 0);
+
+        let large = row(&"x".repeat(CACHE_BYTES));
+        assert_eq!(Limit::new(&[large], true).bytes, 0);
+    }
 }

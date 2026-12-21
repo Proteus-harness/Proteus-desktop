@@ -248,6 +248,14 @@ impl TabWorkspace {
 }
 
 impl Preferences {
+    /// Only after a confirmed deletion, not when a catalog omits a row.
+    pub(crate) fn forget_deleted_session(&mut self, key: &crate::tabs::ChatKey) {
+        self.sessions.forget(key);
+        if let crate::tabs::ChatKey::Codex(thread) = key {
+            self.codex_selection.forget(thread);
+        }
+    }
+
     /// Unowned or differently scoped tabs cannot be rehosted into this folder.
     #[cfg(test)]
     pub fn tabs_for(&self, workspace: &Path, target: &crate::launch::Target) -> TabLayout {

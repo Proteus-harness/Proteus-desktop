@@ -396,3 +396,61 @@ fn command_context_cannot_widen_local_external_or_isolated_capabilities() {
         ));
     }
 }
+
+#[::core::prelude::v1::test]
+fn a_live_preview_entity_cannot_retitle_its_replacement_or_closed_tab() {
+    use crate::ui::extensions::SurfaceView;
+    use crate::ui::workspace::Workspace;
+    use gpui_kit::*;
+
+    struct Preview;
+    impl Render for Preview {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    app.add_empty_window().update(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+        let argument = "same-document.md";
+        let id = crate::tabs::document("files", argument);
+        let (old, current) = workspace.update(cx, |this, cx| {
+            let mut mount = |this: &mut Workspace| {
+                let view = cx.new(|_| Preview);
+                this.space_views.documents.insert(
+                    id.clone(),
+                    SurfaceView {
+                        view: view.clone().into(),
+                        focus: cx.focus_handle(),
+                        rehost: std::rc::Rc::new(|_, _, _| {}),
+                    },
+                );
+                view
+            };
+            // Keep the prior view alive across replacement (like retained
+            // rendering/handler state). Liveness is not ownership.
+            let old = mount(this);
+            let current = mount(this);
+            (old, current)
+        });
+        let host = Host::new(workspace.downgrade(), "files");
+        host.document_title(argument, current.entity_id(), "New preview".into(), cx);
+        host.document_title(argument, old.entity_id(), "Old preview".into(), cx);
+        assert_eq!(
+            workspace.read(cx).space_views.titles[&id].as_ref(),
+            "New preview"
+        );
+
+        workspace.update(cx, |this, _| {
+            this.space_views.documents.remove(&id);
+            this.space_views.titles.remove(&id);
+        });
+        host.document_title(argument, current.entity_id(), "Closed preview".into(), cx);
+        assert!(!workspace.read(cx).space_views.titles.contains_key(&id));
+    });
+}

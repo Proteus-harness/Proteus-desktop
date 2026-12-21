@@ -97,6 +97,59 @@ fn decodes_git_octal_utf8_and_space_paths() {
 }
 
 #[test]
+fn git_header_keeps_spaces_in_same_file_binary_and_mode_paths() {
+    // Exact form emitted by Git for a directory named "vendor b".
+    let mode = concat!(
+        "diff --git a/vendor b/assets/build.sh b/vendor b/assets/build.sh\n",
+        "old mode 100644\nnew mode 100755\n",
+    );
+    let binary = concat!(
+        "diff --git a/vendor b/assets/picture.bin b/vendor b/assets/picture.bin\n",
+        "index 1c179c3..0e04664 100644\n",
+        "Binary files a/vendor b/assets/picture.bin and b/vendor b/assets/picture.bin differ\n",
+    );
+    let expected = ["vendor b/assets/build.sh", "vendor b/assets/picture.bin"];
+    let metadata = expected.map(|path| FileInfo {
+        path: path.into(),
+        status: "modified".into(),
+        ..FileInfo::default()
+    });
+    let files = parse(&[mode, binary].concat(), &metadata);
+    assert_eq!(
+        files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+        expected,
+    );
+    assert_eq!(files[0].patch.as_str(), mode);
+    assert_eq!(files[1].patch.as_str(), binary);
+    assert_eq!(files[1].lines[0].text, "Двоичный файл");
+}
+
+#[test]
+fn copy_metadata_supplies_the_exact_destination_in_the_git_header() {
+    let patch = concat!(
+        "diff --git a/vendor b/original.txt b/vendor b/copy.txt\n",
+        "similarity index 100%\n",
+        "copy from vendor b/original.txt\n",
+        "copy to vendor b/copy.txt\n",
+    );
+    let files = parse(
+        patch,
+        &[FileInfo {
+            path: "vendor b/copy.txt".into(),
+            status: "copied".into(),
+            ..FileInfo::default()
+        }],
+    );
+    let [file] = files.as_slice() else {
+        panic!("expected one copy card, got {} cards", files.len());
+    };
+    assert_eq!(file.path, "vendor b/copy.txt");
+    assert_eq!(file.status, "copied");
+    assert_eq!(file.patch.as_str(), patch);
+    assert_eq!(file.lines[1].text, "copy to vendor b/copy.txt");
+}
+
+#[test]
 fn header_only_diffs_keep_the_destination_without_inventing_a_rename() {
     for (header, expected) in [
         (r#"diff --git "a/old\"name" "b/\320\260.txt""#, "а.txt"),
@@ -212,6 +265,31 @@ fn plain_unified_files_are_separate_and_header_like_source_is_content() {
         files.iter().map(|f| f.patch.as_str()).collect::<String>(),
         input
     );
+}
+
+#[test]
+fn git_without_artificial_prefixes_keeps_real_a_and_b_directories() {
+    let patch = concat!(
+        "diff --git a/nested/source.txt a/nested/source.txt\n",
+        "index 3367afd..3e75765 100644\n",
+        "--- a/nested/source.txt\n+++ a/nested/source.txt\n",
+        "@@ -1 +1 @@\n-old\n+new\n",
+        "diff --git b/nested/logo.bin b/nested/logo.bin\n",
+        "Binary files b/nested/logo.bin and b/nested/logo.bin differ\n",
+    );
+    let expected = ["a/nested/source.txt", "b/nested/logo.bin"];
+    let meta = expected.map(|path| FileInfo {
+        path: path.into(),
+        ..FileInfo::default()
+    });
+    let files = parse(patch, &meta);
+    assert_eq!(
+        files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(),
+        expected
+    );
+    assert!(files.iter().all(|file| file.old_path.is_none()));
+    assert_eq!(files[0].lines[0].old, Some(1));
+    assert_eq!(files[1].lines[0].kind, Kind::Note);
 }
 
 #[test]
@@ -419,4 +497,39 @@ literal 4\r\n\
             file.lines.iter().filter(|line| line.kind == Kind::Removed).count()
         );
     }
+}
+
+#[test]
+fn completed_unified_counts_do_not_number_the_format_patch_signature() {
+    let block = concat!(
+        "diff --git a/sample.txt b/sample.txt\n",
+        "--- a/sample.txt\n+++ b/sample.txt\n",
+        "@@ -10 +10,2 @@\n",
+        "-- \n",
+        "+new\n+extra\n",
+        "-- \nGit signature\n",
+    );
+    let files = parse(block, &[]);
+    let file = &files[0];
+    assert_eq!(file.patch.as_str(), block);
+    assert_eq!((file.added, file.removed), (2, 1));
+    assert_eq!(
+        (file.lines[0].kind, file.lines[0].text.as_str(), file.lines[0].old),
+        (Kind::Removed, "- ", Some(10))
+    );
+    assert_eq!((file.lines[1].new, file.lines[2].new), (Some(10), Some(11)));
+    let footer = &file.lines[3];
+    assert_eq!(
+        (footer.kind, footer.text.as_str(), footer.old, footer.new),
+        (Kind::Note, "-- ", None, None)
+    );
+}
+
+#[test]
+fn apply_patch_with_unknown_counts_keeps_delimiter_like_source() {
+    let files = parse("*** Update File: item.txt\n@@ heading\n-- \n+next\n", &[]);
+    let file = &files[0];
+    assert_eq!((file.added, file.removed), (1, 1));
+    assert_eq!((file.lines[0].kind, file.lines[0].old), (Kind::Removed, None));
+    assert_eq!(file.lines[0].text, "- ");
 }

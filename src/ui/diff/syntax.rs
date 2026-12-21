@@ -96,8 +96,8 @@ impl Syntax {
         // painted from the new side, even in a hunk with no additions.
         let after = file.added > 0 || file.lines.iter().any(|line| line.kind == Kind::Context);
         Self {
-            before: (file.removed > 0).then(|| side(file, true, theme)),
-            after: after.then(|| side(file, false, theme)),
+            before: (file.removed > 0).then(|| side(file, true, theme)).flatten(),
+            after: after.then(|| side(file, false, theme)).flatten(),
         }
     }
     pub fn line(&self, index: usize, old: bool) -> impl Iterator<Item = Span> + '_ {
@@ -158,7 +158,7 @@ fn append_expanded(source: &mut String, line: &str) {
     }
 }
 
-fn side(file: &File, old: bool, theme: &HighlightTheme) -> Side {
+fn side(file: &File, old: bool, theme: &HighlightTheme) -> Option<Side> {
     let mut source = String::new();
     let mut ranges = vec![None; file.lines.len()];
     for row in file.syntax_rows() {
@@ -184,8 +184,17 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Side {
     };
     let mut highlighter = SyntaxHighlighter::new(&language(path));
     highlighter.update(None, &Rope::from_str(&source), None);
-    let styles = highlighter.styles(&(0..source.len()), theme);
-    let mut ends = Vec::with_capacity(file.lines.len());
+    project_styles(ranges, highlighter.styles(&(0..source.len()), theme))
+}
+
+fn project_styles(ranges: Vec<Option<Range<usize>>>, mut styles: Vec<Span>) -> Option<Side> {
+    // StyledText supplies the inherited style in gaps. A resolved default
+    // style has the same effect, so there is no reason to retain it per row.
+    styles.retain(|(_, style)| *style != HighlightStyle::default());
+    if styles.is_empty() {
+        return None;
+    }
+    let mut ends = Vec::with_capacity(ranges.len());
     let mut spans = Vec::new();
     let mut palette = Vec::new();
     let mut ids = std::collections::HashMap::new();
@@ -215,11 +224,11 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Side {
         }
         ends.push(spans.len());
     }
-    Side {
+    (!spans.is_empty()).then(|| Side {
         ends,
         palette,
         spans: spans.into_boxed_slice(),
-    }
+    })
 }
 
 pub(super) fn code(
@@ -298,13 +307,30 @@ mod tests {
                     continue;
                 }
                 let old = line.kind == Kind::Removed;
+                let direct = side(file, old, &theme);
                 assert!(
                     syntax
                         .line(index, old)
-                        .eq(side(file, old, &theme).line(index))
+                        .eq(direct.iter().flat_map(|side| side.line(index)))
                 );
             }
         }
+    }
+
+    #[test]
+    fn default_highlight_spans_leave_no_cached_rows_without_overrides() {
+        let plain = [(0..11, HighlightStyle::default())];
+        let rows = [Some(0..5), Some(6..11)];
+        assert!(project_styles(rows.to_vec(), plain.to_vec()).is_none());
+
+        let marked = HighlightStyle {
+            font_weight: Some(gpui_kit::FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        let mixed = vec![(0..2, HighlightStyle::default()), (2..8, marked)];
+        let projected = project_styles(rows.to_vec(), mixed).unwrap();
+        assert!(projected.line(0).eq([(2..5, marked)]));
+        assert!(projected.line(1).eq([(0..2, marked)]));
     }
 
     #[test]

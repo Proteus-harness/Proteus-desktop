@@ -121,12 +121,16 @@ impl Finder {
     }
 
     fn rank(&mut self, title: &str, place: &str, names: &[&str], texts: &[&str]) -> Option<u8> {
-        let title = fold(title);
+        let title = folded_label(title);
         let in_title = |term: &str| contains(&title, term);
         let in_name = |term: &str| in_title(term) || names.iter().any(|name| contains(name, term));
         let mut folded_place = None;
         let mut in_place = |term: &str| {
-            self.terms.len() > 1 && contains(folded_place.get_or_insert_with(|| fold(place)), term)
+            self.terms.len() > 1
+                && contains(
+                    folded_place.get_or_insert_with(|| folded_label(place)),
+                    term,
+                )
         };
         let rank = if self.exact(&title) || names.iter().any(|name| self.exact(name)) {
             0
@@ -151,7 +155,7 @@ impl Finder {
             }
             let rest = match texts {
                 [] => Cow::Borrowed(""),
-                [only] => Cow::Owned(fold(only)),
+                [only] => folded_label(only),
                 _ => folded_description(texts, &mut self.description),
             };
             let mut matched = false;
@@ -211,6 +215,17 @@ impl Finder {
             })
             .take(LIMIT)
             .collect()
+    }
+}
+
+fn folded_label(text: &str) -> Cow<'_, str> {
+    if text
+        .bytes()
+        .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
+    {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(fold(text))
     }
 }
 

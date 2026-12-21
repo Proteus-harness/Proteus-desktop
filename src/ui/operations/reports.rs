@@ -53,12 +53,13 @@ impl Reports {
         self.preview.clear();
         match outcome {
             Ok(report) => {
-                if self
+                if let Some(attempted) = self
                     .attempted
-                    .as_ref()
-                    .is_some_and(|q| q.report_id == report.report_id)
+                    .take_if(|q| q.report_id == report.report_id)
+                    && self.selection == attempted.execution_ids
                 {
-                    self.attempted = None;
+                    // Opening a recovered report acknowledges its original
+                    // selection, not edits made after a failed response.
                     self.selection.clear();
                 }
                 self.error = None;
@@ -345,5 +346,81 @@ mod tests {
         assert_eq!(reports.published, Some(old));
         reports.toggle(first);
         assert_ne!(reports.submission().unwrap().report_id, request.report_id);
+    }
+
+    fn published(request: &CreateExecutionReport) -> ExecutionReport {
+        ExecutionReport {
+            report_id: request.report_id,
+            rows: request
+                .execution_ids
+                .iter()
+                .copied()
+                .map(|execution_id| ExecutionReportRow {
+                    execution_id,
+                    result: AggregateResult {
+                        count: 1,
+                        sum: 5,
+                        min: 5,
+                        max: 5,
+                    },
+                })
+                .collect(),
+            sha256: "verified fixture".into(),
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn reading_a_recovered_report_never_clears_a_new_or_reordered_selection() {
+        let a = ExecutionId::from_uuid(Uuid::from_u128(1));
+        let b = ExecutionId::from_uuid(Uuid::from_u128(2));
+        let c = ExecutionId::from_uuid(Uuid::from_u128(3));
+        for (removed, added, expected) in [(a, c, [b, c]), (a, a, [b, a])] {
+            let mut reports = Reports::default();
+            reports.toggle(a);
+            reports.toggle(b);
+            let attempted = reports.submission().unwrap();
+            reports.pending = Some(attempted.report_id);
+            reports.finish(Err(anyhow::anyhow!("response lost")));
+            reports.toggle(removed);
+            reports.toggle(added);
+
+            reports.pending = Some(attempted.report_id);
+            let recovered = published(&attempted);
+            reports.finish(Ok(recovered.clone()));
+            assert!(reports.pending.is_none());
+            assert!(reports.attempted.is_none());
+            assert_eq!(reports.published, Some(recovered.clone()));
+            assert_eq!(reports.selection, expected);
+            let next = reports.submission().unwrap();
+            assert_ne!(next.report_id, attempted.report_id);
+            assert_eq!(next.execution_ids, expected);
+
+            // Reading the same old report again is still read-only to the
+            // new pending draft and its retry identity.
+            reports.pending = Some(attempted.report_id);
+            reports.finish(Ok(recovered));
+            assert_eq!(reports.selection, expected);
+            assert_eq!(reports.submission(), Some(next));
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn receiving_an_attempted_report_clears_only_its_unchanged_selection() {
+        let a = ExecutionId::from_uuid(Uuid::from_u128(1));
+        for recover in [false, true] {
+            let mut reports = Reports::default();
+            reports.toggle(a);
+            let attempted = reports.submission().unwrap();
+            reports.pending = Some(attempted.report_id);
+            if recover {
+                reports.finish(Err(anyhow::anyhow!("response lost")));
+                assert_eq!(reports.submission(), Some(attempted.clone()));
+                reports.pending = Some(attempted.report_id);
+            }
+            reports.finish(Ok(published(&attempted)));
+            assert!(reports.selection.is_empty());
+            assert!(reports.attempted.is_none());
+            assert!(reports.submission().is_none());
+        }
     }
 }

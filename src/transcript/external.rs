@@ -335,7 +335,18 @@ impl Transcript {
         let key = self
             .external_ids
             .get(&(Cow::Borrowed(turn), Cow::Borrowed(item)))?;
-        // A Codex item owns a unique key. Deltas usually target the newest row.
+        // Codex items own unique keys. The live tail usually has consecutive
+        // keys, but archive prepends, removals and shared allocation leave gaps
+        // or move newer keys to the front. Verify the row before using the guess.
+        let rows = self.entries.len();
+        let newest = self.entries.last()?.key;
+        if let Some(distance) = newest.checked_sub(*key)
+            && let Ok(distance) = usize::try_from(distance)
+            && let Some(index) = (rows - 1).checked_sub(distance)
+            && self.entries[index].key == *key
+        {
+            return Some(index);
+        }
         self.entries.iter().rposition(|row| row.key == *key)
     }
 
@@ -398,6 +409,20 @@ mod tests {
         assert_eq!(transcript.entries()[0].text.as_ref(), "ab");
         transcript.external_upsert(item("item:opaque", "different-turn", "new", true));
         assert_eq!(transcript.entries().len(), 2);
+    }
+    #[::core::prelude::v1::test]
+    fn external_index_preserves_ownership_after_prepends_and_removals() {
+        let mut transcript = Transcript::default();
+        for id in ["a", "b", "c", "d"] {
+            transcript.external_upsert(item(id, "t", id, true));
+        }
+        transcript.external_prepend(vec![item("older", "t", "older", true)]);
+        transcript.external_remove("t", "c");
+        assert_eq!(transcript.external_index("t", "older"), Some(0));
+        assert_eq!(transcript.external_index("t", "a"), Some(1));
+        assert_eq!(transcript.external_index("t", "b"), Some(2));
+        assert_eq!(transcript.external_index("t", "d"), Some(3));
+        assert_eq!(transcript.external_index("t", "c"), None);
     }
     #[::core::prelude::v1::test]
     fn external_item_set_follows_the_display_slice_not_key_or_map_order() {

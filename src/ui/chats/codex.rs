@@ -49,6 +49,7 @@ impl Workspace {
                 Ok((service.new_thread(&project)?, models))
             },
             move |this, (opened, models), window, cx| {
+                let project = opened.metadata.cwd.clone();
                 if this.finish_chat_creation(&creation) {
                     let key = ChatKey::Codex(opened.handle.thread_id().to_owned());
                     this.select_chat_space(&key, cx);
@@ -59,7 +60,7 @@ impl Workspace {
                     let summary = crate::conversations::from_codex(&opened.metadata);
                     crate::conversations::upsert_summary(&mut this.sessions, summary);
                 }
-                this.refresh_codex_sessions(cx);
+                this.refresh_codex_project(project, cx);
             },
         );
     }
@@ -117,12 +118,22 @@ impl Workspace {
                 move |api| Ok(api.delete_session(&dir).map(|_| ())),
                 move |this, result, window, cx| this.finish_delete(key, result, window, cx),
             ),
-            ChatKey::Codex(id) => self.call_codex_in(
-                window,
-                cx,
-                move |service| Ok(service.delete_thread(&id).map_err(Into::into)),
-                move |this, result, window, cx| this.finish_delete(key, result, window, cx),
-            ),
+            ChatKey::Codex(id) => {
+                // The deletion notification can remove this row before the
+                // RPC acknowledges it. Keep the originating project now.
+                let project = self.known_project(Some(&key)).map(Path::to_path_buf);
+                self.call_codex_in(
+                    window,
+                    cx,
+                    move |service| Ok(service.delete_thread(&id).map_err(Into::into)),
+                    move |this, result, window, cx| {
+                        this.finish_delete(key, result, window, cx);
+                        if let Some(project) = project {
+                            this.refresh_codex_project(project, cx);
+                        }
+                    },
+                );
+            }
         }
         cx.notify();
     }
@@ -140,14 +151,13 @@ impl Workspace {
             Ok(()) => self.forget_chat(key.clone(), window, cx),
             Err(error) => self.report(format!("Не удалось удалить чат: {error:#}"), cx),
         }
-        match key {
-            ChatKey::Codex(_) => self.refresh_codex_sessions(cx),
-            ChatKey::Proteus(_) => self.refresh_sessions(cx),
+        if matches!(key, ChatKey::Proteus(_)) {
+            self.refresh_sessions(cx);
         }
     }
 
     fn forget_chat(&mut self, key: ChatKey, window: &mut Window, cx: &mut Context<Self>) {
-        super::super::prefs::update(cx, |prefs| prefs.sessions.forget(&key));
+        super::super::prefs::update(cx, |prefs| prefs.forget_deleted_session(&key));
         let core = matches!(key, ChatKey::Proteus(_));
         let keys = [key].into_iter().collect();
         self.forget_chats(&keys, window, cx);
@@ -167,13 +177,18 @@ impl Workspace {
         let removed = |id: &str| tabs::chat_key(id).is_some_and(|key| keys.contains(&key));
         let was_active = self.spaces.active_root().is_some_and(removed)
             || self.focused_tab(cx).as_deref().is_some_and(removed);
+        let rename_had_focus = self.forget_deleted_sidebar_rows(keys, window, cx);
         self.sessions.retain(|summary| !keys.contains(&summary.key));
         self.opening
             .retain(|id, _| tabs::chat_key(id).is_none_or(|key| !keys.contains(&key)));
         let ids = keys.iter().map(ChatKey::tab_id).collect();
         self.remove_space_chats(&ids, cx);
-        if was_active && self.settings.is_none() {
-            self.focus_active(window, cx);
+        if self.settings.is_none() {
+            if was_active {
+                self.focus_active(window, cx);
+            } else if rename_had_focus {
+                self.session_list.focus.focus(window, cx);
+            }
         }
         cx.notify();
     }

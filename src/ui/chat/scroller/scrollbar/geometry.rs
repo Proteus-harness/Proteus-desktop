@@ -96,6 +96,14 @@ impl Geometry {
     }
 
     pub fn exclude_document_disk(&self, rows: std::ops::Range<usize>, total: usize) {
+        // Repeated toggles or rebinding can name rows already excluded.
+        // Do not reserve spans (and compact other views) for a no-op.
+        if self
+            .cache
+            .read(|map| map.total_rows() == total && !map.has_disk_eligible_rows(&rows))
+        {
+            return;
+        }
         self.cache.mutate(rows.clone(), 4, |map, _| {
             map.resize(total);
             map.exclude_disk(rows);
@@ -209,11 +217,10 @@ impl Geometry {
             cache.read(|map| {
                 let rows = range.resident();
                 let estimate = |row| map.lookup(row).map(|(height, _)| px(height as f32));
-                if old.is_some_and(|old| old.start == range.start)
-                    && self.heights.len() == range.rows
-                {
-                    // The live tail can grow while the same archive page is open.
-                    // Keep existing resident scalars, but fill new cached facts.
+                if old.is_some_and(|old| old.start == range.start) {
+                    // The same page can grow or shrink without moving its origin.
+                    // Keep the allocation and fill any newly resident cached facts.
+                    self.heights.resize(range.rows, None);
                     for (row, height) in rows.zip(&mut self.heights) {
                         if height.is_none() {
                             *height = estimate(row);
@@ -233,11 +240,8 @@ impl Geometry {
             });
             // A remounted cached row still waits for native layout before a
             // fractional seek can use it. Scalars do not keep widgets alive.
-            if self.stale.len() == range.rows {
-                self.stale.fill(true);
-            } else {
-                self.stale = vec![true; range.rows];
-            }
+            self.stale.clear();
+            self.stale.resize(range.rows, true);
             self.range = Some(range);
             self.prefix_dirty = true;
         }
@@ -675,6 +679,44 @@ mod tests {
                 >= 250
         );
         assert_eq!(geometry.heights.len(), 200);
+    }
+
+    #[test]
+    fn resizing_a_same_origin_window_keeps_allocations_but_requires_fresh_layout() {
+        let mut geometry = Geometry {
+            range: Some(HistoryRange {
+                start: 40,
+                rows: 2,
+                total: 100,
+            }),
+            heights: vec![Some(px(38.)), Some(px(76.))],
+            stale: vec![false; 2],
+            ..Default::default()
+        };
+        geometry.heights.reserve(6);
+        geometry.stale.reserve(6);
+        let buffers = (geometry.heights.as_ptr(), geometry.stale.as_ptr());
+        for rows in [3, 1, 4, 2] {
+            let list = ListState::new(rows + 1, gpui_kit::ListAlignment::Top, px(400.));
+            geometry.refresh(
+                &list,
+                HistoryRange {
+                    start: 40,
+                    rows,
+                    total: 100,
+                },
+                px(10000.),
+                px(0.),
+                std::iter::empty(),
+            );
+            assert_eq!(
+                (geometry.heights.as_ptr(), geometry.stale.as_ptr()),
+                buffers
+            );
+            assert_eq!(geometry.heights.len(), rows);
+            assert_eq!(geometry.heights[0], Some(px(38.)));
+            assert_eq!(geometry.measured_height(40), None);
+        }
     }
 
     #[test]

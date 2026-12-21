@@ -490,6 +490,22 @@ impl HeightMap {
         false
     }
 
+    pub fn has_disk_eligible_rows(&self, rows: &Range<usize>) -> bool {
+        let end = rows.end.min(self.total_rows());
+        if rows.start >= end {
+            return false;
+        }
+        let mut cursor = self.tree.cursor::<Position>(());
+        cursor.seek(&Row(rows.start), Bias::Right);
+        while let Some(span) = cursor.item().filter(|_| cursor.start().rows < end) {
+            if span.persistent {
+                return true;
+            }
+            cursor.next();
+        }
+        false
+    }
+
     pub fn exclude_disk(&mut self, rows: Range<usize>) {
         let rows = rows.start.min(self.total_rows())..rows.end.min(self.total_rows());
         if rows.is_empty() {

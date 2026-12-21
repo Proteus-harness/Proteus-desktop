@@ -382,6 +382,41 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertTrue(marker.is_file())
         self.assertEqual([(installed / name).read_bytes() for name in names], [new, new])
 
+    def test_stock_policy_scan_retries_a_repaired_named_profile(self):
+        share = self.root / 'portable/share'
+        bundled = share / 'configs'
+        bundled.mkdir(parents=True)
+        script = share / SCRIPT.name
+        script.write_bytes(SCRIPT.read_bytes())
+        installed = self.agent / 'configs'
+        marker = installed / '.stock-tool-policies-v3'
+
+        old = (b'[modules]\nhooks = ["codex_compact"]\n'
+               b'[components.files]\ncommand = "files"\n'
+               b'[components.files.exports.hook.codex_compact]\n')
+        workers = old.replace(b'command =', b'release_after_discovery = true\ncommand =')
+        new = workers.replace(b'[modules]\n',
+                              b'[modules]\nhook_events.codex_compact = ["before_context"]\n')
+        (bundled / 'config.toml').write_bytes(new)
+        self.profile.write_bytes(old)
+        temporary = {'bad-toml.config.toml': b'\n[unfinished', 'bad-utf8.config.toml': b'\n# \xff'}
+        for name, damaged in temporary.items():
+            (bundled / name).write_bytes(new)
+            (installed / name).write_bytes(workers + damaged)
+
+        command = [sys.executable, str(script), 'upgrade-stock-tool-policies',
+                   '--home', str(self.source)]
+        subprocess.run(command, check=True, capture_output=True, timeout=10)
+        self.assertEqual(self.profile.read_bytes(), new)
+        self.assertFalse(marker.exists())
+        for name, damaged in temporary.items():
+            self.assertEqual((installed / name).read_bytes(), workers + damaged)
+            (installed / name).write_bytes(workers)
+        subprocess.run(command, check=True, capture_output=True, timeout=10)
+        self.assertTrue(marker.is_file())
+        self.assertEqual([tomllib.loads((installed / name).read_text()) for name in temporary],
+                         [tomllib.loads(new.decode())] * len(temporary))
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='proteus settings ')))
         self.source = self.root / 'old home'
@@ -519,6 +554,48 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertFalse(created.exists())
         self.assertEqual(list((state / 'Proteus-settings-backups').glob('*/*')), [])
 
+    def test_rollback_keeps_newer_edits_and_restores_untouched_settings(self):
+        apply_settings = migration_helpers()['apply_settings']
+        state = self.root / 'state'
+        profiles = self.root / 'profiles'
+        profiles.mkdir()
+        untouched, edited, created, replaced = (profiles / f'{name}.toml'
+                                                for name in ('untouched', 'edited', 'created', 'replaced'))
+        untouched.write_bytes(b'old untouched')
+        edited.write_bytes(b'old edited')
+        replaced.write_bytes(b'old replaced')
+        original = OSError('synthetic manifest publication failure')
+        real_replace = os.replace
+
+        def replace(source, target):
+            if Path(target).name == 'manifest.json':
+                # Another Desktop writer can publish by rename; a text editor
+                # can instead edit the file in place without changing its size.
+                newer = created.with_suffix('.tmp')
+                newer.write_bytes(b'newer atomic edit')
+                real_replace(newer, created)
+                before = edited.stat()
+                edited.write_bytes(b'newedit')
+                os.utime(edited, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+                replaced.unlink()
+                replaced.mkdir()
+                raise original
+            return real_replace(source, target)
+
+        with patch.object(os, 'replace', replace), self.assertRaises(OSError) as caught:
+            apply_settings(state, dict.fromkeys((untouched, edited, created, replaced), b'updated'), False)
+        self.assertIs(caught.exception, original)
+        self.assertEqual(untouched.read_bytes(), b'old untouched')
+        self.assertEqual(edited.read_bytes(), b'newedit')
+        self.assertEqual(created.read_bytes(), b'newer atomic edit')
+        self.assertTrue(replaced.is_dir())
+        backups = {path.name: path.read_bytes()
+                   for path in (state / 'Proteus-settings-backups').glob('*/*')}
+        self.assertEqual(backups, {'1': b'old edited', '3': b'old replaced'})
+        notes = '\n'.join(original.__notes__)
+        for text in (str(edited), str(created), str(replaced), 'Settings changed after publication'):
+            self.assertIn(text, notes)
+
     def test_rollback_restores_profiles_when_backup_rename_crosses_devices(self):
         apply_settings = migration_helpers()['apply_settings']
         state = self.root / 'state'
@@ -583,6 +660,42 @@ class SettingsMigrationTests(unittest.TestCase):
         notes = '\n'.join(getattr(original, '__notes__', ()))
         for text in (str(last), str(saved), 'cannot recover last'):
             self.assertIn(text, notes)
+
+    def test_settings_read_keeps_its_size_limit_across_ordinary_file_changes(self):
+        read = migration_helpers()['read_settings']
+        settings = self.root / 'active-settings.toml'
+        replacement = self.root / 'next-settings.toml'
+        exact = b'example = true\n'
+        larger = exact + b'# updated\n'
+        settings.write_bytes(exact)
+        replacement.write_bytes(larger)
+        open_file = Path.open
+
+        def replace_before_open(path, *args, **kwargs):
+            if path == settings and replacement.exists():
+                replacement.replace(settings)
+            return open_file(path, *args, **kwargs)
+
+        with patch.dict(read.__globals__, {'MAX_FILE': len(exact)}):
+            self.assertEqual(read(settings), exact)
+            with patch.object(Path, 'open', replace_before_open):
+                with self.assertRaisesRegex(ValueError, 'Settings file is too large'):
+                    read(settings)
+            self.assertEqual(settings.read_bytes(), larger)
+
+            settings.write_bytes(exact)
+            fstat = os.fstat
+
+            def grow_after_stat(fd):
+                info = fstat(fd)
+                with settings.open('ab') as output:
+                    output.write(larger[len(exact):])
+                return info
+
+            with patch.object(os, 'fstat', grow_after_stat):
+                with self.assertRaisesRegex(ValueError, 'Settings file is too large'):
+                    read(settings)
+            self.assertEqual(settings.read_bytes(), larger)
 
     def test_export_and_restore_agree_on_transformed_member_and_manifest_limits(self):
         helpers = migration_helpers()
@@ -767,6 +880,69 @@ class SettingsMigrationTests(unittest.TestCase):
             self.assertEqual(self.profile.read_text(), source)
             self.assertFalse((self.source / '.local/state').exists())
 
+    def test_storage_upgrade_preserves_legacy_profile_line_endings(self):
+        backups = self.source / '.local/state/Proteus-settings-backups'
+        for ending in (b'\n', b'\r\n'):
+            for header, body in (
+                (b'[modules]', b'context = "simple"'),
+                (b'[modules] # keep exactly', b'context = "simple"'),
+                (b'[modules]', b''),
+                (b'modules = { context = "simple" }', b''),
+                (b'name = "legacy"', b''),
+                (b'[modules]', b'session_storage = "sqlite"'),
+            ):
+                with self.subTest(ending=ending, header=header, body=body):
+                    source = ending.join((b'# fixture', header, body, b''))
+                    self.profile.write_bytes(source)
+                    first = self.run_script('upgrade-storage', self.profile)
+                    self.assertEqual(first.returncode, 0, first.stderr)
+                    migrated = self.profile.read_bytes()
+                    if b'sqlite' in body:
+                        self.assertEqual(migrated, source)
+                    else:
+                        self.assertIn(b'# fixture' + ending, migrated)
+                        if header.startswith(b'[modules]'):
+                            self.assertIn(header + ending + b'session_storage = "conversation"' + ending,
+                                          migrated)
+                        document = tomllib.loads(migrated.decode('utf-8'))
+                        self.assertEqual(document['modules']['session_storage'], 'conversation')
+                        if b'context' in body or b'context' in header:
+                            self.assertEqual(document['modules']['context'], 'simple')
+                    if ending == b'\r\n':
+                        self.assertNotIn(b'\n', migrated.replace(ending, b''))
+                    known_backups = sorted(backups.glob('*/0'))
+                    second = self.run_script('upgrade-storage', self.profile)
+                    self.assertEqual(second.returncode, 0, second.stderr)
+                    self.assertEqual(self.profile.read_bytes(), migrated)
+                    self.assertEqual(sorted(backups.glob('*/0')), known_backups)
+
+    def test_restore_resolves_core_home_aliases_against_destination_home(self):
+        relative = Path('.config/Proteus-harness/configs')
+        fragment = relative / 'fragments/storage.toml'
+        settings = b'[modules]\nsession_storage = "sqlite"\n'
+        source_fragment = self.source / fragment
+        source_fragment.parent.mkdir(parents=True)
+        source_fragment.write_bytes(settings)
+        for i, alias in enumerate(('~', '$HOME', '${HOME}')):
+            with self.subTest(alias=alias):
+                target = self.target / str(i)
+                archive = self.root / f'settings-{i}.tar.gz'
+                source = (f'include = "{alias}/{fragment.as_posix()}"\n'
+                          '[modules]\ncontext = "simple"\n').encode()
+                self.profile.write_bytes(source)
+                exported = self.run_script('export', archive)
+                self.assertEqual(exported.returncode, 0, exported.stderr)
+                restored = self.run_script('restore', archive, target)
+                self.assertEqual(restored.returncode, 0, restored.stderr)
+                profile = target / relative / 'config.toml'
+                self.assertEqual(profile.read_bytes(), source)
+                self.assertEqual((target / fragment).read_bytes(), settings)
+                self.assertEqual(self.profile.read_bytes(), source)
+                self.assertEqual(source_fragment.read_bytes(), settings)
+                retry = self.run_script('upgrade-storage', profile, target)
+                self.assertEqual(retry.returncode, 0, retry.stderr)
+                self.assertEqual(profile.read_bytes(), source)
+
     def test_storage_upgrade_reuses_root_but_reads_current_include_and_checks_output(self):
         upgrade = migration_helpers()['with_session_storage']
         root = 'include = "part.toml"\n[modules] # keep formatting\ncontext = "simple"\n'
@@ -864,6 +1040,29 @@ class SettingsMigrationTests(unittest.TestCase):
                        stock + b'[components.opencode-model.exports.workflow.opencode_loop]\n'):
             self.assertEqual(convert(custom), custom)
 
+    def test_startup_migrates_crlf_stock_go_profile_without_changing_line_endings(self):
+        stock = ('[modules]\r\nsession_storage = "conversation"\r\n'
+                 '[components.opencode-model]\r\ncommand = "proteus-opencode-module"\r\n'
+                 '[components.opencode-model.exports.model.opencode]\r\n'
+                 '[module_config.model.opencode]\r\nprovider = "opencode-go"\r\n'
+                 'database_path = "/fixture/key-store"\r\n').encode()
+        expected = stock.replace(b'proteus-opencode-module', b'proteus-model-pack-module')
+        expected = expected.replace(b'[module_config.model.opencode]\r\n',
+                                    b'[module_config.model.opencode]\r\nimplementation = "opencode_go"\r\n')
+        self.profile.write_bytes(stock)
+        for _ in range(2):
+            subprocess.run([sys.executable, SCRIPT, 'upgrade-startup', self.profile,
+                            '--home', str(self.source)], check=True, capture_output=True, timeout=10)
+            self.assertEqual(self.profile.read_bytes(), expected)
+        backup, = (self.source / '.local/state/Proteus-settings-backups').glob('*/0')
+        self.assertEqual(backup.read_bytes(), stock)
+
+        convert = migration_helpers()['with_native_go']
+        for custom in (stock.replace(b'opencode-go', b'opencode-zen'),
+                       stock + b'models_file = "/custom"\r\n',
+                       b'include = ["parent.toml"]\r\n' + stock):
+            self.assertEqual(convert(custom), custom)
+
     def test_empty_overrides_follow_portable_locations_not_working_directory(self):
         env = {'HOME': str(self.source), 'PROTEUS_CONFIG_HOME': '', 'XDG_CONFIG_HOME': '', 'XDG_STATE_HOME': ''}
         subprocess.run([sys.executable, SCRIPT, 'export', self.archive], env=env, cwd=self.root,
@@ -955,6 +1154,33 @@ class SettingsMigrationTests(unittest.TestCase):
                         archive.addfile(entry, io.BytesIO(b'x'))
                 self.assertNotEqual(self.run_script('restore', archive_path, self.target).returncode, 0)
                 self.assertFalse(self.target.exists())
+
+    def test_export_does_not_open_excluded_subtrees(self):
+        excluded = self.agent / 'configs/prompts/sessions'
+        (excluded / 'old').mkdir(parents=True)
+        (excluded / 'old/transcript.txt').write_text('not a setting')
+        cache = self.agent / 'configs/cache'
+        (cache / 'shards').mkdir(parents=True)
+        (cache / 'shards/old.txt').write_text('cached data')
+        kept = self.agent / 'configs/prompts/a.md'
+        scan = os.scandir
+        scanned = []
+
+        def record(directory):
+            scanned.append(Path(directory))
+            return scan(directory)
+
+        args = SimpleNamespace(home=self.source, agent_config=None, desktop_config=None,
+                               archive=self.archive)
+        with patch.object(os, 'scandir', side_effect=record):
+            migration_helpers()['export_archive'](args)
+
+        self.assertNotIn(excluded, scanned)
+        self.assertNotIn(cache, scanned)
+        with tarfile.open(self.archive) as archive:
+            path = 'files/agent/configs/prompts/a.md'
+            self.assertEqual(archive.extractfile(path).read(), kept.read_bytes())
+            self.assertFalse(any('/sessions/' in name or '/cache/' in name for name in archive.getnames()))
 
     def test_export_refuses_incomplete_directory_scan_and_retries_cleanly(self):
         folder = self.agent / 'configs/prompts'

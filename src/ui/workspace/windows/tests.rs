@@ -259,6 +259,48 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
         assert_eq!(group.0.borrow().saved_layout(), saved);
         assert!(rehosts.borrow().is_empty());
     });
+    let (original, replacement_id) = window
+        .update(&mut app, |_, window, cx| {
+            group.0.borrow_mut().open_detached_window = Some(open);
+            source.update(cx, |workspace, cx| {
+                workspace.detach_tab(&id, window, cx);
+
+                // Recreate the mounted surface at its original address before
+                // the async opener can publish its destination.
+                let view = cx.new(|_| Inert(None));
+                let replacement_id = view.entity_id();
+                let original = workspace
+                    .space_views
+                    .documents
+                    .insert(
+                        id.clone(),
+                        SurfaceView {
+                            view: view.into(),
+                            focus: cx.focus_handle(),
+                            rehost: Rc::new(|_, _, _| {
+                                panic!("the replacement did not request detachment")
+                            }),
+                        },
+                    )
+                    .unwrap();
+                (original, replacement_id)
+            })
+        })
+        .unwrap();
+    app.run_until_parked();
+    app.update(|cx| {
+        assert_eq!(cx.windows().len(), windows_before);
+        assert_eq!(group.0.borrow().windows.len(), 1);
+        assert!(rehosts.borrow().is_empty());
+        source.update(cx, |workspace, _| {
+            assert_eq!(workspace.layout, original_layout);
+            assert_eq!(
+                workspace.space_views.documents[&id].view.entity_id(),
+                replacement_id
+            );
+            workspace.space_views.documents.insert(id.clone(), original);
+        });
+    });
     window
         .update(&mut app, |_, window, cx| {
             group.0.borrow_mut().open_detached_window = Some(open);
@@ -404,4 +446,42 @@ fn saved_tail_fills_background_tab_and_replaces_preview_on_retry() {
             assert!(!this.opening_views.contains_key(&id));
         });
     });
+}
+
+#[::core::prelude::v1::test]
+fn external_chat_follows_parked_unbound_tree_from_saved_layout() {
+    let id = "codex:child";
+    let document = "document:loose";
+    let mut loose = TabLayout::default();
+    loose.open(id, |_| false);
+    loose.open(document, |_| false);
+
+    let mut spaces = ChatSpaces::default();
+    assert!(spaces.set_active(None, loose.clone()));
+    assert!(spaces.select("codex:current"));
+    let mut spaces: ChatSpaces = serde_json::from_slice(&serde_json::to_vec(&spaces).unwrap())
+        .expect("saved unbound layout");
+    assert_eq!(external_tab_area(&spaces, id, None), Some(None));
+
+    // Unbound documents are not globally activated from a parked tree.
+    assert_eq!(external_tab_area(&spaces, document, None), None);
+    let saved_loose = spaces.unbound_layout().clone();
+    spaces.select_unbound();
+    assert_eq!(spaces.active_root(), None);
+    assert_eq!(spaces.active_layout(), &saved_loose);
+    assert_eq!(external_tab_area(&spaces, document, None), Some(None));
+}
+
+#[::core::prelude::v1::test]
+fn external_chat_requires_a_tab_not_just_its_root_identity() {
+    let id = "codex:child";
+    let root = "codex:owner";
+    let mut layout = TabLayout::default();
+    layout.open(id, |_| false);
+    let mut spaces = ChatSpaces::default();
+    assert!(spaces.set_active(Some(root), layout));
+    assert!(spaces.select("codex:current"));
+    assert_eq!(external_tab_area(&spaces, id, None), Some(Some(root)));
+    assert_eq!(external_tab_area(&spaces, root, None), None);
+    assert_eq!(external_tab_area(&spaces, "codex:missing", None), None);
 }

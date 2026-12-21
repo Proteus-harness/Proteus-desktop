@@ -543,6 +543,12 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
         self.tip(move |window, cx| text_view(text.clone(), window, cx))
     }
 
+    /// Prepare expensive plain text only when the hover delay has elapsed.
+    fn tip_text_with(self, text: impl Fn() -> SharedString + 'static) -> Self {
+        let prepared = OnceCell::new();
+        self.tip(move |window, cx| text_view(prepared.get_or_init(&text).clone(), window, cx))
+    }
+
     /// A tooltip built from an element on every show.
     fn tip_element<E: IntoElement>(
         self,

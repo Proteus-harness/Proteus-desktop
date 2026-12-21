@@ -135,6 +135,7 @@ impl Tween {
 pub(super) struct Recent {
     marks: HashMap<u64, Instant>,
     window: Duration,
+    swept_at: Option<Instant>,
 }
 
 impl Default for Recent {
@@ -148,13 +149,22 @@ impl Recent {
         Self {
             marks: HashMap::new(),
             window,
+            swept_at: None,
         }
     }
 
     pub(super) fn mark(&mut self, key: u64) {
         let now = Instant::now();
-        self.marks
-            .retain(|_, at| now.duration_since(*at) < self.window);
+        // A ready burst can add many rows within a single interval.
+        // Sweep once per window; is_fresh still checks each exact deadline.
+        if self
+            .swept_at
+            .is_none_or(|at| now.duration_since(at) >= self.window)
+        {
+            self.marks
+                .retain(|_, at| now.duration_since(*at) < self.window);
+            self.swept_at = Some(now);
+        }
         self.marks.insert(key, now);
     }
 

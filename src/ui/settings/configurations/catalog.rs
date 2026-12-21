@@ -2,7 +2,7 @@
 //! directory entries and optional profile labels: loading and validation happen
 //! after a choice. No includes, providers or model catalogs are resolved here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -94,7 +94,8 @@ pub(super) fn discover(root: Option<PathBuf>, current: Option<PathBuf>) -> Catal
     let mut walk = CatalogWalk {
         root: &root,
         current: current.and_then(|path| path.canonicalize().ok()),
-        directories: HashSet::new(),
+        physical_root: None,
+        directories: HashMap::new(),
         files: HashSet::new(),
         visited_entries: 0,
         metadata_bytes: 0,
@@ -129,7 +130,9 @@ fn mark_duplicate_names(files: &mut [ConfigFile]) {
 struct CatalogWalk<'a> {
     root: &'a Path,
     current: Option<PathBuf>,
-    directories: HashSet<PathBuf>,
+    physical_root: Option<PathBuf>,
+    // True if that directory already had its profile files listed.
+    directories: HashMap<PathBuf, bool>,
     files: HashSet<PathBuf>,
     visited_entries: usize,
     metadata_bytes: usize,
@@ -147,16 +150,35 @@ fn scan(walk: &mut CatalogWalk<'_>, directory: &Path, depth: usize) {
             return;
         }
     };
-    if walk.directories.contains(&physical) {
-        return;
+    if depth == 0 {
+        walk.physical_root = Some(physical.clone());
     }
-    if walk.directories.len() >= MAX_DIRECTORIES {
-        walk.catalog
-            .problem
-            .get_or_insert_with(|| "Список ограничен; другой файл можно выбрать вручную".into());
-        return;
-    }
-    walk.directories.insert(physical);
+    let profiles = depth == 0 || directory.file_name().is_some_and(|name| name == "configs");
+    let inside_root = walk
+        .physical_root
+        .as_ref()
+        .is_some_and(|root| physical.starts_with(root));
+    let room = walk.directories.len() < MAX_DIRECTORIES;
+    let revisit = match walk.directories.entry(physical) {
+        Entry::Occupied(mut entry) if inside_root && profiles && !*entry.get() => {
+            // An earlier, differently named alias only searched for folders.
+            // Finish missing profile rows, but never traverse children again.
+            entry.insert(true);
+            true
+        }
+        Entry::Occupied(_) => return,
+        Entry::Vacant(entry) if room => {
+            entry.insert(profiles);
+            false
+        }
+        Entry::Vacant(_) => {
+            walk.catalog.problem.get_or_insert_with(|| {
+                "Список ограничен; другой файл можно выбрать вручную".into()
+            });
+            return;
+        }
+    };
+    let children = !revisit && (!profiles || depth == 0);
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) => {
@@ -194,7 +216,6 @@ fn scan(walk: &mut CatalogWalk<'_>, directory: &Path, depth: usize) {
         }
     }
     paths.sort_unstable();
-    let profiles = depth == 0 || directory.file_name().is_some_and(|name| name == "configs");
     for path in paths {
         // Both branches classify the symlink target from the same lookup.
         let Ok(metadata) = path.metadata() else {
@@ -204,7 +225,7 @@ fn scan(walk: &mut CatalogWalk<'_>, directory: &Path, depth: usize) {
         if kind.is_dir() {
             // A configs directory contains top-level profiles only. Fragments,
             // prompts and other implementation folders are never a menu tree.
-            if profiles && depth > 0 {
+            if !children {
                 continue;
             }
             if depth < MAX_DEPTH {
@@ -221,6 +242,16 @@ fn scan(walk: &mut CatalogWalk<'_>, directory: &Path, depth: usize) {
             let Ok(physical) = path.canonicalize() else {
                 continue;
             };
+            if revisit
+                && !walk
+                    .physical_root
+                    .as_ref()
+                    .is_some_and(|root| physical.starts_with(root))
+            {
+                // A second pass only recovers local profiles. Keep the original
+                // one-pass behavior for paths outside the configuration root.
+                continue;
+            }
             let is_current = walk.current.as_ref() == Some(&physical);
             if !walk.files.insert(physical) {
                 continue;

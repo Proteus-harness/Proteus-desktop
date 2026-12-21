@@ -40,7 +40,8 @@ def needs_ghostty(root, flags=()):
                 selected.extend(re.split(r"[\s,]+", value))
     if not selected and not all_features:
         return False
-    manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text())
+    with (Path(root) / "Cargo.toml").open("rb") as manifest_file:
+        manifest = tomllib.load(manifest_file)
     features = manifest.get("features", {})
     package = manifest.get("package", {}).get("name", "proteus-native")
     if all_features:
@@ -62,7 +63,11 @@ def needs_ghostty(root, flags=()):
 def prepare_desktop(root, flags=(), environ=None):
     """Return an independent Cargo environment; prepare Zig only when needed."""
     environment = dict(os.environ if environ is None else environ)
+    flags = list(flags)
     if needs_ghostty(root, flags):
+        cargo_flags = flags[:flags.index("--")] if "--" in flags else flags
+        if "--offline" in cargo_flags or "--frozen" in cargo_flags:
+            environment["CARGO_NET_OFFLINE"] = "true"
         from terminal_toolchain import prepare
         return prepare(Path(root), environment)
     return environment

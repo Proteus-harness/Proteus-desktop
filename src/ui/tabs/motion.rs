@@ -153,15 +153,11 @@ pub(super) struct PaneMotion {
     tween: Option<Tween>,
 }
 
-/// Where a pane starts gliding from.
+/// The displayed entrance state, retained even when a glide is interrupted.
 #[derive(Clone, Copy)]
-enum Start {
-    /// It was on screen there.
-    Moved(Rect),
-    /// It is new and grows out of the pane it was split from.
-    Born(Rect),
-    /// It is new and has nowhere to grow from, so it only fades in.
-    Fade,
+struct Start {
+    rect: Rect,
+    opacity: f32,
 }
 
 /// A pane drawn during a transition.
@@ -224,11 +220,13 @@ impl PaneMotion {
             .map(|(index, (id, target))| {
                 let (rect, opacity) = match progress {
                     None => (*target, 1.),
-                    Some(t) => match self.from[index] {
-                        Start::Moved(from) => (lerp(from, *target, t), 1.),
-                        Start::Born(from) => (lerp(from, *target, t), t),
-                        Start::Fade => (*target, t),
-                    },
+                    Some(t) => {
+                        let from = self.from[index];
+                        (
+                            lerp(from.rect, *target, t),
+                            from.opacity + (1. - from.opacity) * t,
+                        )
+                    }
                 };
                 Frame {
                     id: *id,
@@ -255,35 +253,36 @@ fn same_places(a: &[(PaneId, Rect)], b: &[(PaneId, Rect)]) -> bool {
 /// Where pane `id`, ending at `target`, starts when `shown` is on screen.
 fn start(id: PaneId, target: Rect, shown: &[Frame]) -> Start {
     if let Some(frame) = shown.iter().find(|frame| frame.id == id) {
-        return Start::Moved(frame.rect);
+        return Start {
+            rect: frame.rect,
+            opacity: frame.opacity,
+        };
     }
+    // A new pane fades in. If it was split from a visible pane, start
+    // collapsed at that pane's edge; otherwise keep the target rectangle.
     let (cx, cy) = (target.x + target.w / 2., target.y + target.h / 2.);
-    let Some(parent) = shown.iter().map(|frame| frame.rect).find(|rect| {
+    let mut from = target;
+    if let Some(parent) = shown.iter().map(|frame| frame.rect).find(|rect| {
         cx >= rect.x && cx <= rect.x + rect.w && cy >= rect.y && cy <= rect.y + rect.h
-    }) else {
-        return Start::Fade;
-    };
-    let near = |a: f32, b: f32| (a - b).abs() < 2.;
-    let right = target.x + target.w;
-    let bottom = target.y + target.h;
-    if near(right, parent.x + parent.w) && target.x > parent.x + 1. {
-        Start::Born(Rect {
-            x: right,
-            w: 0.,
-            ..target
-        })
-    } else if near(target.x, parent.x) && right < parent.x + parent.w - 1. {
-        Start::Born(Rect { w: 0., ..target })
-    } else if near(bottom, parent.y + parent.h) && target.y > parent.y + 1. {
-        Start::Born(Rect {
-            y: bottom,
-            h: 0.,
-            ..target
-        })
-    } else if near(target.y, parent.y) && bottom < parent.y + parent.h - 1. {
-        Start::Born(Rect { h: 0., ..target })
-    } else {
-        Start::Fade
+    }) {
+        let near = |a: f32, b: f32| (a - b).abs() < 2.;
+        let right = target.x + target.w;
+        let bottom = target.y + target.h;
+        if near(right, parent.x + parent.w) && target.x > parent.x + 1. {
+            from.x = right;
+            from.w = 0.;
+        } else if near(target.x, parent.x) && right < parent.x + parent.w - 1. {
+            from.w = 0.;
+        } else if near(bottom, parent.y + parent.h) && target.y > parent.y + 1. {
+            from.y = bottom;
+            from.h = 0.;
+        } else if near(target.y, parent.y) && bottom < parent.y + parent.h - 1. {
+            from.h = 0.;
+        }
+    }
+    Start {
+        rect: from,
+        opacity: 0.,
     }
 }
 
@@ -393,13 +392,48 @@ mod tests {
     fn split_off_pane_grows_out_of_its_parent_edge() {
         let shown = [frame(1, rect(0., 0., 1000., 600.))];
         let right = start(PaneId(2), rect(500., 0., 500., 600.), &shown);
-        assert!(matches!(right, Start::Born(r) if r == rect(1000., 0., 0., 600.)));
+        assert_eq!((right.rect, right.opacity), (rect(1000., 0., 0., 600.), 0.));
         let below = start(PaneId(2), rect(0., 300., 1000., 300.), &shown);
-        assert!(matches!(below, Start::Born(r) if r == rect(0., 600., 1000., 0.)));
+        assert_eq!((below.rect, below.opacity), (rect(0., 600., 1000., 0.), 0.));
         let left = start(PaneId(2), rect(0., 0., 400., 600.), &shown);
-        assert!(matches!(left, Start::Born(r) if r == rect(0., 0., 0., 600.)));
+        assert_eq!((left.rect, left.opacity), (rect(0., 0., 0., 600.), 0.));
         let moved = start(PaneId(1), rect(0., 0., 500., 600.), &shown);
-        assert!(matches!(moved, Start::Moved(r) if r == rect(0., 0., 1000., 600.)));
+        assert_eq!((moved.rect, moved.opacity), (rect(0., 0., 1000., 600.), 1.));
+    }
+
+    #[test]
+    fn retargeting_during_a_split_keeps_the_displayed_geometry_and_opacity() {
+        let now = Instant::now();
+        let size = (1000., 600.);
+        let mut panes = PaneMotion::default();
+        let one = [(PaneId(1), rect(0., 0., 1000., 600.))];
+        let two = [
+            (PaneId(1), rect(0., 0., 500., 600.)),
+            (PaneId(2), rect(500., 0., 500., 600.)),
+        ];
+        let three = [
+            (PaneId(1), rect(0., 0., 500., 600.)),
+            (PaneId(2), rect(500., 0., 500., 300.)),
+            (PaneId(3), rect(500., 300., 500., 300.)),
+        ];
+        panes.retarget(size, one.to_vec(), false, now, true);
+        panes.retarget(size, two.to_vec(), false, now, true);
+        panes.tween = Some(Tween::start_at(BASE, now - BASE / 3));
+        let before = panes.sample(now).unwrap();
+        assert!(before[1].opacity > 0. && before[1].opacity < 1.);
+
+        panes.retarget(size, three.to_vec(), false, now, true);
+        let after = panes.sample(now).unwrap();
+        for (before, after) in before.iter().zip(&after) {
+            assert_eq!(before.id, after.id);
+            assert_eq!(before.rect, after.rect);
+            assert_eq!(before.opacity, after.opacity);
+        }
+        assert_eq!(after[2].opacity, 0.);
+        let settled = panes.frames(Instant::now() + BASE);
+        for (frame, (id, target)) in settled.iter().zip(three) {
+            assert_eq!((frame.id, frame.rect, frame.opacity), (id, target, 1.));
+        }
     }
 
     #[test]

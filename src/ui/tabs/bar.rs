@@ -63,14 +63,20 @@ impl Workspace {
                     // The free end of the strip takes drops too.
                     .child(div().flex_1().min_w(prefs::scaled(24.)).h_full())
                     .when_some(dragging, |strip, origin| {
-                        let hovered = Rc::new(pane.clone());
+                        // Share the already filtered pane tree for the two
+                        // callbacks; copying this pane also copied every tab id
+                        // and its visit history on each drag frame.
+                        let hovered = Rc::new(layout.display_snapshot());
                         let dropped = hovered.clone();
                         let arrangement = self.tab_arrangement.clone();
                         strip
                             .on_drag_move::<DraggedTab>(move |event, window, _| {
+                                let Some(pane) = hovered.pane(id) else {
+                                    return;
+                                };
                                 arrange::hover(
                                     &arrangement,
-                                    &hovered,
+                                    pane,
                                     &origin.id,
                                     origin.state.pinned,
                                     event.bounds,
@@ -80,13 +86,11 @@ impl Workspace {
                             })
                             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                                 this.tab_drag = false;
-                                if let Some(before) = arrange::drop_before(
-                                    &this.tab_arrangement,
-                                    &dropped,
-                                    &dragged.id,
-                                ) {
+                                if let Some(before) = dropped.pane(id).and_then(|pane| {
+                                    arrange::drop_before(&this.tab_arrangement, pane, &dragged.id)
+                                }) {
                                     let before = before.as_deref();
-                                    this.move_tab(&dragged.id, dropped.id, before, window, cx);
+                                    this.move_tab(&dragged.id, id, before, window, cx);
                                 }
                             }))
                     }),

@@ -127,6 +127,69 @@ impl<'a> PatchInput<'a> {
     }
 }
 
+/// Remember which file paths are changing height, not just that some file moved.
+#[derive(Default)]
+struct DisclosureMeasurements {
+    paths: HashMap<String, bool>,
+    rows: Option<Vec<usize>>,
+}
+
+impl DisclosureMeasurements {
+    fn start(&mut self, path: &str) {
+        if !self.paths.contains_key(path) {
+            self.paths.insert(path.to_owned(), false);
+            self.rows = None;
+        }
+    }
+
+    fn files_replaced(&mut self) {
+        self.rows = None;
+    }
+
+    fn frame<T>(
+        &mut self,
+        files: &[T],
+        path: impl Fn(&T) -> &str,
+        mut remeasure: impl FnMut(std::ops::Range<usize>),
+        mut moving: impl FnMut(usize, &str) -> bool,
+    ) {
+        if self.paths.is_empty() {
+            return;
+        }
+        let rows = self.rows.get_or_insert_with(|| {
+            self.paths.values_mut().for_each(|present| *present = false);
+            let rows = files
+                .iter()
+                .enumerate()
+                .filter_map(|(index, file)| {
+                    let present = self.paths.get_mut(path(file))?;
+                    *present = true;
+                    Some(index)
+                })
+                .collect();
+            self.paths.retain(|_, present| *present);
+            rows
+        });
+        // Measure the settled endpoint too. Contiguous files share one list
+        // invalidation, including when a user folds the entire diff.
+        for block in rows.chunk_by(|a, b| a + 1 == *b) {
+            remeasure(block[0]..block[block.len() - 1] + 1);
+        }
+        rows.retain(|&index| {
+            let path = path(&files[index]);
+            if moving(index, path) {
+                true
+            } else {
+                self.paths.remove(path);
+                false
+            }
+        });
+        if rows.is_empty() {
+            *self = Self::default();
+        }
+    }
+}
+
 pub(in crate::ui) struct DiffView {
     patch: PatchSource,
     info: Vec<FileInfo>,
@@ -145,9 +208,7 @@ pub(in crate::ui) struct DiffView {
     /// Keep widths of unchanged files across patches and ordinary frames.
     measured: widths::Measurements,
     height: Option<Pixels>,
-    /// The last disclosure frame also needs its settled height measured.
-    /// Stable renders must not discard every file's cached list geometry.
-    remeasure_disclosures: bool,
+    remeasure_disclosures: DisclosureMeasurements,
 }
 
 /// Embedded content changed size. Its owning virtual chat row must be
@@ -199,7 +260,7 @@ impl DiffView {
             handles,
             measured: widths::Measurements::default(),
             height: None,
-            remeasure_disclosures: false,
+            remeasure_disclosures: DisclosureMeasurements::default(),
         }
     }
 
@@ -307,6 +368,7 @@ impl DiffView {
         self.measured.reuse(&indices);
         self.patch = input.into_source(&files);
         self.files = files;
+        self.remeasure_disclosures.files_replaced();
         self.syntax = indices
             .into_iter()
             .map(|index| match index {
@@ -343,6 +405,32 @@ impl DiffView {
         format!("diff-{}-{}", cx.entity_id(), self.files[index].path).into()
     }
 
+    fn toggle_drawn_file(
+        &mut self,
+        drawn_index: usize,
+        path: &str,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // A retained header can be clicked after a Git refresh has put a
+        // different file at its old index. Preserve the labelled action.
+        if self.folded.contains(path) != open {
+            return;
+        }
+        let index = if self
+            .files
+            .get(drawn_index)
+            .is_some_and(|file| file.path == path)
+        {
+            Some(drawn_index)
+        } else {
+            self.files.iter().position(|file| file.path == path)
+        };
+        if let Some(index) = index {
+            self.toggle(index, open, cx);
+        }
+    }
+
     fn toggle(&mut self, index: usize, open: bool, cx: &mut Context<Self>) {
         let Some(file) = self.files.get(index) else {
             return;
@@ -356,7 +444,7 @@ impl DiffView {
         // Do not reveal/scroll the whole file: the clicked header stays put.
         if let Some(list) = &self.list {
             list.remeasure_items(index..index + 1);
-            self.remeasure_disclosures = true;
+            self.remeasure_disclosures.start(&file.path);
         } else {
             cx.emit(DiffHeightChanged::UserChange { animated: true });
         }
@@ -373,21 +461,24 @@ impl DiffView {
     }
 
     fn remeasure_disclosures(&mut self, at: Instant, cx: &Context<Self>) {
-        // The flag survives the last moving frame so the settled endpoint is
-        // measured too, including when the motion preference was turned off.
-        if self.remeasure_disclosures
-            && let Some(list) = &self.list
-        {
-            list.remeasure_items(0..self.files.len());
-            self.remeasure_disclosures = self.files.iter().enumerate().any(|(index, file)| {
-                motion::moving_at(
-                    &self.key(index, cx),
-                    !self.folded.contains(&file.path),
-                    at,
-                    cx,
-                )
-            });
+        if self.remeasure_disclosures.paths.is_empty() {
+            return;
         }
+        let Some(list) = &self.list else {
+            return;
+        };
+        let mut disclosures = std::mem::take(&mut self.remeasure_disclosures);
+        disclosures.frame(
+            &self.files,
+            |file| file.path.as_str(),
+            |rows| {
+                list.remeasure_items(rows);
+            },
+            |index, path| {
+                motion::moving_at(&self.key(index, cx), !self.folded.contains(path), at, cx)
+            },
+        );
+        self.remeasure_disclosures = disclosures;
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {

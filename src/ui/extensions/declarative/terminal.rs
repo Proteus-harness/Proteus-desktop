@@ -229,8 +229,8 @@ impl Render for TerminalView {
                         cells::wheel_lines(&mut this.scroll_rest, event, cell.height)
                 {
                     terminal.scroll(lines);
+                    cx.notify();
                 }
-                cx.notify();
             }))
             .child(probe);
 

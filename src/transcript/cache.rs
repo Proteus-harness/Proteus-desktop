@@ -167,6 +167,11 @@ fn first_overlap(old: &[Entry], new: &[Entry]) -> Option<(usize, usize)> {
             (low.min(row.key), high.max(row.key))
         })
     };
+    // A full bitset or colliding distant keys can otherwise fall back to a
+    // full linear scan for every old row. Keep the nearby path allocation-free.
+    const MAX_BUCKET_PROBES: usize = 8;
+    let mut unordered_probes = 0;
+    let mut first_positions = None;
     tail.iter().enumerate().find_map(|(a, row)| {
         if !(lowest..=highest).contains(&row.key) {
             return None;
@@ -180,7 +185,23 @@ fn first_overlap(old: &[Entry], new: &[Entry]) -> Option<(usize, usize)> {
             if possible[word] & bit == 0 {
                 return None;
             }
-            position(row)
+            if first_positions.is_some()
+                || (unordered_probes >= MAX_BUCKET_PROBES && tail.len() - a > MAX_BUCKET_PROBES)
+            {
+                first_positions
+                    .get_or_insert_with(|| {
+                        let mut positions = std::collections::HashMap::with_capacity(new.len());
+                        for (index, next) in new.iter().enumerate() {
+                            positions.entry(next.key).or_insert(index);
+                        }
+                        positions
+                    })
+                    .get(&row.key)
+                    .copied()
+            } else {
+                unordered_probes += 1;
+                position(row)
+            }
         }?;
         Some((a + offset, b))
     })

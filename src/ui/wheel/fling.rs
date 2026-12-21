@@ -41,7 +41,7 @@ struct Fling {
     frame: FrameOwner,
     state: State,
     last_report: Option<Instant>,
-    reports: usize,
+    motion_reports: usize,
     position: Point<Pixels>,
     modifiers: Modifiers,
     /// Pixels per second: of the fingers while tracking, of the glide after.
@@ -71,33 +71,40 @@ pub(super) fn track(
                 ..Default::default()
             };
         }
-        let since = fling
-            .last_report
-            .filter(|_| matches!(fling.state, State::Tracking { .. }))
-            .map(|last| now.duration_since(last));
-        let dt = since.unwrap_or(REPORT).max(REPORT).as_secs_f32();
-        let speed = point(f32::from(delta.x) / dt, f32::from(delta.y) / dt);
-        if since.is_some() {
-            let follow = 1. - (-dt / FOLLOW_SECONDS).exp();
-            fling.velocity = point(
-                fling.velocity.x + (speed.x - fling.velocity.x) * follow,
-                fling.velocity.y + (speed.y - fling.velocity.y) * follow,
-            );
-            fling.reports += 1;
-        } else {
-            fling.velocity = speed;
-            fling.reports = 1;
-        }
-        fling.last_report = Some(now);
+        sample_motion(fling, delta, explicit_end, now);
         fling.position = position;
         fling.modifiers = modifiers;
-        fling.state = State::Tracking { explicit_end };
         !explicit_end && !std::mem::replace(&mut fling.looping, true)
     });
     if start {
         let generation = FLING.with_borrow(|fling| fling.frame.generation);
         window.on_next_frame(move |window, cx| tick(window, cx, generation));
     }
+}
+
+fn sample_motion(fling: &mut Fling, delta: Point<Pixels>, explicit_end: bool, now: Instant) {
+    let since = fling
+        .last_report
+        .filter(|_| matches!(fling.state, State::Tracking { .. }))
+        .map(|last| now.duration_since(last));
+    // Stationary reports still damp the velocity estimate, but do not
+    // supply evidence of movement for the minimum two-sample gesture.
+    let moved = usize::from(delta.x != px(0.) || delta.y != px(0.));
+    let dt = since.unwrap_or(REPORT).max(REPORT).as_secs_f32();
+    let speed = point(f32::from(delta.x) / dt, f32::from(delta.y) / dt);
+    if since.is_some() {
+        let follow = 1. - (-dt / FOLLOW_SECONDS).exp();
+        fling.velocity = point(
+            fling.velocity.x + (speed.x - fling.velocity.x) * follow,
+            fling.velocity.y + (speed.y - fling.velocity.y) * follow,
+        );
+        fling.motion_reports += moved;
+    } else {
+        fling.velocity = speed;
+        fling.motion_reports = moved;
+    }
+    fling.last_report = Some(now);
+    fling.state = State::Tracking { explicit_end };
 }
 
 pub(super) fn end(window: &mut Window) {
@@ -127,7 +134,7 @@ pub(super) fn end(window: &mut Window) {
 fn start_glide(fling: &mut Fling, started_at: Instant) -> bool {
     let velocity = fling.velocity;
     let size = velocity.x.hypot(velocity.y);
-    if fling.reports < 2 || size < MIN_SPEED {
+    if fling.motion_reports < 2 || size < MIN_SPEED {
         fling.state = State::Idle;
         return false;
     }
@@ -232,7 +239,7 @@ mod tests {
         Fling {
             state: State::Tracking { explicit_end },
             last_report: Some(last_report),
-            reports: 3,
+            motion_reports: 3,
             velocity: point(2000., 0.),
             ..Default::default()
         }
@@ -241,6 +248,39 @@ mod tests {
     fn expected_distance(seconds: f64) -> f64 {
         let friction = f64::from(FRICTION_SECONDS);
         2000. * friction * (1. - (-seconds / friction).exp())
+    }
+
+    #[::core::prelude::v1::test]
+    fn zero_distance_reports_do_not_turn_one_movement_into_a_flick() {
+        let now = Instant::now();
+        for explicit_end in [false, true] {
+            for steps in [[0., 32.], [32., 0.]] {
+                let mut fling = Fling::default();
+                for (index, delta) in steps.into_iter().enumerate() {
+                    sample_motion(
+                        &mut fling,
+                        point(px(delta), px(0.)),
+                        explicit_end,
+                        now + REPORT * index as u32,
+                    );
+                }
+                assert!(!start_glide(&mut fling, now + REPORT * 2));
+                assert!(matches!(fling.state, State::Idle));
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn stationary_reports_still_slow_a_real_two_sample_flick() {
+        let now = Instant::now();
+        let mut fling = Fling::default();
+        sample_motion(&mut fling, point(px(24.), px(0.)), true, now);
+        sample_motion(&mut fling, point(px(24.), px(0.)), true, now + REPORT);
+        let before = fling.velocity.x;
+        sample_motion(&mut fling, Point::default(), true, now + REPORT * 2);
+        assert!(fling.velocity.x < before);
+        assert!(start_glide(&mut fling, now + REPORT * 3));
+        assert!(matches!(fling.state, State::Gliding));
     }
 
     #[::core::prelude::v1::test]

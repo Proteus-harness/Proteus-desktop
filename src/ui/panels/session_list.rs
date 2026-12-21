@@ -154,6 +154,7 @@ impl SessionList {
         if self.search != query {
             self.search = query;
             self.search_collapsed.clear();
+            self.more_at_top = None;
             // Never select a previous query's result before the next layout.
             self.first_match = None;
         }
@@ -177,6 +178,9 @@ impl SessionList {
             true
         } else {
             collapsed.insert(path.to_path_buf());
+            if self.more_at_top.as_deref() == Some(path) {
+                self.more_at_top = None;
+            }
             false
         }
     }
@@ -234,7 +238,13 @@ impl SessionList {
                         item_ix: prefix + index,
                         offset_in_item: top.offset_in_item,
                     })
-                    .or_else(|| self.neighbor_after_removal(&slots, top.item_ix))
+                    .or_else(|| {
+                        self.neighbor_after_removal(
+                            &slots,
+                            top.item_ix,
+                            replacement.is_empty().then_some(&removed),
+                        )
+                    })
             } else {
                 None
             };
@@ -257,19 +267,28 @@ impl SessionList {
             self.more_at_top = None;
             return None;
         }
-        let Some(end) = slots.iter().position(|slot| slot.id == more) else {
+        let folder = ItemId::Project(path);
+        let body_start = |slots: &[LayoutSlot]| {
+            slots
+                .iter()
+                .position(|slot| slot.id == folder)
+                .map(|index| index + 1)
+        };
+        let (Some(start), Some(before)) = (body_start(slots), body_start(&self.slots[..old_top]))
+        else {
             self.more_at_top = None;
             return None;
         };
-        let folder = ItemId::Project(path);
-        let body_start = |slots: &[LayoutSlot], button: usize| {
-            slots[..button]
+        let end = start
+            + slots[start..]
                 .iter()
-                .rposition(|slot| slot.id == folder)
-                .map(|index| index + 1)
-        };
-        let start = body_start(slots, end)?;
-        let before = body_start(&self.slots, old_top)?;
+                .take_while(|slot| slot.session().is_some())
+                .count();
+        // An exhausted cursor can remove the button in the very layout that
+        // inserts the final chats. Resolve those rows before losing the anchor.
+        if slots.get(end).is_none_or(|slot| slot.id != more) {
+            self.more_at_top = None;
+        }
         if end - start <= old_top - before {
             // A remote page may still be on its way.
             return None;
@@ -291,7 +310,32 @@ impl SessionList {
     /// When closing removes the top row, continue with the nearest old row
     /// below it, or above it at the end. Reset the removed row's inner offset.
     /// Search the old order so another newly opened folder cannot take over.
-    fn neighbor_after_removal(&self, slots: &[LayoutSlot], old_top: usize) -> Option<ListOffset> {
+    fn neighbor_after_removal(
+        &self,
+        slots: &[LayoutSlot],
+        old_top: usize,
+        deleted: Option<&std::ops::Range<usize>>,
+    ) -> Option<ListOffset> {
+        if let Some(deleted) = deleted.filter(|range| range.end == old_top + 1) {
+            // The very next old row survived or, for a single last-row
+            // deletion, the preceding row survived. Other cases may find a
+            // duplicate of a deleted neighbor and need the full lookup.
+            let neighbor = self.slots.get(deleted.end).or_else(|| {
+                (deleted.start == old_top)
+                    .then(|| old_top.checked_sub(1))
+                    .flatten()
+                    .and_then(|row| self.slots.get(row))
+            });
+            if let Some(neighbor) = neighbor {
+                return slots
+                    .iter()
+                    .rposition(|slot| slot.id == neighbor.id)
+                    .map(|item_ix| ListOffset {
+                        item_ix,
+                        offset_in_item: px(0.),
+                    });
+            }
+        }
         let positions: HashMap<_, _> = slots
             .iter()
             .enumerate()
@@ -461,6 +505,53 @@ mod tests {
     use crate::ui::{operations, prefs};
     use gpui_kit::*;
     use proteus_tabs::ChatKey;
+
+    #[::core::prelude::v1::test]
+    fn final_catalog_page_keeps_the_first_revealed_chat_at_the_more_anchor() {
+        use super::{ItemId, LayoutSlot};
+        use std::{path::Path, rc::Rc};
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        app.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |workspace, _| {
+                let list = &mut workspace.session_list;
+                let path: Rc<Path> = Path::new("/paged").into();
+                let next: Rc<Path> = Path::new("/next").into();
+                let chat = |name: &str| ItemId::Session(Rc::new(ChatKey::Codex(name.into())));
+                let layout = |tail: ItemId| {
+                    [
+                        ItemId::Project(path.clone()),
+                        chat("old1"),
+                        chat("old2"),
+                        tail,
+                        ItemId::Project(next.clone()),
+                        chat("other"),
+                    ]
+                    .map(|id| LayoutSlot { id, focus: None })
+                    .into()
+                };
+                list.set_layout(layout(ItemId::More(path.clone())), vec![], None, window);
+                list.scroll.scroll_to(ListOffset {
+                    item_ix: 3,
+                    offset_in_item: px(0.),
+                });
+                list.more_toggled(&path, true);
+                // A still-pending remote read does not consume the reveal.
+                list.set_layout(layout(ItemId::More(path.clone())), vec![], None, window);
+                assert!(list.more_at_top.is_some());
+                // No next cursor and ≤ 5 roots: the button disappears when
+                // the last matching chat arrives, not in a separate layout.
+                list.set_layout(layout(chat("final")), vec![], None, window);
+                assert_eq!(list.scroll.logical_scroll_top().item_ix, 3);
+                assert!(list.more_at_top.is_none());
+            });
+        });
+    }
 
     #[::core::prelude::v1::test]
     fn closing_the_anchor_folder_keeps_the_next_old_row_even_if_another_folder_opens() {

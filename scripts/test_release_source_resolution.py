@@ -82,16 +82,22 @@ class SourceResolutionTests(unittest.TestCase):
             with (
                 patch.object(sources, "ROOT", root),
                 patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve,
-                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=b"commit\n")) as git,
+                patch.object(subprocess, "run", side_effect=[
+                    subprocess.CompletedProcess([], 0, stdout=os.fsencode(checkout) + b"\n"),
+                    subprocess.CompletedProcess([], 0, stdout=b"commit\n"),
+                    subprocess.CompletedProcess([], 0),
+                ]) as git,
                 patch.object(subprocess, "check_output", return_value=b"") as status,
                 patch.dict(os.environ, {"PROTEUS_TEST_EXTENSIONS": str(root / "override")}),
             ):
                 self.assertEqual(sources.resolve("extensions", pinned=True), checkout)
 
-        resolve.assert_not_called()
+        self.assertEqual(resolve.call_args_list, [call(checkout), call(checkout)])
         status.assert_called_once_with(
             ["git", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no"], cwd=checkout)
         self.assertEqual(git.call_args_list, [
+            call(["git", "rev-parse", "--show-toplevel"], cwd=checkout,
+                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL),
             call(["git", "cat-file", "-t", revision], cwd=checkout,
                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL),
             call(["git", "checkout", "--detach", revision], cwd=checkout,

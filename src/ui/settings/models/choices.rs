@@ -117,6 +117,15 @@ impl SettingsView {
             .chain(self.baseline.models.values())
             .filter(|p| p.provider == provider)
         {
+            // Provider and active-session capabilities take precedence.
+            // Only index defaults which can actually reach the picker.
+            if offered
+                .get(preset.model.as_str())
+                .is_some_and(|levels| !levels.is_empty())
+                || (preset.reasoning_efforts.is_empty() && preset.reasoning.effort.is_none())
+            {
+                continue;
+            }
             presets.entry(&preset.model).or_default().extend(
                 preset
                     .reasoning_efforts

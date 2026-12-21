@@ -8,7 +8,10 @@ use proteus_contracts::app_protocol::AppSubagentSession;
 use super::super::chat::{Chat, readonly::Target};
 use super::super::extensions::SurfaceView;
 use super::super::workspace::Workspace;
-use crate::tabs::{ChatKey, Edge, PaneId, TabLayout};
+use crate::{
+    api::Api,
+    tabs::{ChatKey, Edge, PaneId, TabLayout},
+};
 
 fn catalog_target(
     summaries: &[crate::conversations::ConversationSummary],
@@ -138,20 +141,14 @@ impl Workspace {
         }
         // A task link and the catalog carry different optional task metadata,
         // but address one exact durable session. Reuse even an unloaded tab.
-        let id = self
-            .layout
-            .panes()
-            .into_iter()
-            .flat_map(|pane| pane.tabs.iter())
-            .find_map(|id| {
-                Target::parse(id)
-                    .filter(|shown| shown.owner == target.owner && shown.session == target.session)
-                    .map(|_| id.to_owned())
-            })
-            .unwrap_or_else(|| target.id());
-        if self.show_external_tab(&id, cx) {
-            return;
-        }
+        let id = if let Some(id) = target.retained_id(&self.layout) {
+            id.to_owned()
+        } else {
+            if self.show_external_subagent_tab(&target, cx) {
+                return;
+            }
+            target.id()
+        };
         self.retry_subagent_document(&id, cx);
         if self.layout.contains(&id) {
             self.show_tab_in(&id, None, window, cx);
@@ -238,6 +235,17 @@ impl Workspace {
             let chat = surface.view.clone().downcast::<Chat>().ok()?;
             Some((id.as_str(), chat))
         })
+    }
+
+    pub(in crate::ui) fn rebind_saved_subagents(
+        &self,
+        previous: u64,
+        api: &Api,
+        cx: &mut Context<Self>,
+    ) {
+        for (_, chat) in self.retained_chat_documents() {
+            chat.update(cx, |chat, cx| chat.rebind_readonly_core(previous, api, cx));
+        }
     }
 
     pub(super) fn refresh_subagent_documents(
@@ -539,5 +547,30 @@ mod tests {
         assert_eq!(target.parent, parent);
         assert_eq!(spaces.active_root(), Some(target.owner.as_str()));
         assert_eq!(Target::parse(&target.id()), Some(target));
+    }
+
+    #[::core::prelude::v1::test]
+    fn retained_child_address_uses_owner_and_durable_session() {
+        let parent = tabs::chat(std::path::Path::new("/saved/parent"));
+        let sent = Target {
+            owner: parent.clone(),
+            parent,
+            child_thread_id: Some("logical-child".into()),
+            session: AppSubagentSession {
+                session_id: uuid::Uuid::from_u128(2),
+                session_dir: "/saved/child".into(),
+            },
+        };
+        let mut layout = TabLayout::default();
+        let id = sent.id();
+        layout.open(&id, |_| false);
+        let mut catalog = Target {
+            child_thread_id: None,
+            ..sent
+        };
+        assert_ne!(catalog.id(), id);
+        assert_eq!(catalog.retained_id(&layout), Some(id.as_str()));
+        catalog.session.session_id = uuid::Uuid::from_u128(3);
+        assert_eq!(catalog.retained_id(&layout), None);
     }
 }

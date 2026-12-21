@@ -59,7 +59,12 @@ impl TabMenu {
         }
     }
 
-    pub(super) fn build(&self, menu: PopupMenu, workspace: &WeakEntity<Workspace>) -> PopupMenu {
+    pub(super) fn build(
+        &self,
+        menu: PopupMenu,
+        workspace: &WeakEntity<Workspace>,
+        cx: &App,
+    ) -> PopupMenu {
         let item = |label: &'static str,
                     enabled: bool,
                     run: fn(&mut Workspace, &str, PaneId, &mut Window, &mut Context<Workspace>)| {
@@ -70,6 +75,31 @@ impl TabMenu {
                     workspace
                         .update(cx, |this, cx| run(this, &id, pane, window, cx))
                         .ok();
+                })
+        };
+        let space = workspace
+            .read_with(cx, |this, _| {
+                this.spaces.active_root().map(SharedString::from)
+            })
+            .ok()
+            .flatten();
+        let close_group = |label: &'static str, enabled: bool, close: fn(&mut TabLayout, &str)| {
+            let (workspace, id, pane, space) =
+                (workspace.clone(), self.id.clone(), self.pane, space.clone());
+            PopupMenuItem::new(label)
+                .disabled(!enabled)
+                .on_click(move |_, window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        // The strip can outlive a move or a switch of saved area.
+                        // A bulk action must not follow the anchor into that area.
+                        if this.spaces.active_root() != space.as_ref().map(SharedString::as_str)
+                            || this.layout.pane_of(&id) != Some(pane)
+                        {
+                            return;
+                        }
+                        this.update_tabs(cx, |tabs| close(tabs, &id));
+                        this.focus_active(window, cx);
+                    });
                 })
         };
         // A retained menu applies what it offered, even if the pin changed meanwhile.
@@ -86,15 +116,15 @@ impl TabMenu {
         .item(item("Закрыть", true, |this, id, _, window, cx| {
             this.close_tab(id, window, cx)
         }))
-        .item(item(
+        .item(close_group(
             "Закрыть другие",
             self.has_others,
-            |this, id, _, window, cx| this.close_other_tabs(id, window, cx),
+            TabLayout::close_others,
         ))
-        .item(item(
+        .item(close_group(
             "Закрыть справа",
             self.has_right,
-            |this, id, _, window, cx| this.close_tabs_right(id, window, cx),
+            TabLayout::close_right,
         ))
         .separator()
         .item(item(
@@ -147,16 +177,4 @@ pub(super) fn new_tab_menu(
                 this.open_terminal(Some(pane), window, cx)
             })),
     )
-}
-
-impl Workspace {
-    fn close_other_tabs(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.update_tabs(cx, |tabs| tabs.close_others(id));
-        self.focus_active(window, cx);
-    }
-
-    fn close_tabs_right(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.update_tabs(cx, |tabs| tabs.close_right(id));
-        self.focus_active(window, cx);
-    }
 }

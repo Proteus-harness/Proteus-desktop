@@ -17,14 +17,21 @@ impl TabLayout {
     }
 
     pub fn activate(&mut self, pane: PaneId, id: &str) {
-        let Some(target) = self.root_mut().pane_mut(pane) else {
+        let Some(target) = self.pane(pane).filter(|target| target.has(id)) else {
             return;
         };
-        if target.has(id) {
-            target.show(id);
-            self.focused = pane;
-            self.remember_chat(id);
+        // Focusing an already-current visit changes only layout-level state.
+        // Still record the first visit to a restored tab, whose history is empty.
+        if target.active.as_deref() != Some(id)
+            || target.history.last().map(String::as_str) != Some(id)
+        {
+            self.root_mut()
+                .pane_mut(pane)
+                .expect("pane exists")
+                .show(id);
         }
+        self.focused = pane;
+        self.remember_chat(id);
     }
 
     /// Turns the preview tab `id` into a regular one.
@@ -267,5 +274,66 @@ impl TabLayout {
             .find(|id| now.contains(id))
             .unwrap_or(now[0]);
         self.sync_chat_context();
+    }
+}
+
+#[cfg(test)]
+mod activation_cow_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn reactivating_the_visible_tab_keeps_the_shared_pane_tree() {
+        let mut layout = TabLayout::default();
+        for i in 0..300 {
+            layout.open(&format!("fixture:{i}"), |_| false);
+        }
+        let checkpoint = layout.clone();
+        layout.activate(PaneId(0), "fixture:299");
+        assert_eq!(layout, checkpoint);
+        assert!(Arc::ptr_eq(&layout.root, &checkpoint.root));
+    }
+
+    #[test]
+    fn rejected_activation_never_copies_a_shared_tree() {
+        for (pane, id) in [(PaneId(0), "fixture:absent"), (PaneId(137), "fixture:open")] {
+            let mut layout = TabLayout::default();
+            layout.open("fixture:open", |_| false);
+            let checkpoint = layout.clone();
+            layout.activate(pane, id);
+            assert_eq!(layout, checkpoint);
+            assert!(Arc::ptr_eq(&layout.root, &checkpoint.root));
+        }
+    }
+
+    #[test]
+    fn focusing_a_visible_chat_in_another_pane_updates_the_command_context() {
+        let mut layout = TabLayout::default();
+        layout.open("chat:/first", |_| false);
+        layout.open("chat:/second", |_| false);
+        layout.split_active(Edge::Right);
+        let right = layout.pane_of("chat:/second").unwrap();
+        layout.activate(PaneId(0), "chat:/first");
+        let checkpoint = layout.clone();
+        layout.activate(right, "chat:/second");
+        assert_eq!(layout.focused, right);
+        assert_eq!(layout.last_chat.as_deref(), Some("chat:/second"));
+        assert!(Arc::ptr_eq(&layout.root, &checkpoint.root));
+    }
+
+    #[test]
+    fn restoring_an_active_tab_without_visits_still_records_its_first_visit() {
+        let mut layout = TabLayout::default();
+        for id in ["fixture:a", "fixture:b", "fixture:c"] {
+            layout.open(id, |_| false);
+        }
+        let saved = serde_json::to_string(&layout).unwrap();
+        let mut restored: TabLayout = serde_json::from_str(&saved).unwrap();
+        assert!(restored.pane(PaneId(0)).unwrap().history.is_empty());
+        restored.activate(PaneId(0), "fixture:c");
+        restored.activate(PaneId(0), "fixture:b");
+        restored.close("fixture:b");
+        assert_eq!(restored.active(PaneId(0)), Some("fixture:c"));
+        assert_eq!(restored.validate(), Ok(()));
     }
 }

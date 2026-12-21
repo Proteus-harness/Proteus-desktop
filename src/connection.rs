@@ -128,15 +128,16 @@ pub fn spawn_pump(api: Api, session_dir: std::path::PathBuf) -> async_channel::R
     let spawned = std::thread::Builder::new()
         .name("proteus-events".into())
         .spawn(move || {
-            let mut delay = RECONNECT_DELAY;
+            let mut backoff = RECONNECT_DELAY;
             // Startup may discard the receiver before this thread first runs.
             while !tx.is_closed() {
+                let mut opened_at = None;
                 let error = match api.events(&session_dir) {
                     Ok(mut stream) => {
+                        opened_at = Some(Instant::now());
                         if tx.send_blocking(PumpItem::Connected).is_err() {
                             return;
                         }
-                        delay = RECONNECT_DELAY;
                         loop {
                             match stream.next() {
                                 Some(Ok(StreamItem::Event(event))) => {
@@ -163,6 +164,7 @@ pub fn spawn_pump(api: Api, session_dir: std::path::PathBuf) -> async_channel::R
                 }
                 // Attempts that keep failing come less often; a dropped
                 // receiver is still noticed within a step.
+                let delay = reconnect_after_failure(&mut backoff, opened_at.map(|at| at.elapsed()));
                 let resume = Instant::now() + delay;
                 while Instant::now() < resume {
                     std::thread::sleep(RECONNECT_STEP);
@@ -170,7 +172,6 @@ pub fn spawn_pump(api: Api, session_dir: std::path::PathBuf) -> async_channel::R
                         return;
                     }
                 }
-                delay = (delay * 2).min(MAX_RECONNECT_DELAY);
             }
         });
     if let Err(error) = spawned {
@@ -181,4 +182,43 @@ pub fn spawn_pump(api: Api, session_dir: std::path::PathBuf) -> async_channel::R
         return rx;
     }
     rx
+}
+
+fn reconnect_after_failure(backoff: &mut Duration, uptime: Option<Duration>) -> Duration {
+    // A 200 response immediately followed by EOF is another failed attempt.
+    // A stream that stayed open is healthy even if the chat had no activity.
+    let delay = if uptime.is_some_and(|uptime| uptime >= RECONNECT_DELAY) {
+        RECONNECT_DELAY
+    } else {
+        *backoff
+    };
+    *backoff = (delay * 2).min(MAX_RECONNECT_DELAY);
+    delay
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_lived_streams_back_off_and_a_sustained_idle_stream_resets_them() {
+        let mut backoff = RECONNECT_DELAY;
+        let quick_eof = Some(Duration::from_millis(10));
+        for (uptime, expected) in [
+            (None, 2),
+            (quick_eof, 4),
+            (quick_eof, 8),
+            (None, 16),
+            (quick_eof, 30),
+            (quick_eof, 30),
+            (Some(RECONNECT_DELAY), 2),
+            (quick_eof, 4),
+            (Some(Duration::from_secs(60)), 2),
+        ] {
+            assert_eq!(
+                reconnect_after_failure(&mut backoff, uptime),
+                Duration::from_secs(expected)
+            );
+        }
+    }
 }

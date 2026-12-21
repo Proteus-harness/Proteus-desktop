@@ -632,18 +632,17 @@ impl Chat {
         if let Some(error) = &config.model_catalog_error {
             self.show_notice(format!("Не удалось загрузить каталог моделей: {error}"), cx);
         }
-        if let Some(path) = config.config_path.as_ref().map(std::path::PathBuf::from) {
-            let handle = self.window_handle;
-            cx.defer(move |cx| {
-                handle
-                    .update(cx, |_, window, cx| {
-                        crate::ui::prefs::set_visual_agent(&path, window, cx)
-                    })
-                    .ok();
-            });
-        }
+        let prior_path = self
+            .session
+            .config
+            .as_ref()
+            .and_then(|config| config.config_path.as_deref());
+        let profile_changed = prior_path != config.config_path.as_deref();
         let config = Arc::new(config);
         self.session.config = Some(config.clone());
+        if profile_changed {
+            cx.emit(ChatEvent::ProfileChanged);
+        }
         cx.emit(ChatEvent::state_changed());
         config
     }

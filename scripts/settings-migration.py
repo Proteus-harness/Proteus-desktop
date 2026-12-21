@@ -98,9 +98,14 @@ def reject_credentials(value, location):
 
 def read_settings(path):
     regular_path(path)
-    if path.stat().st_size > MAX_FILE:
+    with path.open('rb') as source:
+        if os.fstat(source.fileno()).st_size > MAX_FILE:
+            raise ValueError(f'Settings file is too large: {path}')
+        # Keep the read bounded even if an ordinary writer grows this file.
+        data = source.read(MAX_FILE + 1)
+    if len(data) > MAX_FILE:
         raise ValueError(f'Settings file is too large: {path}')
-    return path.read_bytes()
+    return data
 
 
 def _settings_json(value):
@@ -202,9 +207,38 @@ def settings_tree(root, *, excluded=frozenset(), suffix=None):
 
     for directory, folders, files in os.walk(root, onerror=failed):
         parent = Path(directory)
-        for name in (*folders, *files):
+        entries = (*folders, *files)
+        if excluded:
+            # Keep direct entries for validation, but never scan excluded descendants.
+            folders[:] = [name for name in folders if name not in excluded]
+        for name in entries:
             if suffix is None or os.path.normcase(name).endswith(suffix):
                 yield parent / name
+
+
+def publish_new_archive(staged, destination):
+    """Claim an absent export path without requiring hard links on Linux."""
+    import errno
+
+    try:
+        os.link(staged, destination)
+        return
+    except OSError as error:
+        if sys.platform != 'linux' or error.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.EMLINK, errno.ENOSYS):
+            raise
+        # Match the installer's no-replace fallback on filesystems without
+        # hard links. The closed draft already lives beside its destination.
+        try:
+            import ctypes
+            rename = ctypes.CDLL(None, use_errno=True).renameat2
+        except (ImportError, AttributeError):
+            raise error from None
+        at_fdcwd, no_replace = -100, 1
+        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        rename.restype = ctypes.c_int
+        if rename(at_fdcwd, os.fsencode(staged), at_fdcwd, os.fsencode(destination), no_replace):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), staged, None, destination) from error
 
 
 def export_archive(args):
@@ -252,7 +286,7 @@ def export_archive(args):
         raise ValueError(f'Archive already exists: {destination}')
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Keep exclusive publication, but write the archive through the original descriptor.
-    with (staged_settings_file(destination, os.link) as draft,
+    with (staged_settings_file(destination, publish_new_archive) as draft,
           tarfile.open(draft.name, 'w:gz', fileobj=draft) as archive):
         for name, data in [('manifest.json', manifest_data), *files.items()]:
             entry = tarfile.TarInfo(name)
@@ -372,24 +406,37 @@ def is_profile_filename(name):
     return name == 'config.toml' or name.endswith('.config.toml')
 
 
-def profile_storage(path, data_by_path, home, *, doc, profiles):
+def profile_storage(path, data_by_path, home, *, doc, profiles, memo=None):
     # A single ordered path → remaining includes stack is also the cycle guard.
-    # Do not memoize completed files: another branch reads the current input.
+    # Cache only facts parsed from the immutable input bytes, never a branch
+    # result or a live include. Still resolve and visit every edge in order.
     pending = {}
     selected = declared = False
     shadow = None
     while True:
         if path in pending:
             raise ValueError(f'Circular config include: {path}')
-        if doc is None:
-            data = data_by_path[path] if path in data_by_path else read_settings(path)
-            doc = structured(data, path.suffix)
-        check_schema(doc, path, PROFILE_SCHEMA_VERSION)
-        local_selection = 'session_storage' in doc.get('modules', {})
-        components = doc.get('components', {})
-        declared |= 'session-storage' in components or any(
-            'session_storage' in component.get('exports', {}) for component in components.values()
-        )
+        immutable = path in data_by_path
+        facts = memo.get(path) if memo is not None and immutable and doc is None else None
+        if facts is None:
+            if doc is None:
+                data = data_by_path[path] if immutable else read_settings(path)
+                doc = structured(data, path.suffix)
+            check_schema(doc, path, PROFILE_SCHEMA_VERSION)
+            local = 'session_storage' in doc.get('modules', {})
+            components = doc.get('components', {})
+            declares = 'session-storage' in components or any(
+                'session_storage' in component.get('exports', {}) for component in components.values()
+            )
+            entries = () if local else doc.get('include', ())
+            if isinstance(entries, str):
+                entries = (entries,)
+            facts = local, declares, entries
+            if memo is not None and immutable and isinstance(entries, (tuple, list)):
+                if all(isinstance(entry, str) for entry in entries):
+                    facts = memo[path] = local, declares, tuple(entries)
+        local_selection, declares, entries = facts
+        declared |= declares
         if local_selection:
             selected = True  # Skip this file's includes, not its siblings.
             shadow = None
@@ -398,8 +445,7 @@ def profile_storage(path, data_by_path, home, *, doc, profiles):
             # own selection will acquire a default, unless it inherits one too.
             if selected and path in profiles:
                 shadow = path
-            includes = doc.get('include', [])
-            pending[path] = iter((includes,) if isinstance(includes, str) else includes)
+            pending[path] = iter(entries)
 
         while pending:
             parent = next(reversed(pending))
@@ -408,17 +454,19 @@ def profile_storage(path, data_by_path, home, *, doc, profiles):
             except StopIteration:
                 pending.popitem()
                 continue
-            include = home / entry[2:] if entry.startswith('~/') else parent.parent / entry
+            # Match Core's home aliases, without general environment expansion.
+            prefix, _, relative = entry.partition('/')
+            include = home / relative if prefix in ('~', '$HOME', '${HOME}') else parent.parent / entry
             path, doc = include.resolve(), None
             break
         else:
             return selected, declared, shadow
 
 
-def with_session_storage(path, data_by_path, home, *, profiles=()):
+def with_session_storage(path, data_by_path, home, *, profiles=(), memo=None):
     data = data_by_path[path]
     expected = structured(data, path.suffix)
-    selected, declared, shadow = profile_storage(path, data_by_path, home, doc=expected, profiles=profiles)
+    selected, declared, shadow = profile_storage(path, data_by_path, home, doc=expected, profiles=profiles, memo=memo)
     if shadow is not None:
         raise ValueError(f'{path}: upgrading {shadow} would override inherited storage; '
                          'choose modules.session_storage explicitly')
@@ -427,28 +475,41 @@ def with_session_storage(path, data_by_path, home, *, profiles=()):
     if declared:
         raise ValueError(f'{path}: choose an existing storage export in modules.session_storage')
     text = data.decode('utf-8')
+    has_modules = 'modules' in expected
     modules = expected.setdefault('modules', {})
     had_modules = bool(modules)
     modules['session_storage'] = 'conversation'
     component = tomllib.loads(STORAGE_COMPONENT)['components']
     expected.setdefault('components', {}).update(component)
-    header = re.search(r'(?m)^[ \t]*\[[ \t]*modules[ \t]*\][ \t]*(?:#[^\n]*)?$', text)
-    inline = re.search(r'(?m)^[ \t]*modules[ \t]*=[ \t]*\{', text)
-    if header:
-        text = text[:header.end()] + '\nsession_storage = "conversation"' + text[header.end():]
-    elif inline:
-        field = 'session_storage = "conversation", ' if had_modules else 'session_storage = "conversation"'
-        text = text[:inline.end()] + field + text[inline.end():]
-    else:
-        text = text.rstrip() + '\n\n[modules]\nsession_storage = "conversation"\n'
-    text = text.rstrip() + '\n\n' + STORAGE_COMPONENT.lstrip()
-    try:
-        unchanged_settings = tomllib.loads(text) == expected
-    except tomllib.TOMLDecodeError:
-        unchanged_settings = False
-    if not unchanged_settings:
+    first_ending = re.search(r'\r?\n', text)
+    newline = first_ending[0] if first_ending else '\n'
+
+    def attempt(key, *, dotted=False):
+        header = re.search(rf'(?m)^[ \t]*\[[ \t]*{key}[ \t]*\][ \t]*(?:#[^\r\n]*)?(?=(\r?\n|$))', text)
+        inline = re.search(rf'(?m)^[ \t]*{key}[ \t]*=[ \t]*\{{', text)
+        ending = (header[1] if header else None) or newline
+        field = 'session_storage = "conversation"'
+        if dotted:
+            updated = 'modules.' + field + ending + text
+        elif header:
+            updated = text[:header.end()] + ending + field + text[header.end():]
+        elif inline:
+            updated = text[:inline.end()] + field + (', ' if had_modules else '') + text[inline.end():]
+        else:
+            updated = text.rstrip() + ending * 2 + '[modules]' + ending + field
+        updated = updated.rstrip() + ending * 2 + STORAGE_COMPONENT.lstrip().replace('\n', ending)
+        try:
+            return updated.encode() if tomllib.loads(updated) == expected else None
+        except tomllib.TOMLDecodeError:
+            return None
+
+    updated = attempt('modules')
+    if updated is None and has_modules:
+        # Try other legal spellings only if the existing writer failed.
+        updated = attempt(r"""(?:"modules"|'modules')""") or attempt('modules', dotted=True)
+    if updated is None:
         raise ValueError(f'{path}: add session storage to this TOML profile manually')
-    return text.encode()
+    return updated
 
 
 def storage_updates(original, home, *, profiles=None):
@@ -464,7 +525,8 @@ def storage_updates(original, home, *, profiles=None):
             raise ValueError('Multiple settings files resolve to the same destination')
     else:
         source = original
-    return {path: with_session_storage(identity, source, home, profiles=targets)
+    memo = {}
+    return {path: with_session_storage(identity, source, home, profiles=targets, memo=memo)
             for identity, path in targets.items()}
 
 
@@ -515,11 +577,11 @@ def with_native_go(data):
             or config.get('provider') != 'opencode-go'
             or config.keys() - {'provider', 'api_key', 'database_path'}):
         return data
-    # Rewrite only the stock spelling, and verify the entire TOML round trip.
-    text = text.replace('[components.opencode-model]\ncommand = "proteus-opencode-module"',
-                        '[components.opencode-model]\ncommand = "proteus-model-pack-module"', 1)
-    text = text.replace('[module_config.model.opencode]\n',
-                        '[module_config.model.opencode]\nimplementation = "opencode_go"\n', 1)
+    # Rewrite only the stock spelling and preserve each section's line ending.
+    text = re.sub(r'(?m)^([ \t]*\[components\.opencode-model\]\r?\ncommand = )"proteus-opencode-module"',
+                  r'\1"proteus-model-pack-module"', text, count=1)
+    text = re.sub(r'(?m)^([ \t]*\[module_config\.model\.opencode\])(\r?\n)',
+                  r'\1\2implementation = "opencode_go"\2', text, count=1)
     config['implementation'] = 'opencode_go'
     component['command'] = 'proteus-model-pack-module'
     return text.encode('utf-8') if tomllib.loads(text) == expected else data
@@ -750,6 +812,7 @@ def upgrade_stock_tool_policies(args):
         installed, bundled, recover_partial=(installed / '.stock-tool-policies-v1').is_file(),
         tools=tools, model_idle=model_idle,
     )
+    incomplete = False
     hook_profiles = installed.glob('*.toml') if tools else ()
     for target in hook_profiles:
         stock = bundled / target.name
@@ -758,13 +821,18 @@ def upgrade_stock_tool_policies(args):
         try:
             source = updates[target] if target in updates else read_settings(target)
             migrated = with_stock_hook_events(source, stock)
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+            # An editor may still be writing this profile. Keep the sweep
+            # retryable without blocking migration of the other valid profiles.
+            incomplete = True
+            continue
         except ValueError:
             continue
         if migrated != source:
             updates[target] = migrated
     apply_settings(state, updates, args.dry_run, action='update')
     if not args.dry_run:
-        if tools:
+        if tools and not incomplete:
             marker.touch()
         if model_idle:
             idle_marker.touch()
@@ -816,7 +884,18 @@ def _changed_settings(data_by_path):
     return prepared
 
 
-def _restore_setting(destination, saved):
+def _restore_setting(destination, saved, installed):
+    try:
+        current = destination.lstat()
+    except FileNotFoundError:
+        if saved is None:
+            return
+        raise
+    # Best effort: don't undo a newer atomic save, in-place edit or file removal.
+    if (not os.path.samestat(current, installed)
+            or (current.st_mode, current.st_size, current.st_mtime_ns)
+            != (installed.st_mode, installed.st_size, installed.st_mtime_ns)):
+        raise OSError('Settings changed after publication; keeping the current path')
     if saved is None:
         destination.unlink(missing_ok=True)
         return
@@ -856,7 +935,7 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
     def write(path, data, previous=None):
         def publish(draft, destination):
             # Include an interrupted rename if it consumed the temporary file.
-            written.append((destination, previous))
+            written.append((destination, previous, os.lstat(draft)))
             try:
                 os.replace(draft, destination)
             except BaseException:
@@ -875,12 +954,12 @@ def apply_settings(state_dir, data_by_path, dry_run, action='restore'):
                 saved.chmod(0o600)
             destination.parent.mkdir(parents=True, exist_ok=True)
             write(destination, data, saved)
-        manifest = {str(saved): str(path) for path, saved in written if saved}
+        manifest = {str(saved): str(path) for path, saved, _ in written if saved}
         write(backup / 'manifest.json', (json.dumps(manifest, indent=2) + '\n').encode())
     except BaseException as failure:
-        for destination, saved in reversed(written):
+        for destination, saved, installed in reversed(written):
             try:
-                _restore_setting(destination, saved)
+                _restore_setting(destination, saved, installed)
             except OSError as error:
                 if saved is None:
                     recovery = 'check whether the new file remains'

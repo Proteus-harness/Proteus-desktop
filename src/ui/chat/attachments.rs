@@ -158,7 +158,10 @@ fn has_paste_text(item: &ClipboardItem) -> bool {
 
 impl Chat {
     pub(super) fn can_pick_images(&self) -> bool {
-        self.supports_core() && self.session.connected && !self.attachments_loading
+        self.supports_core()
+            && self.session.connected
+            && !self.image_picker_open
+            && !self.attachments_loading
     }
 
     pub(super) fn attach_files<P: Into<PathBuf>>(
@@ -234,6 +237,8 @@ impl Chat {
             return;
         }
         let generation = self.attachment_generation;
+        self.image_picker_open = true;
+        cx.notify();
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -241,16 +246,22 @@ impl Chat {
             prompt: Some("Прикрепить".into()),
         });
         cx.spawn(async move |this, cx| {
-            let selection = image_selection(paths.await).transpose();
-            let Some(selection) = selection else {
-                return;
-            };
-            this.update(cx, |this, cx| match selection {
-                Ok(paths) if this.attachment_generation == generation => {
-                    this.attach_files(paths, cx)
+            let selection = image_selection(paths.await);
+            this.update(cx, |this, cx| {
+                // A normal cancel and a failed platform response both release
+                // the chooser without changing the image-read state.
+                this.image_picker_open = false;
+                match selection {
+                    Ok(Some(paths)) if this.attachment_generation == generation => {
+                        this.attach_files(paths, cx);
+                    }
+                    Ok(Some(_)) => {
+                        this.show_notice("Черновик изменился; прикрепите изображения ещё раз", cx);
+                    }
+                    Ok(None) => {}
+                    Err(message) => this.show_notice(message, cx),
                 }
-                Ok(_) => this.show_notice("Черновик изменился; прикрепите изображения ещё раз", cx),
-                Err(message) => this.show_notice(message, cx),
+                cx.notify();
             })
             .ok();
         })
@@ -405,6 +416,58 @@ mod tests {
         let error = image_selection::<()>(Ok(Err(anyhow::anyhow!("private-path")))).unwrap_err();
         assert!(!error.contains("private-path"));
         assert_eq!(image_selection(Err(())), Err(error));
+    }
+
+    #[::core::prelude::v1::test]
+    fn image_picker_owns_one_pending_prompt_and_cancel_allows_reopen() {
+        use crate::api::Api;
+        use crate::ui::chat::{Chat, Session};
+        use gpui_kit::{AppContext as _, WeakEntity};
+        use std::rc::Rc;
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let visual = app.add_empty_window();
+        let chat = visual.update(|window, cx| {
+            cx.new(|cx| {
+                let mut session = Session::new("image-picker-test".into());
+                session.connected = true;
+                Chat::base(
+                    Some(Api::new("http://127.0.0.1:1", "unused")),
+                    WeakEntity::new_invalid(),
+                    session,
+                    Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                )
+            })
+        });
+        for _ in 0..2 {
+            visual.update(|window, cx| {
+                chat.update(cx, |chat, cx| {
+                    assert!(chat.can_pick_images());
+                    chat.choose_images(window, cx);
+                    chat.choose_images(window, cx);
+                    assert!(!chat.can_pick_images());
+                    assert!(!chat.attachments_loading);
+                });
+            });
+            assert!(visual.did_prompt_for_paths());
+            visual.simulate_path_prompt_response(|options| {
+                assert!(options.files && options.multiple);
+                None
+            });
+            visual.run_until_parked();
+            assert!(!visual.did_prompt_for_paths());
+            visual.update(|_, cx| {
+                let chat = chat.read(cx);
+                assert!(chat.can_pick_images());
+                assert!(chat.attachments.is_empty());
+            });
+        }
     }
 
     fn png(size: usize) -> Vec<u8> {

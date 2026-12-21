@@ -14,7 +14,7 @@ impl Summary {
     }
 }
 
-pub(super) fn summarize(entries: &[Entry]) -> Summary {
+pub(super) fn summarize(entries: &[Entry], connected: bool) -> Summary {
     let mut count = 0;
     let mut reasoning = 0;
     let mut status = ToolStatus::Done;
@@ -24,7 +24,8 @@ pub(super) fn summarize(entries: &[Entry]) -> Summary {
             continue;
         };
         count += 1;
-        status = status.max(ToolStatus::from_wire(&tool.status));
+        // A stale live state must not mask a settled failure when offline.
+        status = status.max(ToolStatus::from_wire(&tool.status).visible(connected));
     }
     Summary {
         count,
@@ -72,19 +73,22 @@ mod tests {
             tool("read_file", "unknown"),
             tool("search", "waiting_approval"),
         ]);
-        let waiting = summarize(&calls);
+        let waiting = summarize(&calls, true);
         assert_eq!(waiting.count, 303);
         assert_eq!(waiting.status, ToolStatus::WaitingApproval);
         calls.push(tool("read_file", "approved"));
         calls.push(tool("search", "done"));
-        let running = summarize(&calls);
+        let running = summarize(&calls, true);
         assert_eq!(running.count, 305);
         assert_eq!(running.label(), "Tools · 305");
         let mut reason = tool("think", "done");
         reason.tool = None;
         reason.role = Role::Reasoning;
         calls.push(reason);
-        assert_eq!(summarize(&calls).label(), "Tools · 305   Reasoning · 1");
+        assert_eq!(summarize(&calls, true).label(), "Tools · 305   Reasoning · 1");
         assert_eq!(running.status, ToolStatus::Running);
+        let offline = summarize(&calls, false);
+        assert_eq!(offline.count, running.count);
+        assert_eq!(offline.status, ToolStatus::Failed);
     }
 }

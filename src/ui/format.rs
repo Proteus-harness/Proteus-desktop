@@ -74,14 +74,27 @@ pub(super) fn clip_block_counting<'a>(
     text: &'a str,
     max_lines: usize,
     max_bytes: usize,
-    remaining: impl FnOnce(std::str::Lines<'a>) -> usize,
+    remaining: impl FnOnce(std::iter::Skip<std::str::Lines<'a>>) -> usize,
 ) -> String {
     let mut input = text.lines();
-    let (mut out, cut) = block_prefix(&mut input, max_lines, max_bytes);
-    // A byte cut already consumed its line. Skip the first omitted line otherwise.
+    // Two extra bytes account for a possible CRLF boundary. With no LF
+    // that close, even a stripped CR cannot make the first line fit.
+    let long_first = max_lines > 0
+        && text
+            .as_bytes()
+            .get(..max_bytes.saturating_add(2))
+            .is_some_and(|prefix| !prefix.contains(&b'\n'));
+    let (mut out, cut) = if long_first {
+        let cut = text.floor_char_boundary(max_bytes);
+        (text[..cut].to_owned(), Some(cut))
+    } else {
+        block_prefix(&mut input, max_lines, max_bytes)
+    };
+    // Ordinarily the byte cut already consumed its line. The fast path
+    // defers skipping that line so a cached count never scans its tail.
     if cut.is_some() || input.next().is_some() {
         let partial = cut.is_some_and(|bytes| bytes != 0);
-        let rest = remaining(input) + usize::from(!partial);
+        let rest = remaining(input.skip(usize::from(long_first))) + usize::from(!partial);
         if rest == 0 {
             out.truncate(out.trim_end().len());
             out.push_str("\n… Текст обрезан");

@@ -36,6 +36,16 @@ impl ChatSpaces {
         self.active_saved_layout()
     }
 
+    /// The saved pane tree outside a chat area, even while a root is active.
+    pub fn unbound_layout(&self) -> &TabLayout {
+        &self.loose
+    }
+
+    /// Re-enter the saved unbound area without replacing its tree.
+    pub fn select_unbound(&mut self) {
+        self.active = None;
+    }
+
     /// A frozen view for background work, without taking the inactive areas.
     pub fn active_layout_snapshot(&self) -> Arc<TabLayout> {
         Arc::clone(self.active_saved_layout())
@@ -155,9 +165,28 @@ impl ChatSpaces {
         {
             self.active = None;
         }
-        for layout in self.layouts_mut() {
-            for id in &ids {
-                layout.extract(id);
+        for shared in self.shared_layouts_mut() {
+            let open = shared
+                .root
+                .find_pane(&|pane| pane.tabs.iter().any(|id| ids.contains(id.as_str())))
+                .is_some();
+            if !open
+                && !shared
+                    .closed
+                    .iter()
+                    .any(|tab| ids.contains(tab.id.as_str()))
+            {
+                continue;
+            }
+            // Unaffected areas stay shared with checkpoints. Removing only
+            // a reopen record does not detach that area's pane tree.
+            let layout = Arc::make_mut(shared);
+            if open {
+                for id in &ids {
+                    if layout.contains(id) {
+                        layout.extract(id);
+                    }
+                }
             }
             layout.closed.retain(|tab| !ids.contains(tab.id.as_str()));
         }
@@ -255,7 +284,7 @@ impl ChatSpaces {
     /// Remove invalid documents from every retained area, including its closed
     /// tab history. Root ownership is unaffected by document cleanup.
     pub fn retain_documents(&mut self, keep: impl Fn(&str) -> bool) {
-        for layout in self.layouts_mut() {
+        for layout in self.shared_layouts_mut().map(Arc::make_mut) {
             layout.retain(|id| is_chat(id) || keep(id));
             layout
                 .closed
@@ -263,10 +292,8 @@ impl ChatSpaces {
         }
     }
 
-    fn layouts_mut(&mut self) -> impl Iterator<Item = &mut TabLayout> {
-        std::iter::once(&mut self.loose)
-            .chain(self.roots.values_mut())
-            .map(Arc::make_mut)
+    fn shared_layouts_mut(&mut self) -> impl Iterator<Item = &mut Arc<TabLayout>> {
+        std::iter::once(&mut self.loose).chain(self.roots.values_mut())
     }
 
     pub(super) fn root_layout_mut(&mut self, root: &str) -> Option<&mut TabLayout> {

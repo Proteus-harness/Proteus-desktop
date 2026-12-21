@@ -67,7 +67,8 @@ fn tracked_revision() -> Option<String> {
 fn main() {
     // The distributed Linux client requires glibc >= 2.39. DT_RELR has been
     // supported since 2.36. Limit these lld flags to the native executable.
-    if std::env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu")
+    if env!("CARGO_PKG_NAME") == "proteus-native"
+        && std::env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu")
         && std::env::var("PROFILE").as_deref() == Ok("release")
     {
         println!("cargo:rustc-link-arg-bin=proteus-native=-Wl,-z,pack-relative-relocs,--icf=safe");

@@ -19,6 +19,7 @@ use crate::conversations::{AgentKind, ConversationSummary};
 use crate::launch::Target;
 use crate::preferences::TabWorkspace;
 use crate::tabs::{self, ChatSpaces, TabLayout};
+use crate::ui::chat::readonly::Target as SubagentTarget;
 use crate::ui::prefs;
 
 mod phone;
@@ -78,6 +79,7 @@ struct Group {
     owner: Option<TabWorkspace>,
     open_detached_window: Option<OpenDetachedWindow>,
     core: Arc<CoreSlot>,
+    activity: crate::attention::Tracker,
     operations: Option<Entity<crate::ui::operations::ExecutionState>>,
     // Detached windows share the same local grants and transport.
     phone: phone::PhoneAccess,
@@ -121,6 +123,20 @@ impl WindowGroup {
 
     pub(in crate::ui) fn has_core_connection(&self, connection: u64) -> bool {
         self.0.borrow().core.has(connection)
+    }
+
+    /// The shared Core lease, not its address or an individual window,
+    /// owns the deduplication baseline for background notifications.
+    pub(in crate::ui) fn with_current_activity<R>(
+        &self,
+        connection: u64,
+        observe: impl FnOnce(&mut crate::attention::Tracker) -> R,
+    ) -> Option<R> {
+        let mut group = self.0.borrow_mut();
+        if !group.core.has(connection) {
+            return None;
+        }
+        Some(observe(group.activity.on_connection(connection)))
     }
 
     pub(in crate::ui) fn operations(
@@ -174,7 +190,7 @@ impl WindowGroup {
                     // Store removal once, rather than once per native window.
                     prefs::update(cx, |prefs| {
                         for key in &deleted {
-                            prefs.sessions.forget(key);
+                            prefs.forget_deleted_session(key);
                         }
                     });
                     Self::forget_in_views(views, &deleted, cx);
@@ -280,15 +296,35 @@ impl WindowGroup {
             .iter()
             .find(|(view, spaces)| {
                 view.entity_id() != source
-                    && if tabs::is_chat(id) {
-                        spaces.contains(id)
-                    } else if let Some(root) = root {
-                        spaces.contains_in_root(root, id)
-                    } else {
-                        spaces.active_root().is_none() && spaces.active_layout().contains(id)
-                    }
+                    && external_tab_area(spaces, id, root).is_some()
             })
             .map(|(view, _)| view.clone())
+    }
+
+    fn other_subagent_tab(
+        &self,
+        source: EntityId,
+        target: &SubagentTarget,
+        cx: &App,
+    ) -> Option<(Entity<Workspace>, String)> {
+        self.0
+            .borrow()
+            .windows
+            .iter()
+            .filter(|(view, _)| view.entity_id() != source)
+            .find_map(|(view, spaces)| {
+                let (_, layout) = spaces
+                    .root_layouts()
+                    .find(|(root, _)| *root == target.owner)?;
+                let retained = target.retained_id(layout)?;
+                // A checkpoint can outlive the actual tab or even its window.
+                let view = view.upgrade()?;
+                let contains = view
+                    .read(cx)
+                    .spaces
+                    .contains_in_root(&target.owner, retained);
+                contains.then(|| (view, retained.to_owned()))
+            })
     }
 
     // Only the owned process watcher may retire an app-wide Core lease.
@@ -297,7 +333,11 @@ impl WindowGroup {
         if !self.0.borrow().core.retire(connection) {
             return;
         }
-        self.0.borrow_mut().phone = Default::default();
+        {
+            let mut group = self.0.borrow_mut();
+            group.phone = Default::default();
+            group.activity = Default::default();
+        }
         let views = self.0.borrow().view_snapshot(None);
         for view in views {
             view.update(cx, |this, cx| {
@@ -398,6 +438,7 @@ impl WindowGroup {
                         view.update(cx, |view, cx| {
                             group.watch_backend(api.connection_id(), cx);
                             view.api = Some(api.clone());
+                            view.rebind_saved_subagents(connection, &api, cx);
                             view.space_views.notice = None;
                             view.refresh_sessions_after_rebind(cx);
                             cx.notify();
@@ -461,6 +502,7 @@ impl WindowGroup {
             group.windows.retain(|(view, _)| view.entity_id() != id);
             if group.windows.is_empty() {
                 group.phone = Default::default();
+                group.activity = Default::default();
                 drop(group.core.close());
             }
             if group.quitting {
@@ -517,6 +559,29 @@ impl Group {
     }
 }
 
+/// Resolve the pane tree which actually owns a tab, independent of catalog
+/// ancestry. Documents keep their existing source-area scoping.
+fn external_tab_area<'a>(
+    spaces: &'a ChatSpaces,
+    id: &str,
+    requested_root: Option<&'a str>,
+) -> Option<Option<&'a str>> {
+    if !tabs::is_chat(id) {
+        return match requested_root {
+            Some(root) => spaces.contains_in_root(root, id).then_some(Some(root)),
+            None => (spaces.active_root().is_none() && spaces.active_layout().contains(id))
+                .then_some(None),
+        };
+    }
+    if spaces.active_layout().contains(id) {
+        return Some(spaces.active_root());
+    }
+    spaces
+        .root_layouts()
+        .find_map(|(root, layout)| layout.contains(id).then_some(Some(root)))
+        .or_else(|| spaces.unbound_layout().contains(id).then_some(None))
+}
+
 impl Workspace {
     /// Selecting a transferred session activates its existing window instead
     /// of retaining a second transcript and event stream for the same chat.
@@ -532,20 +597,24 @@ impl Workspace {
         let requested_root = self.spaces.active_root().map(str::to_owned);
         handle
             .update(cx, |_, window, cx| {
-                view.update(cx, |this, cx| {
-                    let root = if tabs::is_chat(id) {
-                        tabs::chat_key(id).map(|key| this.chat_space_root(&key))
-                    } else {
-                        requested_root
+                let shown = view.update(cx, |this, cx| {
+                    let Some(root) = external_tab_area(&this.spaces, id, requested_root.as_deref())
+                        .map(|root| root.map(str::to_owned))
+                    else {
+                        // The group read is a checkpoint, not permission to
+                        // recreate a tab which is absent from the live view.
+                        return false;
                     };
-                    if let Some(root) = root {
-                        this.select_space_root(&root, cx);
-                    }
+                    this.select_tab_area(root.as_deref(), cx);
                     this.show_tab_in(id, None, window, cx);
+                    true
                 });
-                window.activate_window();
+                if shown {
+                    window.activate_window();
+                }
+                shown
             })
-            .is_ok()
+            .unwrap_or(false)
     }
 
     /// Move the existing entity only after the platform created a new window.
@@ -559,9 +628,14 @@ impl Workspace {
         if !self.layout.contains(id) {
             return;
         }
-        if !tabs::is_chat(id) && self.ensure_document(id, window, cx).is_none() {
-            return;
-        }
+        let document = if tabs::is_chat(id) {
+            None
+        } else {
+            let Some(surface) = self.ensure_document(id, window, cx) else {
+                return;
+            };
+            Some(surface.view.entity_id())
+        };
         // Do not hold the group borrow while the new workspace registers.
         let Some(open_window) = self.windows.detached_opener() else {
             return;
@@ -598,6 +672,15 @@ impl Workspace {
                 if workspace.spaces.active_root() != root.as_deref()
                     || workspace.api.as_ref().map(Api::connection_id) != connection
                     || !workspace.layout.contains(&id)
+                    || document.is_some_and(|owner| {
+                        // Closing and reopening the same address can mount a
+                        // different view while the native window is opening.
+                        workspace
+                            .space_views
+                            .documents
+                            .get(&id)
+                            .is_none_or(|surface| surface.view.entity_id() != owner)
+                    })
                     || handle.update(cx, |_, _, _| ()).is_err()
                 {
                     return false;
@@ -665,5 +748,37 @@ impl Workspace {
                 });
             })
             .expect("newly created tab window is live");
+    }
+
+    /// Activate the exact live destination, not another window with the same
+    /// document ID in a stale checkpoint.
+    pub(in crate::ui) fn show_external_subagent_tab(
+        &self,
+        target: &SubagentTarget,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.spaces.active_root() != Some(target.owner.as_str()) {
+            return false;
+        }
+        let Some((view, id)) = self.windows.other_subagent_tab(cx.entity_id(), target, cx) else {
+            return false;
+        };
+        let handle = view.read(cx).window_handle;
+        handle
+            .update(cx, |_, window, cx| {
+                let shown = view.update(cx, |this, cx| {
+                    if !this.spaces.contains_in_root(&target.owner, &id) {
+                        return false;
+                    }
+                    this.select_space_root(&target.owner, cx);
+                    this.show_tab_in(&id, None, window, cx);
+                    true
+                });
+                if shown {
+                    window.activate_window();
+                }
+                shown
+            })
+            .unwrap_or(false)
     }
 }

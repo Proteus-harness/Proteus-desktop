@@ -40,7 +40,7 @@ for line in sys.stdin:
         result={'data':[{'id':'active:turn','status':'inProgress','items':[]}],'nextCursor':None}
     elif method=='thread/items/list':
         assert p['limit']==(100 if p['cursor']=='older:items' else 50) and p['sortDirection']=='desc'
-        result={'data':[{'turnId':'old:turn','item':{'id':'assistant:2','type':'agentMessage','text':'answer'}},{'turnId':'old:turn','item':{'id':'user:1','type':'userMessage','content':[{'type':'text','text':'question'}]}}],'nextCursor':'older:items'}
+        result={'data':[{'turnId':'old:turn','item':{'id':'assistant:2','type':'agentMessage','text':'answer'}},{'turnId':'old:turn','item':{'id':'user:1','type':'userMessage','content':[{'type':'text','text':'question'}]}}],'nextCursor':'older:items' if p['cursor'] is None else None}
     elif method=='turn/start':
         assert p['input'][0]['text']=='synthetic hello'
         result={'turn':{'id':'new:turn'}}
@@ -410,6 +410,66 @@ fn cloned_handle_does_not_unregister_original_route() {
     drop(opened);
     let reopened = service.resume("opaque:stored").unwrap();
     assert_eq!(reopened.metadata.id, "opaque:stored");
+}
+
+#[test]
+fn interactive_history_rejects_a_repeated_cursor_before_publishing_rows() {
+    let service = peer_with(
+        r#"
+import json,sys
+calls=0
+for line in sys.stdin:
+    msg=json.loads(line)
+    if 'id' not in msg: continue
+    method=msg['method']; p=msg.get('params',{})
+    if method=='thread/resume':
+        result={'thread':{'id':p['threadId'],'cwd':'/synthetic','turns':[],'status':{'type':'idle'}}}
+    elif method=='thread/items/list':
+        cursor=p['cursor']
+        if cursor is None:
+            assert p['limit']==50
+            next='older'
+        elif cursor=='older':
+            assert p['limit']==100
+            calls+=1
+            next=cursor if calls<=2 else 'last'
+        else:
+            assert cursor=='last' and p['limit']==100
+            next=None
+        result={'data':[{'turnId':'turn','item':{'id':'answer','type':'agentMessage','text':'answer'}},
+                        {'turnId':'turn','item':{'id':'question','type':'userMessage','content':[{'type':'text','text':'question'}]}}],
+                'nextCursor':next}
+    elif method=='test/calls': result=calls
+    else: result={}
+    print(json.dumps({'id':msg['id'],'result':result}),flush=True)
+"#,
+    );
+    let opened = service.resume("history-stall-fixture").unwrap();
+    assert_eq!(opened.history.next_cursor.as_deref(), Some("older"));
+    for result in [
+        opened.handle.history(Some("older")),
+        opened
+            .handle
+            .history_before_anchor(Some("older"), Some(("turn", "answer")))
+            .map(|(_, page)| page),
+    ] {
+        assert!(matches!(
+            result,
+            Err(Error::Protocol(message)) if message == "Codex history cursor did not advance"
+        ));
+    }
+    assert!(opened.handle.is_connected());
+    assert_eq!(
+        service.client.request("test/calls", json!({})).unwrap(),
+        json!(2)
+    );
+
+    let advance = opened.handle.history(Some("older")).unwrap();
+    assert_eq!(advance.data.len(), 2);
+    assert_eq!(advance.next_cursor.as_deref(), Some("last"));
+    let last = opened.handle.history(Some("last")).unwrap();
+    assert_eq!(last.data.len(), 2);
+    assert!(last.next_cursor.is_none());
 }
 
 #[test]

@@ -11,7 +11,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import DEFAULT, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 from _fixture_source import fixture_git_env, write_advertised_protocol
 import portable
@@ -179,7 +179,7 @@ class ReleaseSourcesTests(unittest.TestCase):
         with patch.dict(os.environ, published | {"GITHUB_ENV": str(env_file)}):
             self.assertEqual(set(release.check_sources()[0]), set(self.specs))
             release.prepare()
-        self.assertEqual({path.name for path in (build / "sources").iterdir()}, set(self.specs))
+        self.assertEqual({path.name for path in (build / "sources").iterdir()}, set(self.specs) | {f".{name}.checkout.lock" for name in self.specs})
 
     def test_annotated_tag_object_is_not_a_commit_pin(self):
         name = "harness"
@@ -248,7 +248,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 release.prepare()
             parent = self.desktop / "build" / "sources"
-            self.assertEqual(list(parent.iterdir()), [])
+            self.assertEqual(list(parent.iterdir()), [parent / f".{name}.checkout.lock"])
             self.assertFalse(env_file.exists())
 
             spec["rev"] = valid
@@ -287,7 +287,8 @@ class ReleaseSourcesTests(unittest.TestCase):
 
         with patch.object(sources, "ROOT", self.desktop), patch.dict(os.environ, {env: ""}):
             reject_missing()
-            self.assertEqual(list(target.parent.iterdir()), [])
+            lock = target.parent / ".extensions.checkout.lock"
+            self.assertEqual(list(target.parent.iterdir()), [lock])
 
             select(pin)
             self.assertEqual(sources.resolve("extensions"), target)
@@ -300,7 +301,7 @@ class ReleaseSourcesTests(unittest.TestCase):
             self.assertEqual((target / "tracked.txt").read_text(), "newer snapshot")
             reject_missing()
             self.assertEqual(release.command(["git", "rev-parse", "HEAD"], target), newer)
-            self.assertEqual(list(target.parent.iterdir()), [target])
+            self.assertEqual(set(target.parent.iterdir()), {target, lock})
 
     def test_pinned_resolution_ignores_development_overrides(self):
         source = self.source["extensions"]
@@ -761,7 +762,11 @@ class MetadataTests(unittest.TestCase):
     @staticmethod
     def sdk_cargo_result(*artifacts):
         records = [*artifacts, {"reason": "build-finished", "success": True}]
-        return subprocess.CompletedProcess(["cargo"], 0, "\n".join(map(json.dumps, records)) + "\n")
+        child = MagicMock()
+        child.__enter__.return_value = child
+        child.stdout = io.StringIO("\n".join(map(json.dumps, records)) + "\n")
+        child.wait.return_value = 0
+        return child
 
     def test_sdk_gate_uses_locked_emitted_executables(self):
         core, triple = self.sdk_gate_fixture()
@@ -775,12 +780,13 @@ class MetadataTests(unittest.TestCase):
                     stale.write_bytes(b"stale conventional output")
                     stale.chmod(0o755)
                 with patch.dict(os.environ, {"CARGO_TARGET_DIR": configured, "CARGO_BUILD_TARGET": triple}), \
-                     patch.object(release.subprocess, "run", side_effect=[
-                         *(self.sdk_cargo_result(artifact) for artifact in artifacts),
-                         subprocess.CompletedProcess(["smoke.py"], 0),
-                     ]) as run:
+                     patch.object(release.subprocess, "Popen", side_effect=[
+                         self.sdk_cargo_result(artifact) for artifact in artifacts
+                     ]) as builds, patch.object(release.subprocess, "run") as smoke_run:
                     release.sdk_gate(core)
-                build_starter, build_cli, smoke = run.call_args_list
+                build_starter, build_cli = builds.call_args_list
+                smoke_run.assert_called_once()
+                smoke = smoke_run.call_args
                 self.assertEqual(smoke.args[0], [
                     sys.executable, "examples/modules/rust-tool/smoke.py",
                     "--conformance", artifacts[1]["executable"], "--module", artifacts[0]["executable"],
@@ -795,7 +801,7 @@ class MetadataTests(unittest.TestCase):
                     "-p", "proteus-module-sdk", "--bin", "proteus-component-conformance",
                     "--message-format=json-render-diagnostics",
                 ])
-                for call in run.call_args_list:
+                for call in (build_starter, build_cli, smoke):
                     self.assertEqual(call.kwargs["cwd"], core)
                     self.assertEqual(call.kwargs["env"]["CARGO_TARGET_DIR"], str(target))
                     self.assertEqual(call.kwargs["env"]["CARGO_BUILD_TARGET"], triple)
@@ -809,18 +815,19 @@ class MetadataTests(unittest.TestCase):
             stale.parent.mkdir(parents=True, exist_ok=True)
             stale.write_bytes(b"must not process stale artifact")
             stale.chmod(0o755)
-        smoke = subprocess.CompletedProcess(["smoke.py"], 0)
         for count, results in (
-            (1, [self.sdk_cargo_result(), self.sdk_cargo_result(cli), smoke]),
+            (1, [self.sdk_cargo_result(), self.sdk_cargo_result(cli)]),
             (2, [self.sdk_cargo_result(starter),
-                 self.sdk_cargo_result({**cli, "manifest_path": starter["manifest_path"]}), smoke]),
+                 self.sdk_cargo_result({**cli, "manifest_path": starter["manifest_path"]})]),
         ):
             with self.subTest(build=count):
                 with patch.dict(os.environ, {"CARGO_TARGET_DIR": str(target), "CARGO_BUILD_TARGET": triple}), \
-                     patch.object(release.subprocess, "run", side_effect=results) as run, \
+                     patch.object(release.subprocess, "Popen", side_effect=results) as run, \
+                     patch.object(release.subprocess, "run") as smoke, \
                      self.assertRaisesRegex(SystemExit, "exactly one valid executable"):
                     release.sdk_gate(core)
                 self.assertEqual(run.call_count, count)
+                smoke.assert_not_called()
 
     def test_release_version_rejects_malformed_or_path_like_values(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

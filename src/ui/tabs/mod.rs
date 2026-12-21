@@ -308,11 +308,16 @@ impl Workspace {
                 tab_available(id, cx)
                     && !self.layout.contains(id)
                     && tabs::chat_key(id)
-                        .is_none_or(|key| self.sessions.iter().any(|session| session.key == key))
+                        .is_none_or(|key| {
+                            !self.deleting_sessions.contains(&key)
+                                && self.sessions.iter().any(|session| session.key == key)
+                        })
             })
             .map(str::to_owned);
-        let closed = self.update_tabs(cx, |tabs| {
-            tabs.take_closed(|id| candidate.as_deref() == Some(id))
+        // Missing catalog rows and pending deletes are not delete ACKs.
+        // Keep those chat entries until we can reopen them or confirm removal.
+        let closed = self.update_tabs(cx, |layout| {
+            layout.take_closed_preserving(|id| candidate.as_deref() == Some(id), tabs::is_chat)
         });
         let Some(closed) = closed else { return };
         if self.show_external_tab(&closed.id, cx) {

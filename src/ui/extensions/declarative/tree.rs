@@ -145,23 +145,38 @@ impl Tree {
     }
 
     fn anchor_after_splice(&self, rows: &[Row], top: ListOffset) -> Option<ListOffset> {
-        // One update can change branches on both sides of the top row. The
-        // list resets an anchor inside the replaced range, even if its ID is
-        // still present. Keep that row and its offset if it survived.
+        let current = &self.rows[top.item_ix];
+        let above = &self.rows[..top.item_ix];
+        let parent = (current.depth != 0)
+            .then(|| above.iter().rfind(|row| row.depth < current.depth))
+            .flatten();
+
+        // Reorders usually keep the top row; a collapse usually keeps its
+        // nearest parent. Find either without indexing the entire tree.
+        // Reverse order still gives the last position for repeated IDs.
+        let mut parent_at = None;
+        for (item_ix, row) in rows.iter().enumerate().rev() {
+            if row.id == current.id {
+                return Some(ListOffset { item_ix, ..top });
+            }
+            if parent_at.is_none() && parent.is_some_and(|parent| row.id == parent.id) {
+                parent_at = Some(item_ix);
+            }
+        }
+        if let Some(item_ix) = parent_at {
+            return Some(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
+
+        // When the branch itself disappeared, several ancestor or neighbor
+        // candidates may need a lookup. Index once instead of rescanning.
         let positions: HashMap<_, _> = rows
             .iter()
             .enumerate()
             .map(|(index, row)| (row.id.as_str(), index))
             .collect();
-        let current = &self.rows[top.item_ix];
-        if let Some(&item_ix) = positions.get(current.id.as_str()) {
-            return Some(ListOffset { item_ix, ..top });
-        }
-
-        // A collapse removes the anchor's children. Prefer the deepest
-        // surviving ancestor so its header stays in view. Use a neighbor
-        // from the old order if the branch was removed too.
-        let above = &self.rows[..top.item_ix];
         let position = |row: &Row| positions.get(row.id.as_str()).copied();
         let mut depth = current.depth;
         let ancestor = above.iter().rev().find_map(|row| {
@@ -640,6 +655,41 @@ mod navigation_tests {
             viewport_anchor(cx, &tree),
             ("folder".into(), px(0.), px(0.))
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn tree_anchor_prefers_the_last_match_before_falling_back_to_parent() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let cx = app.add_empty_window();
+        let tree = tree(
+            cx,
+            vec![folder("parent", 0, true), file("visible", 1), file("tail", 0)],
+        );
+        tree.read_with(cx, |tree, _| {
+            let top = ListOffset {
+                item_ix: 1,
+                offset_in_item: px(7.),
+            };
+            let rewritten = [
+                file("visible", 1),
+                folder("parent", 0, true),
+                file("visible", 1),
+                file("tail", 0),
+            ];
+            let kept = tree.anchor_after_splice(&rewritten, top).unwrap();
+            assert_eq!((kept.item_ix, kept.offset_in_item), (2, px(7.)));
+            let collapsed = [
+                folder("parent", 0, false),
+                file("tail", 0),
+                folder("parent", 0, false),
+            ];
+            let parent = tree.anchor_after_splice(&collapsed, top).unwrap();
+            assert_eq!((parent.item_ix, parent.offset_in_item), (2, px(0.)));
+        });
     }
 
     #[::core::prelude::v1::test]

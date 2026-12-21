@@ -64,7 +64,8 @@ class TrackedSourcesTests(unittest.TestCase):
         self.put(self.core, f"{sdk}/worker.mjs", worker)
         self.put(self.modules, f"{adapter}/sdk-pin.json", pin)
         self.put(self.modules, f"{adapter}/inspect.mjs", b"// inert fixture")
-        self.put(self.modules, f"{adapter}/src/entry.mjs", b"// inert entry")
+        for name in ("entry.mjs", "config.mjs", "matcher.mjs", "sdk.mjs"):
+            self.put(self.modules, f"{adapter}/src/{name}", b"// inert adapter file")
         self.git(self.modules, "add", "--", f"{adapter}/src")
         fixture = "tests/fixtures/worker-wire.mjs"
         self.put(self.modules, f"{adapter}/tests/worker.test.mjs", b"// uses worker-wire")

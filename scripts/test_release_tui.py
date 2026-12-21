@@ -1,4 +1,5 @@
 """Native frontend packaging and offline preparation with synthetic fixtures."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -28,7 +29,7 @@ class TerminalPackagingTests(unittest.TestCase):
         return prepare_tui(self.root, self.source, self.build, env)
 
     def test_pinned_bootstrap_is_offline_and_reuses_configured_target(self):
-        with patch("portable_tui.subprocess.check_output", return_value=str(self.native)) as call:
+        with patch("portable_tui.subprocess.check_output", return_value=os.fsencode(self.native) + b"\n") as call:
             forge = {"CARGO_NET_OFFLINE": "true", "CARGO_TARGET_DIR": str(self.build),
                      "PROTEUS_FORGE_BINARY": "forge", "OPENTUI_LIB_DIR": "/ambient"}
             workspace, env = self.prepare(forge)
@@ -53,7 +54,7 @@ class TerminalPackagingTests(unittest.TestCase):
             command.return_value = "host: x86_64-unknown-linux-gnu\n"
             with self.assertRaisesRegex(SystemExit, "native build"):
                 self.prepare({"CARGO_BUILD_TARGET": "aarch64-unknown-linux-gnu"})
-            command.return_value = str(self.native)
+            command.return_value = os.fsencode(self.native) + b"\n"
             (self.native / "licenses/LICENSE-FFMPEG").unlink()
             with self.assertRaisesRegex(SystemExit, "LICENSE-FFMPEG"):
                 self.prepare({})
@@ -86,6 +87,8 @@ class TerminalPackagingTests(unittest.TestCase):
             smoke_portable.verify_terminal_client(self.root, record, self.root, env)
         self.assertEqual(run.call_count, 3)
         for call in run.call_args_list:
+            # Core's terminal help is Russian, even under a non-UTF-8 parent locale.
+            self.assertEqual(call.kwargs["encoding"], "utf-8")
             self.assertEqual(call.kwargs["env"], {"HOME": str(self.root),
                                                  "PATH": str(self.root / "no-programs")})
 

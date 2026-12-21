@@ -31,21 +31,41 @@ impl Preview {
     }
 }
 
-fn resident(entries: &[Entry], row: usize, range: Option<HistoryRange>) -> Option<Preview> {
+struct ResidentPreview {
+    content: Preview,
+    complete: bool,
+}
+
+fn resident(
+    entries: &[Entry],
+    row: usize,
+    range: Option<HistoryRange>,
+) -> Option<ResidentPreview> {
     let (local, user) = loaded_user_row(entries, row, range)?;
-    let mut result = Preview::new(user.message_id, &user.text, !user.images.is_empty());
+    let mut content = Preview::new(user.message_id, &user.text, !user.images.is_empty());
     for entry in &entries[local + 1..] {
         if entry.role == Role::User {
-            break;
+            // A tool-only turn is complete too. Do not reload the same
+            // history just because its preview has no assistant text.
+            return Some(ResidentPreview {
+                content,
+                complete: true,
+            });
         }
         if entry.role == Role::Assistant {
-            result.answer(&entry.text);
-            if result.reply.is_some() {
-                break;
+            content.answer(&entry.text);
+            if content.reply.is_some() {
+                return Some(ResidentPreview {
+                    content,
+                    complete: true,
+                });
             }
         }
     }
-    Some(result)
+    Some(ResidentPreview {
+        content,
+        complete: false,
+    })
 }
 
 // History pages are addressed by their exclusive end. Always ask for the
@@ -116,23 +136,29 @@ pub(super) fn card(
                 live.start = live.total.checked_sub(entries.len())?;
                 resident(entries, row, Some(live))
             });
-            (
-                local,
-                chat.history
-                    .turn_cursor()
-                    .map(|cursor| cursor.revision.clone()),
-                chat.api.clone(),
-                chat.session.dir().to_owned(),
-                chat.thread_view.read(cx).timeline.clone(),
-            )
+            let source = if local.as_ref().is_some_and(|preview| preview.complete) {
+                None
+            } else {
+                chat.api
+                    .as_ref()
+                    .zip(chat.history.turn_cursor())
+                    .map(|(api, cursor)| {
+                        (
+                            cursor.revision.clone(),
+                            api.clone(),
+                            chat.session.dir().to_owned(),
+                            chat.thread_view.read(cx).timeline.clone(),
+                        )
+                    })
+            };
+            (local.map(|preview| preview.content), source)
         })
         .ok();
     let mut loading = false;
     let mut content = None;
-    if let Some((local, revision, api, session, timeline)) = value {
+    if let Some((local, source)) = value {
         content = local;
-        if content.as_ref().is_none_or(|p| p.reply.is_none())
-            && let (Some(revision), Some(api)) = (revision, api)
+        if let Some((revision, api, session, timeline)) = source
             && let Some(index) = timeline.read(cx).index.as_ref().filter(|i| {
                 i.session == session
                     && i.turns.revision == revision
@@ -227,4 +253,53 @@ fn long_archived_turn_checks_both_ends_and_does_not_cross_a_user_boundary() {
         })
         .is_none()
     );
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn resident_tool_only_preview_needs_no_archive_after_its_next_user() {
+    use proteus_contracts::app_protocol::AppTranscriptMessage;
+
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.reset(
+        [
+            ("user", "request"),
+            ("system", "tool complete"),
+            ("assistant", "  "),
+            ("user", "following prompt"),
+            ("assistant", "following answer"),
+        ]
+        .map(|(role, text)| AppTranscriptMessage {
+            message_id: None,
+            role: role.into(),
+            text: text.into(),
+            timestamp_ms: None,
+            phase: None,
+            images: vec![],
+            tool: None,
+            subagent: None,
+            turn_metrics: None,
+            streaming: false,
+        })
+        .to_vec(),
+    );
+    let entries = transcript.entries();
+    let range = HistoryRange {
+        start: 100,
+        rows: entries.len(),
+        total: 200,
+    };
+    let settled = resident(entries, 100, Some(range)).unwrap();
+    assert!(settled.complete);
+    assert_eq!(settled.content.prompt, "request");
+    assert!(settled.content.reply.is_none());
+
+    let cutoff = HistoryRange { rows: 3, ..range };
+    let partial = resident(&entries[..3], 100, Some(cutoff)).unwrap();
+    assert!(!partial.complete);
+    assert!(partial.content.reply.is_none());
+
+    let answered = resident(entries, 103, Some(range)).unwrap();
+    assert!(answered.complete);
+    assert_eq!(answered.content.reply.as_deref(), Some("following answer"));
 }

@@ -2,6 +2,7 @@
 //! are client preferences; deleting is a server call.
 
 use proteus_tabs::ChatKey;
+use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -18,6 +19,7 @@ use crate::ui::{format, prefs};
 pub(in crate::ui) struct Renaming {
     pub key: ChatKey,
     pub input: Entity<InputState>,
+    initial_title: SharedString,
     _events: Subscription,
 }
 
@@ -130,6 +132,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A retained popup may still send its action after the row vanished.
+        if self.deleting_sessions.contains(&dir)
+            || !self.sessions.iter().any(|summary| summary.key == dir)
+        {
+            return;
+        }
         let title = self.session_title(&dir, cx);
         let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
         let events = cx.subscribe_in(
@@ -153,10 +161,28 @@ impl Workspace {
         });
         self.renaming = Some(Renaming {
             key: dir,
+            initial_title: input.read(cx).value(),
             input,
             _events: events,
         });
         cx.notify();
+    }
+
+    /// A confirmed delete removes only the affected sidebar rows. Drop an
+    /// editor before its late Enter/Blur can persist the old title again.
+    pub(in crate::ui) fn forget_deleted_sidebar_rows(
+        &mut self,
+        keys: &HashSet<ChatKey>,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        self.session_list.cursor.take_if(|key| keys.contains(key));
+        for key in keys {
+            self.session_list.branches.remove(key);
+        }
+        self.renaming
+            .take_if(|edit| keys.contains(&edit.key))
+            .is_some_and(|edit| edit.input.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// Only the input that owns the edit may commit or cancel it. Reopening
@@ -174,8 +200,12 @@ impl Workspace {
             return false;
         };
         if save {
-            let value = renaming.input.read(cx).value().to_string();
-            prefs::update(cx, |p| p.sessions.rename(&renaming.key, &value));
+            let value = renaming.input.read(cx).value();
+            // Leaving an untouched editor must not pin an automatic title
+            // or overwrite a newer title saved in another window.
+            if value != renaming.initial_title {
+                prefs::update(cx, |p| p.sessions.rename(&renaming.key, &value));
+            }
         }
         cx.notify();
         true
@@ -225,6 +255,57 @@ mod tests {
     use super::*;
     use crate::conversations::{AgentKind, ConversationSummary};
     use std::cell::Cell;
+
+    #[::core::prelude::v1::test]
+    fn closing_an_unchanged_rename_keeps_the_live_title() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        app.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |this, cx| {
+                let key = ChatKey::Codex("renamed-thread".into());
+                this.sessions.push(ConversationSummary {
+                    key: key.clone(),
+                    proteus_session_id: None,
+                    parent: None,
+                    workspace_path: "/fixture".into(),
+                    message_count: 0,
+                    updated_at_ms: None,
+                    preview: None,
+                    activity: None,
+                });
+                this.start_rename(key.clone(), window, cx);
+                let input = this.renaming.as_ref().unwrap().input.clone();
+                assert!(this.finish_rename(input.entity_id(), true, cx));
+                assert_eq!(prefs::current(cx).sessions.title(&key), None);
+                this.sessions[0].preview = Some("Первое сообщение".into());
+                assert_eq!(this.session_title_text(&key, cx), "Первое сообщение");
+
+                this.start_rename(key.clone(), window, cx);
+                let input = this.renaming.as_ref().unwrap().input.clone();
+                prefs::update(cx, |p| p.sessions.rename(&key, "Из другого окна"));
+                assert!(this.finish_rename(input.entity_id(), true, cx));
+                assert_eq!(
+                    prefs::current(cx).sessions.title(&key),
+                    Some("Из другого окна")
+                );
+
+                for (value, expected) in [
+                    ("Новый заголовок", Some("Новый заголовок")),
+                    ("", None),
+                ] {
+                    this.start_rename(key.clone(), window, cx);
+                    let input = this.renaming.as_ref().unwrap().input.clone();
+                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                    assert!(this.finish_rename(input.entity_id(), true, cx));
+                    assert_eq!(prefs::current(cx).sessions.title(&key), expected);
+                }
+            });
+        });
+    }
 
     #[::core::prelude::v1::test]
     fn project_menu_opens_only_the_named_chat_and_never_creates_one() {
@@ -296,6 +377,46 @@ mod tests {
             assert_eq!(view.active_chat_key(), Some(key));
             assert!(view.creating_chat.is_none());
             assert_eq!(view.windows.new_chat_agent(), AgentKind::Proteus);
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn confirmed_delete_cancels_only_its_editor_and_rejects_delayed_menu_action() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        app.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |this, cx| {
+                let key = ChatKey::Codex("deleted-thread".into());
+                let other = ChatKey::Codex("another-thread".into());
+                this.sessions.push(ConversationSummary {
+                    key: key.clone(),
+                    proteus_session_id: None,
+                    parent: None,
+                    workspace_path: "/fixture".into(),
+                    message_count: 1,
+                    updated_at_ms: None,
+                    preview: Some("Unsaved title".into()),
+                    activity: None,
+                });
+                this.session_list.cursor = Some(key.clone());
+                this.session_list.branches.extend([key.clone(), other.clone()]);
+                this.start_rename(key.clone(), window, cx);
+                let editor = this.renaming.as_ref().unwrap().input.entity_id();
+
+                this.forget_chats(&HashSet::from([key.clone()]), window, cx);
+                assert!(this.session_list.focus.is_focused(window));
+                assert!(this.session_list.cursor.is_none());
+                assert_eq!(this.session_list.branches, HashSet::from([other]));
+                assert!(!this.finish_rename(editor, true, cx));
+                assert!(prefs::current(cx).sessions.get_ref(&key).is_none());
+
+                this.start_rename(key, window, cx);
+                assert!(this.renaming.is_none());
+            });
         });
     }
 }

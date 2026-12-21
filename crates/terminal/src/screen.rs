@@ -110,6 +110,8 @@ pub(crate) fn trim(row: &mut Vec<Run>) {
         }
         row.pop();
     }
+    // A blank line should not carry a buffer in the published viewport.
+    *row = Vec::new();
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,5 +135,49 @@ impl Screen {
             .map(|row| row.iter().map(|run| run.text.as_str()).collect())
             .collect();
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_rows_release_their_run_buffers_but_keep_painted_spaces() {
+        let plain = Style {
+            foreground: [0; 3],
+            background: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+        };
+        let styles = [
+            plain,
+            Style {
+                background: Some([12; 3]),
+                ..plain
+            },
+            Style {
+                underline: true,
+                ..plain
+            },
+            Style {
+                strike: true,
+                ..plain
+            },
+        ];
+        for (index, style) in styles.into_iter().enumerate() {
+            let mut row = Vec::new();
+            push_cell(&mut row, 0, 1, style, 1, |text| text.push(' '));
+            let before = row.clone();
+            trim(&mut row);
+            if index == 0 {
+                assert!(row.is_empty());
+                assert_eq!(row.capacity(), 0);
+            } else {
+                assert_eq!(row, before);
+            }
+        }
     }
 }

@@ -202,8 +202,7 @@ impl State {
             window,
             |this, state, event, window, cx| match event {
                 InputEvent::Change => {
-                    this.catalogs.query = state.read(cx).value().to_lowercase();
-                    this.reset_catalog_results(cx);
+                    this.set_catalog_query(state.read(cx).value().to_lowercase(), cx);
                 }
                 InputEvent::PressEnter { .. } => this.enter_catalog_list(window, cx),
                 _ => {}
@@ -245,6 +244,12 @@ impl SettingsView {
             self.catalogs.scope = None;
             self.reset_catalog_results(cx);
         }
+    }
+
+    // Programmatic input resets don't emit InputEvent::Change.
+    pub(super) fn set_catalog_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.catalogs.query = query;
+        self.reset_catalog_results(cx);
     }
 
     // A filter change invalidates both the old row index and the action
@@ -374,6 +379,50 @@ mod tests {
                 assert_eq!(view.catalogs.active_filter(), Show::All);
                 view.catalogs.query.clear();
                 assert_eq!(view.catalogs.active_filter(), Show::Overview);
+            });
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn escaping_a_focused_catalog_query_releases_the_previous_selection() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        app.add_empty_window().update(|window, cx| {
+            let view = cx.new(|cx| {
+                SettingsView::new(
+                    WeakEntity::new_invalid(),
+                    SettingsContext::for_chat(None, || None),
+                    window,
+                    cx,
+                )
+            });
+            view.update(cx, |view, cx| {
+                view.page = crate::settings::catalog::PageId::Catalog;
+                view.catalogs.show = Show::All;
+                view.catalogs.query = "focused filter".to_owned();
+                let source = Source {
+                    url: "https://example.invalid/catalog".into(),
+                    branch: None,
+                };
+                view.catalogs.details = Some(Details {
+                    key: (source, "selected".to_owned()).into(),
+                    closing: false,
+                    readme: None,
+                });
+                view.catalogs.search.update(cx, |input, cx| {
+                    input.set_value("Focused filter", window, cx);
+                    input.focus(window, cx);
+                });
+                assert!(view.catalogs.selected().is_some());
+                view.dismiss(window, cx);
+                assert!(view.catalogs.query.is_empty());
+                assert_eq!(view.catalogs.search.read(cx).text().len(), 0);
+                assert!(view.catalogs.selected().is_none());
+                assert!(view.catalogs.details.as_ref().unwrap().closing);
+                assert_eq!(view.catalogs.show, Show::All);
             });
         });
     }

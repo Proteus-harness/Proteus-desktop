@@ -388,6 +388,9 @@ fn matching<T>(options: &[Choice<T>], query: &str) -> Vec<MatchedChoice> {
     let mut matches = Vec::new();
     let mut row = 0;
     let mut previous_group = None;
+    // Identifiers and provider model labels are usually ASCII. Reuse one
+    // short filter buffer, without caching a second copy of every label.
+    let mut ascii_label = String::new();
     // Consecutive model choices often share a provider name. Only normalize
     // it when a query term is missing from the choice's own label.
     let mut folded_group: Option<(&str, String)> = None;
@@ -397,7 +400,18 @@ fn matching<T>(options: &[Choice<T>], query: &str) -> Vec<MatchedChoice> {
             .as_ref()
             .filter(|group| !group.trim().is_empty());
         if !terms.is_empty() {
-            let label = option.label.to_lowercase();
+            let unicode_label;
+            let label: &str = if option.label.is_ascii() {
+                ascii_label.clear();
+                ascii_label.push_str(&option.label);
+                ascii_label.make_ascii_lowercase();
+                &ascii_label
+            } else {
+                // Unicode folding can depend on surrounding characters
+                // (such as final sigma), so keep whole-string semantics.
+                unicode_label = option.label.to_lowercase();
+                &unicode_label
+            };
             if !terms.iter().all(|term| {
                 if label.contains(term) {
                     return true;
@@ -753,6 +767,35 @@ mod tests {
             [(0, Some("OpenCode Go")), (0, None)]
         );
     }
+    #[::core::prelude::v1::test]
+    fn ascii_reuse_keeps_short_labels_and_contextual_unicode_folding() {
+        let options = [
+            "LONG-LOCAL-ALIAS",
+            "Go",
+            "ΟΣ",
+            "ΟΣA",
+            "İ",
+            "Локальная GO",
+        ]
+        .map(|label| Choice {
+            label: label.into(),
+            value: label,
+            selected: false,
+            group: Some("LOCAL".into()),
+        });
+        let found = |query| {
+            matching(&options, query)
+                .into_iter()
+                .map(|item| options[item.option].value)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found("local go"), ["Go", "Локальная GO"]);
+        assert!(found("alias go").is_empty());
+        assert_eq!(found("ος"), ["ΟΣ"]);
+        assert_eq!(found("οσa"), ["ΟΣA"]);
+        assert_eq!(found("i\u{307}"), ["İ"]);
+    }
+
     #[::core::prelude::v1::test]
     fn grouped_queries_reuse_unicode_headings_without_changing_visible_sections() {
         let options = [

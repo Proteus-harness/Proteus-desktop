@@ -201,6 +201,50 @@ fn deletion_extracts_children_and_closed_history_from_every_area() {
 }
 
 #[test]
+fn bulk_deletion_detaches_only_layouts_that_contain_deleted_chats() {
+    let mut spaces = populated();
+    spaces.select(SECOND);
+    let mut closed_only = spaces.active_layout().clone();
+    closed_only.open(CHILD, |_| false);
+    closed_only.close(CHILD);
+    spaces.save_active(closed_only);
+    let mut unaffected = Vec::new();
+    for n in 0..64 {
+        let id = format!("chat:/unrelated-{n}");
+        spaces.select(&id);
+        let mut layout = spaces.active_layout().clone();
+        for document in ["files:first.txt", "files:second.txt", "files:closed.txt"] {
+            layout.open(document, |_| false);
+        }
+        layout.close("files:closed.txt");
+        spaces.save_active(layout);
+        unaffected.push(id);
+    }
+    let snapshot = spaces.clone();
+    spaces.remove_chats([CHILD, "chat:/already-removed"]);
+
+    assert_eq!(spaces.active_root(), snapshot.active_root());
+    let shared = unaffected
+        .iter()
+        .filter(|&root| Arc::ptr_eq(&spaces.roots[root], &snapshot.roots[root]))
+        .count()
+        + usize::from(Arc::ptr_eq(&spaces.loose, &snapshot.loose));
+    assert_eq!(shared, 65, "unrelated layout snapshots stay shared");
+    assert!(!spaces.roots[FIRST].contains(CHILD));
+    assert!(snapshot.roots[FIRST].contains(CHILD));
+    assert_eq!(spaces.roots[SECOND].closed_ids().count(), 0);
+    assert_eq!(
+        snapshot.roots[SECOND].closed_ids().collect::<Vec<_>>(),
+        [CHILD]
+    );
+    assert!(Arc::ptr_eq(
+        &spaces.roots[SECOND].root,
+        &snapshot.roots[SECOND].root
+    ));
+    assert_eq!(spaces.validate(), Ok(()));
+}
+
+#[test]
 fn deleting_root_drops_its_area_without_touching_other_layouts() {
     let mut spaces = populated();
     spaces.select(SECOND);

@@ -111,7 +111,16 @@ impl Feedback {
     ) -> Option<String> {
         let index = self.sends.iter().position(|send| send.id == id)?;
         if success {
-            self.sends[index].message_id = message_id;
+            let send = &mut self.sends[index];
+            send.message_id = message_id;
+            if let Some(id) = message_id
+                && let Some(baseline) = &mut send.queue_baseline
+            {
+                // This one-shot ACK narrows future echoes to a single ID.
+                // Keep its prior observation so a repeated snapshot can't
+                // acknowledge another receipt, and release the old allocation.
+                *baseline = baseline.get(&id).copied().into_iter().collect();
+            }
             return None;
         }
         Some(self.sends.remove(index).text.to_string())
@@ -141,12 +150,12 @@ impl Feedback {
                 let Some(baseline) = &mut send.queue_baseline else {
                     continue;
                 };
-                // Record the ID in every still-unobserved send; an old snapshot
-                // cannot consume another identical send on its next appearance.
-                let fresh = baseline.insert(message.message_id);
+                // Remember eligible IDs for every still-unobserved send;
+                // a repeated snapshot cannot consume another identical send.
+                let fresh = send.message_id.is_none_or(|id| id == message.message_id)
+                    && baseline.insert(message.message_id);
                 if !matched
                     && fresh
-                    && send.message_id.is_none_or(|id| id == message.message_id)
                     && send.text.as_str() == message.text
                     && send.images.len() == message.image_count
                 {

@@ -54,10 +54,10 @@ class ReleaseArchiveDigestTests(unittest.TestCase):
                 reread.assert_not_called()
             self.assertEqual((root / "relocated/Proteus/share/example.txt").read_bytes(), body)
 
-    def test_unread_rewound_or_changed_archive_keeps_raw_descriptor_fallback(self):
+    def test_unread_or_rewound_unchanged_archive_keeps_raw_descriptor_fallback(self):
         with tempfile.TemporaryDirectory() as temporary:
             archive = Path(temporary) / "portable.tar.gz"
-            for change in ("unread", "rewound", "changed"):
+            for change in ("unread", "rewound"):
                 with self.subTest(change=change):
                     data = b"original archive bytes"
                     archive.write_bytes(data)
@@ -67,12 +67,50 @@ class ReleaseArchiveDigestTests(unittest.TestCase):
                         if change == "rewound":
                             captured.seek(0)
                             captured.read(1)
-                        if change == "changed":
-                            data = b"replacement archive bytes"
-                            archive.write_bytes(data)
                         with patch.object(hashlib, "file_digest", wraps=hashlib.file_digest) as reread:
                             self.assertEqual(captured.sha256(), hashlib.sha256(data).hexdigest())
                         reread.assert_called_once_with(stream, "sha256")
+
+
+    def test_archive_rebuilt_in_place_cannot_certify_unextracted_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = root / "portable.tar.gz"
+
+            def save(body):
+                with open_archive(archive) as tar:
+                    member = tarfile.TarInfo("Proteus/share/example.txt")
+                    member.size = len(body)
+                    tar.addfile(member, io.BytesIO(body))
+
+            original = b"archive actually extracted"
+            save(original)
+            with archive.open("rb") as stream:
+                captured = smoke_portable._ArchiveDigest(stream)
+                with tarfile.open(archive, fileobj=captured) as tar:
+                    tar.extractall(root / "relocated", filter="data")
+                save(b"different archive rebuilt in place")
+                self.assertEqual((root / "relocated/Proteus/share/example.txt").read_bytes(), original)
+                with self.assertRaisesRegex(RuntimeError, "Portable archive changed during extraction"):
+                    captured.sha256()
+
+    def test_archive_changed_while_fallback_hashes_is_not_certified(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "portable.tar.gz"
+            archive.write_bytes(b"original")
+            file_digest = hashlib.file_digest
+
+            def hash_then_update(stream, algorithm):
+                digest = file_digest(stream, algorithm)
+                archive.write_bytes(b"updated archive")
+                return digest
+
+            with archive.open("rb") as stream:
+                captured = smoke_portable._ArchiveDigest(stream)
+                captured.read(1)  # Force the existing full-descriptor fallback.
+                with patch.object(hashlib, "file_digest", side_effect=hash_then_update):
+                    with self.assertRaisesRegex(RuntimeError, "Portable archive changed during extraction"):
+                        captured.sha256()
 
 
 class ReleaseSmokeReportTests(unittest.TestCase):

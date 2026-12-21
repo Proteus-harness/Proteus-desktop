@@ -44,6 +44,7 @@ impl DiffView {
         };
         let group: SharedString = format!("diff-file-{index}").into();
         let anchor = TooltipAnchor::default();
+        let drawn_file = file.clone();
         let header = h_flex()
             .id(ElementId::NamedInteger("diff-file".into(), index as u64))
             .group(group.clone())
@@ -101,7 +102,9 @@ impl DiffView {
                         .disabled(file.patch.is_empty()),
                     ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(index, !open, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_drawn_file(index, &drawn_file.path, !open, cx);
+            }));
         let header = header.when_some(file.old_path.as_ref(), |header, old| {
             header.tip_text(format!("{old} → {}", file.path))
         });

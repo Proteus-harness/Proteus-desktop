@@ -57,24 +57,19 @@ pub(in crate::ui) enum HostEvent {
 impl EventEmitter<HostEvent> for Workspace {}
 
 impl Host {
-    pub(in crate::ui) fn document_title(&self, argument: &str, title: String, cx: &mut App) {
+    pub(in crate::ui) fn document_title(
+        &self,
+        argument: &str,
+        view: EntityId,
+        title: String,
+        cx: &mut App,
+    ) {
         if !self.runtime_scope.lifetime.session() {
             return;
         }
         let id = crate::tabs::document(self.extension, argument);
         let _ = self.workspace.update(cx, |workspace, cx| {
-            if let Some(root) = self.pinned_root() {
-                workspace.set_document_title_for_space(root, &id, title, cx);
-                return;
-            }
-            if workspace
-                .space_views.titles
-                .get(&id)
-                .is_none_or(|current| current.as_ref() != title)
-            {
-                workspace.space_views.titles.insert(id, title.into());
-                cx.notify();
-            }
+            workspace.set_document_title_for_view(self.pinned_root(), &id, view, title, cx);
         });
     }
     pub(in crate::ui) fn retain_process(&self, process: AnyEntity, cx: &mut App) {

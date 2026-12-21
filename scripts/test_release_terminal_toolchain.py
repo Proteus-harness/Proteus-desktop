@@ -29,6 +29,35 @@ class TerminalToolchainTests(unittest.TestCase):
                 self.assertEqual(archive.getnames(), ["build.zig.zon"])
                 self.assertEqual(archive.extractfile("build.zig.zon").read(), contents)
 
+    def test_flatten_rewrites_a_pax_path_and_preserves_other_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar.gz"
+            output = Path(directory) / "flat.tar.gz"
+            paths = ["build.zig.zon", "long-" + "x" * 120 + ".txt", "данные/пакет.txt"]
+            with tarfile.open(source, "w:gz", format=tarfile.PAX_FORMAT) as archive:
+                for path in paths:
+                    member = tarfile.TarInfo("package/" + path)
+                    contents = path.encode()
+                    member.size = len(contents)
+                    member.mode = 0o751
+                    member.pax_headers["mtime"] = "123456789.125"
+                    member.pax_headers["size"] = str(member.size)
+                    archive.addfile(member, io.BytesIO(contents))
+            with tarfile.open(source) as archive:
+                for path in paths[1:]:
+                    self.assertEqual(archive.getmember("package/" + path).pax_headers["path"],
+                                     "package/" + path)
+            tools.flatten_archive(source, output)
+            with tarfile.open(output) as archive:
+                self.assertEqual(archive.getnames(), paths)
+                for path in paths:
+                    member = archive.getmember(path)
+                    self.assertEqual(member.mtime, 123456789.125)
+                    self.assertEqual(member.mode, 0o751)
+                    self.assertEqual(member.size, len(path.encode()))
+                    self.assertEqual(member.pax_headers["size"], str(member.size))
+                    self.assertEqual(archive.extractfile(member).read(), path.encode())
+
     def test_flatten_rejects_parent_path(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source.tar.gz"
@@ -107,7 +136,7 @@ class TerminalToolchainTests(unittest.TestCase):
                         self.assertEqual(tools.download(url, destination, pin), expected)
                     open_url.assert_not_called()
 
-    def test_corrupt_cached_archive_fails_without_fetching_again(self):
+    def test_offline_corrupt_cached_archive_fails_without_fetching_again(self):
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "cached"
             content = b"existing unexpected bytes"
@@ -116,7 +145,7 @@ class TerminalToolchainTests(unittest.TestCase):
             actual = hashlib.sha256(content).hexdigest()
             with patch("urllib.request.urlopen") as open_url:
                 with self.assertRaises(RuntimeError) as raised:
-                    tools.download("file:///unused", destination, expected)
+                    tools.download("file:///unused", destination, expected, offline=True)
             open_url.assert_not_called()
             self.assertEqual(str(raised.exception), f"{destination}: SHA256 mismatch: {actual}")
             self.assertEqual(destination.read_bytes(), content)
@@ -235,6 +264,36 @@ class TerminalToolchainTests(unittest.TestCase):
                                      ["version", "env", "version"])
                     download.assert_not_called()
                     self.assertEqual(json.loads(report.read_text())["files"], original["files"])
+
+    def test_zig_metadata_timeout_releases_prepare_lock_without_fallback(self):
+        import fcntl
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            zig = root / "zig-fixture"
+            zig.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys, time\n"
+                "if os.environ.get('ZIG_FIXTURE_DELAY') == sys.argv[1]: time.sleep(1)\n"
+                f"print(os.environ.get('ZIG_FIXTURE_VERSION', {tools.ZIG_VERSION!r}))\n"
+            )
+            zig.chmod(0o755)
+            env = {**os.environ, "ZIG": str(zig)}
+            env.pop("ZIG_FIXTURE_VERSION", None)
+            with patch.object(tools, "_ZIG_METADATA_TIMEOUT", 0.25, create=True), \
+                 patch.object(tools, "download", side_effect=AssertionError("unexpected fallback")):
+                with self.assertRaisesRegex(RuntimeError, "Zig version timed out") as timed_out:
+                    tools.prepare(root, {**env, "ZIG_FIXTURE_DELAY": "version"})
+                self.assertIsInstance(timed_out.exception.__cause__, subprocess.TimeoutExpired)
+                with self.assertRaisesRegex(RuntimeError, "Zig env timed out"):
+                    tools._zig_stdout(str(zig), {**env, "ZIG_FIXTURE_DELAY": "env"}, "env")
+            with (root / "build/tools/.ghostty-setup.lock").open("rb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            env.pop("ZIG_FIXTURE_DELAY", None)
+            self.assertEqual(tools._zig_stdout(str(zig), env, "version").strip(), tools.ZIG_VERSION)
+            with patch.object(tools, "download", side_effect=AssertionError("unexpected fallback")):
+                with self.assertRaisesRegex(RuntimeError, "ZIG must be version"):
+                    tools.prepare(root, {**env, "ZIG_FIXTURE_VERSION": "0.16.0"})
 
     def test_already_absolute_candidate_needs_one_version_process(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -306,6 +306,23 @@ impl SessionMarks {
                 }
             }
         }
+        // A folded project must still keep the root whose branch owns the
+        // active session. Follow only visible links, exactly as the listing.
+        let active_root = if manually_ordered || searching {
+            None
+        } else {
+            view.active.and_then(|active| {
+                let mut row = sessions.iter().position(|summary| &summary.key == active)?;
+                if included[row] == Inclusion::Hidden {
+                    return None;
+                }
+                while let Some(parent) = parent_at(row).filter(|&i| included[i] != Inclusion::Hidden)
+                {
+                    row = parent;
+                }
+                Some(row)
+            })
+        };
         // Search ancestry is settled. Reuse the parent slots as sibling
         // links, writing only indices whose parent was already consumed.
         let mut next_sibling = parents;
@@ -354,7 +371,50 @@ impl SessionMarks {
             0
         };
         let flat = (0..flat_len).filter(|&i| included[i] != Inclusion::Hidden);
+        let mut scan = Vec::new();
         for root in roots.into_iter().chain(flat) {
+            let mark = mark_at(root);
+            let project = if mark.archived || mark.pinned {
+                None
+            } else {
+                let path = sessions[root].workspace_path.as_path();
+                // Single-folder lists need no hash lookup for each following row.
+                let index = if listing.projects.last().is_some_and(|p| p.path == path) {
+                    listing.projects.len() - 1
+                } else {
+                    *project_indices.entry(path).or_insert_with(|| {
+                        let index = listing.projects.len();
+                        listing.projects.push(Project {
+                            path,
+                            rows: Vec::new(),
+                            latest: 0,
+                            root_count: 0,
+                            // A later row may sort ahead of the current prefix.
+                            limit: if manually_ordered || searching {
+                                usize::MAX
+                            } else {
+                                root_limit(path)
+                            },
+                        });
+                        index
+                    })
+                };
+                let project = &mut listing.projects[index];
+                project.root_count += 1;
+                if project.root_count > project.limit && active_root != Some(root) {
+                    // An omitted family still contributes to project recency,
+                    // but cannot change row order or the current selection.
+                    project.latest = project.latest.max(subtree_latest(
+                        root,
+                        sessions,
+                        &children,
+                        &next_sibling,
+                        &mut scan,
+                    ));
+                    continue;
+                }
+                Some(project)
+            };
             // Only unfinished ancestors need a stack. Build each row in sibling
             // order, using its completed children as the cursor until sorting.
             let mut row = make_row(root);
@@ -380,39 +440,13 @@ impl SessionMarks {
                 parent.children.push(row);
                 row = parent;
             }
-            if row.mark.archived {
-                listing.archived.push(row);
-            } else if row.mark.pinned {
-                listing.pinned.push(row);
-            } else {
-                let path = row.summary.workspace_path.as_path();
-                // Single-folder lists need no hash lookup for each following row.
-                let index = if listing.projects.last().is_some_and(|p| p.path == path) {
-                    listing.projects.len() - 1
-                } else {
-                    *project_indices.entry(path).or_insert_with(|| {
-                        let index = listing.projects.len();
-                        listing.projects.push(Project {
-                            path,
-                            rows: Vec::new(),
-                            latest: 0,
-                            root_count: 0,
-                            // A later row may sort ahead of the current prefix.
-                            limit: if manually_ordered || searching {
-                                usize::MAX
-                            } else {
-                                root_limit(path)
-                            },
-                        });
-                        index
-                    })
-                };
-                let project = &mut listing.projects[index];
+            if let Some(project) = project {
                 project.latest = project.latest.max(latest);
-                project.root_count += 1;
-                if project.root_count <= project.limit || row.on_active_path {
-                    project.rows.push(row);
-                }
+                project.rows.push(row);
+            } else if mark.archived {
+                listing.archived.push(row);
+            } else {
+                listing.pinned.push(row);
             }
         }
         drop(project_indices);
@@ -424,6 +458,33 @@ impl SessionMarks {
             .projects
             .sort_by_key(|project| std::cmp::Reverse(project.latest));
         listing
+    }
+}
+
+/// Read recency without allocating rows. Only deferred siblings use the stack.
+fn subtree_latest(
+    root: usize,
+    sessions: &[ConversationSummary],
+    children: &[(usize, usize, usize)],
+    siblings: &[Option<usize>],
+    pending: &mut Vec<usize>,
+) -> u64 {
+    let mut latest = 0;
+    let mut row = root;
+    loop {
+        latest = latest.max(sessions[row].updated_at_ms.unwrap_or(0));
+        // A root whose parent is hidden can still have its old parent slot.
+        let sibling = (row != root).then(|| siblings[row]).flatten();
+        if let Some(&(first, _, len)) = children.get(row)
+            && len != 0
+        {
+            pending.extend(sibling);
+            row = first;
+        } else if let Some(next) = sibling.or_else(|| pending.pop()) {
+            row = next;
+        } else {
+            return latest;
+        }
     }
 }
 
@@ -1017,6 +1078,38 @@ mod tests {
         assert!(root.children[0].children[0].direct_match);
         assert_eq!(dirs(&root.children), [key("/s/2")]);
         assert_eq!(dirs(&root.children[0].children), [key("/s/3")]);
+    }
+
+    #[test]
+    fn folded_projects_keep_hidden_recency_and_the_whole_active_family() {
+        let mut other_project = linked(7, None, "another project");
+        other_project.workspace_path = "/other".into();
+        let sessions = [
+            other_project,
+            linked(1, None, "first visible"),
+            linked(2, None, "hidden"),
+            linked(3, Some(2), "hidden child"),
+            linked(4, Some(2), "hidden sibling"),
+            linked(10, Some(3), "hidden latest"),
+            linked(5, None, "active family"),
+            linked(6, Some(5), "active child"),
+        ];
+        let marks = SessionMarks::default();
+        let listing = marks.arrange_with_limits(
+            &sessions,
+            &View {
+                active: Some(&sessions[7].key),
+                ..view(false, "")
+            },
+            |_| 1,
+        );
+        assert_eq!(listing.projects[0].path, Path::new("/w"));
+        assert_eq!(listing.projects[0].latest, 10);
+        assert_eq!(listing.projects[0].root_count, 3);
+        let rows = &listing.projects[0].rows;
+        assert_eq!(dirs(rows), [key("/s/1"), key("/s/5")]);
+        assert!(rows.last().unwrap().contains(&key("/s/6")));
+        assert!(rows.last().unwrap().on_active_path);
     }
 
     #[test]

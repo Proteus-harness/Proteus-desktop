@@ -1,7 +1,7 @@
 #!/bin/sh
 # Per-user bootstrap. A truncated pipe must never start a partial installer.
-set -eu
-install_proteus() {
+{
+    set -eu
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
     curl -fsSL --proto '=https' --proto-redir '=https' \
@@ -9,4 +9,3 @@ install_proteus() {
         -o "$tmp/install.py"
     python3 "$tmp/install.py" "$@"
 }
-install_proteus "$@"

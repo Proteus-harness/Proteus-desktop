@@ -346,3 +346,53 @@ fn delivered_receipt_releases_its_payload_before_the_http_reply() {
         Some("d")
     );
 }
+
+#[test]
+fn identified_receipt_drops_unrelated_ids_and_accepts_its_own_echo() {
+    let mut feedback = Feedback::default();
+    let initial: Vec<_> = (0..4096)
+        .map(|_| AppQueuedUserMessage::new(new_message_id(), "old queue item"))
+        .collect();
+    feedback.begin("waiting".into(), "same".into(), &[], &initial);
+    assert_eq!(
+        feedback.sends[0].queue_baseline.as_ref().unwrap().len(),
+        4096
+    );
+    let mine = new_message_id();
+    feedback.complete("waiting", true, Some(mine));
+    assert_eq!(
+        feedback.sends[0]
+            .queue_baseline
+            .as_ref()
+            .unwrap()
+            .capacity(),
+        0
+    );
+    let other: Vec<_> = (0..4096)
+        .map(|_| AppQueuedUserMessage::new(new_message_id(), "same"))
+        .collect();
+    feedback.queued(&other);
+    assert_eq!(feedback.sends[0].queue_baseline.as_ref().unwrap().len(), 0);
+    feedback.queued(&[AppQueuedUserMessage::new(mine, "same")]);
+    assert_eq!(feedback.visible_sends().count(), 0);
+}
+
+#[test]
+fn identified_receipt_remembers_its_id_if_it_was_seen_before_the_http_reply() {
+    let mut feedback = Feedback::default();
+    feedback.begin("first".into(), "same".into(), &[], &[]);
+    feedback.begin("waiting".into(), "same".into(), &[], &[]);
+    let mine = new_message_id();
+    let repeated = AppQueuedUserMessage::new(mine, "same");
+    feedback.queued(std::slice::from_ref(&repeated));
+    assert_eq!(feedback.visible_sends().count(), 1);
+    let other = AppQueuedUserMessage::new(new_message_id(), "different");
+    feedback.queued(&[other]);
+    feedback.complete("waiting", true, Some(mine));
+    let baseline = feedback.sends[0].queue_baseline.as_ref().unwrap();
+    assert_eq!(baseline.len(), 1);
+    assert!(baseline.contains(&mine));
+    feedback.queued(&[repeated]);
+    // TCP or SSE timing must not make one echo acknowledge both sends.
+    assert_eq!(feedback.visible_sends().count(), 1);
+}

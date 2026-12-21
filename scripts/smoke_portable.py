@@ -34,6 +34,7 @@ from sources import ROOT, checkout_path, release_source_path
 
 
 DIAGNOSTIC_CHARS = 3000
+MAX_READY_BYTES = 64 * 1024
 
 
 def log_tail(path):
@@ -76,6 +77,9 @@ def _read_ready_line(pipe, log_path, *, timeout=30):
             # JSON records cannot contain unescaped CR or LF. A closed pipe may
             # also terminate a final record without a newline, as readline did.
             end = re.search(rb"[\r\n]", chunk)
+            size = end.start() if end else len(chunk)
+            if len(line) + size > MAX_READY_BYTES:
+                raise RuntimeError(f"Portable HTTP readiness line exceeds {MAX_READY_BYTES} bytes: {log_path}")
             if end:
                 line.extend(chunk[:end.end()])
                 break
@@ -259,7 +263,7 @@ def verify_terminal_client(portable, source_manifest, workspace, env):
 
     def run(program, *args):
         return subprocess.check_output([program, *args], cwd=workspace, env=clean,
-                                       timeout=15, text=True).strip()
+                                       timeout=15, encoding="utf-8").strip()
 
     version = run(client, "--version")
     assert version.startswith(f"{TUI_BINARY} "), version
@@ -327,27 +331,35 @@ class _ArchiveDigest:
             self.offset += len(data)
         return data
 
+    def _check_unchanged(self):
+        if self.stamp is not None and _archive_stamp(self.stream) != self.stamp:
+            raise RuntimeError("Portable archive changed during extraction; rerun release smoke")
+
     def sha256(self):
+        self._check_unchanged()
         if (self.digest is not None and self.offset == self.stamp[0]
-                and self.stream.tell() == self.offset
-                and _archive_stamp(self.stream) == self.stamp):
+                and self.stream.tell() == self.offset):
             return self.digest.hexdigest()
         self.stream.seek(0)
-        return hashlib.file_digest(self.stream, "sha256").hexdigest()
+        digest = hashlib.file_digest(self.stream, "sha256").hexdigest()
+        self._check_unchanged()
+        return digest
 
 
 def probe(archive, extensions):
     if not __debug__:
         raise SystemExit("Portable smoke checks require Python assertions; unset PYTHONOPTIMIZE and omit -O")
-    # The packager atomically replaces the same versioned path. Hash the
-    # descriptor we extracted, not whichever build owns that path at exit.
-    with tempfile.TemporaryDirectory(prefix="proteus-release-smoke-") as temporary, archive.open("rb") as stream:
+    with tempfile.TemporaryDirectory(prefix="proteus-release-smoke-") as temporary:
         work = Path(temporary)
         relocated = work / "relocated"
         relocated.mkdir()
-        checksum = _ArchiveDigest(stream)
-        with tarfile.open(archive, fileobj=checksum) as bundle:
-            bundle.extractall(relocated, filter="data")
+        # Bind the receipt to the bytes just extracted before running any probes.
+        # The versioned path may be replaced or rewritten while the tests run.
+        with archive.open("rb") as stream:
+            checksum = _ArchiveDigest(stream)
+            with tarfile.open(archive, fileobj=checksum) as bundle:
+                bundle.extractall(relocated, filter="data")
+            digest = checksum.sha256()
         portable = relocated / "Proteus"
         verify_extension_inventory(extensions, portable / "share/extensions")
         source_manifest = package_record.read(portable)
@@ -519,7 +531,6 @@ entry = ''' + json.dumps(str(hook)) + "\n")
             assert matches_journal(journal, before, appended=True)
             assert (workspace / "smoke.txt").read_text() == "smoke\n"
         checks.append("authenticated_http_continues_same_session")
-        digest = checksum.sha256()
         return {"status": "passed", "checks": checks, "source_manifest": source_manifest,
                 "archive": archive.name, "archive_sha256": digest,
                 "license_summary_sha256": license_summary_digest, "elf_build_ids": elf_build_ids,

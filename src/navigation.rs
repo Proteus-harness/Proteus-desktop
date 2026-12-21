@@ -94,7 +94,13 @@ impl<T: Clone + PartialEq> History<T> {
         mut indices: impl Iterator<Item = usize>,
         mut available: impl FnMut(&T) -> bool,
     ) -> Option<Step<'_, T>> {
-        let index = indices.find(|&index| available(&self.entries[index]))?;
+        let current = &self.entries[self.cursor?];
+        let index = indices.find(|&index| {
+            let target = &self.entries[index];
+            // Skipping a closed tab may expose another visit to the same
+            // target. It cannot change what the user sees.
+            target != current && available(target)
+        })?;
         Some(Step {
             history: self,
             index,
@@ -174,6 +180,45 @@ mod tests {
         assert_eq!(history.current(), Some(&'D'));
         assert_eq!(history.back_step(|_| false).map(Step::commit), None);
         assert_eq!(history.current(), Some(&'D'));
+    }
+
+    #[test]
+    fn closing_the_only_intervening_tab_does_not_add_a_noop_navigation_step() {
+        let mut history = History::default();
+        for target in ['S', 'A', 'B', 'A', 'Z'] {
+            history.visit(target);
+        }
+        let still_open = |target: &char| *target != 'B';
+
+        assert_eq!(history.back_step(still_open).map(Step::commit), Some('A'));
+        assert_eq!(history.back_step(still_open).map(Step::commit), Some('S'));
+        assert_eq!(
+            history.forward_step(still_open).map(Step::commit),
+            Some('A')
+        );
+        assert_eq!(
+            history.forward_step(still_open).map(Step::commit),
+            Some('Z')
+        );
+    }
+
+    #[test]
+    fn stepping_with_only_the_current_tab_left_preserves_the_cursor() {
+        let mut history = History::default();
+        for target in ['A', 'B', 'A', 'Z'] {
+            history.visit(target);
+        }
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('A'));
+
+        // B was unavailable, then becomes available again. A failed Back
+        // must not silently skip over it by moving to the older A.
+        assert!(history.back_step(|target| *target != 'B').is_none());
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('B'));
+        assert_eq!(history.forward_step(|_| true).map(Step::commit), Some('A'));
+
+        // If B is still available there are two distinct visits to A.
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('B'));
+        assert_eq!(history.back_step(|_| true).map(Step::commit), Some('A'));
     }
 
     #[test]

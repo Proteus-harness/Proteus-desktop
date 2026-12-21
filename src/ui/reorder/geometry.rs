@@ -135,6 +135,27 @@ impl Arrangement {
 }
 
 fn retained_order_changed(previous: &[SharedString], next: &[SharedString]) -> bool {
+    if previous.is_empty() || next.is_empty() {
+        return false;
+    }
+    // A small inserted or removed span is common when editing a list.
+    // If its IDs don't occur elsewhere in the retained rows, no survivor
+    // moved. Keep the general path for reorders, including duplicate IDs.
+    if (1..=4).contains(&previous.len().abs_diff(next.len())) {
+        let (short, long) = if previous.len() < next.len() {
+            (previous, next)
+        } else {
+            (next, previous)
+        };
+        let (prefix, suffix) = crate::order::shared_ends_by(short, long, PartialEq::eq);
+        if prefix + suffix == short.len()
+            && long[prefix..long.len() - suffix]
+                .iter()
+                .all(|id| !short.contains(id))
+        {
+            return false;
+        }
+    }
     let old: HashSet<_> = previous.iter().collect();
     let new: HashSet<_> = next.iter().collect();
     previous
@@ -194,7 +215,10 @@ pub(super) fn preview_order(
 
 #[cfg(test)]
 mod tests {
-    use super::{Arrangement, Pending, keyboard_target, preview_order, virtual_displacement};
+    use super::{
+        Arrangement, Pending, keyboard_target, preview_order, retained_order_changed,
+        virtual_displacement,
+    };
     use crate::ui::motion;
     use gpui_kit::{Pixels, SharedString, px};
     use std::{collections::HashMap, time::Instant};
@@ -207,6 +231,27 @@ mod tests {
         rows.iter()
             .map(|(id, height)| ((*id).into(), px(*height)))
             .collect()
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_small_contiguous_edit_preserves_survivor_order_without_misreading_duplicate_ids() {
+        let before = ids(&["a", "b", "c"]);
+        for after in [
+            ids(&["new", "a", "b", "c"]),
+            ids(&["a", "new", "other", "b", "c"]),
+            ids(&["a", "b", "c", "new"]),
+            Vec::new(),
+        ] {
+            assert!(!retained_order_changed(&before, &after));
+            assert!(!retained_order_changed(&after, &before));
+        }
+        for after in [
+            ids(&["a", "b", "b", "c"]),
+            ids(&["a", "c", "new", "b"]),
+        ] {
+            assert!(retained_order_changed(&before, &after));
+            assert!(retained_order_changed(&after, &before));
+        }
     }
 
     #[::core::prelude::v1::test]

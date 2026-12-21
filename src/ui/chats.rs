@@ -640,6 +640,31 @@ impl Workspace {
                 _events: events,
             },
         );
+        if self.active_chat.as_deref() == Some(id) {
+            self.defer_visual_agent(cx);
+        }
+    }
+
+    fn defer_visual_agent(&self, cx: &mut Context<Self>) {
+        let handle = self.window_handle;
+        let workspace = cx.weak_entity();
+        cx.defer(move |cx| {
+            // Read the selected chat at delivery, not the tab which caused
+            // the callback. Another tab may have been selected or detached.
+            let Ok(Some(path)) = workspace.read_with(cx, |this, cx| {
+                this.active_chat_view()
+                    .and_then(|chat| chat.read(cx).session.config.as_ref())
+                    .and_then(|config| config.config_path.as_deref())
+                    .map(PathBuf::from)
+            }) else {
+                return;
+            };
+            handle
+                .update(cx, |_, window, cx| {
+                    crate::ui::prefs::set_visual_agent(&path, window, cx)
+                })
+                .ok();
+        });
     }
 
     /// Retained composer widgets belong to the active chat.
@@ -672,6 +697,12 @@ impl Workspace {
             cx.notify();
         }
         match event {
+            ChatEvent::ProfileChanged => {
+                if self.active_chat_view() == Some(chat) {
+                    self.defer_visual_agent(cx);
+                }
+                return;
+            }
             ChatEvent::OpenSubagent {
                 child_thread_id,
                 session,
@@ -740,8 +771,11 @@ impl Workspace {
                 self.parked_replies.request_trim();
                 self.refresh_subagent_documents(tab, true, cx);
                 self.refresh_sessions(cx);
-                if matches!(tabs::chat_key(tab), Some(ChatKey::Codex(_))) {
-                    self.refresh_codex_sessions(cx);
+                let key = &chat.read(cx).session.key;
+                if matches!(key, ChatKey::Codex(_))
+                    && let Some(project) = self.known_project(Some(key)).map(Path::to_path_buf)
+                {
+                    self.refresh_codex_project(project, cx);
                 }
                 if self.active_chat_view() == Some(chat)
                     || self.space_root_chat_view() == Some(chat)
@@ -760,11 +794,20 @@ impl Workspace {
                 self.refresh_sessions(cx);
             }
             ChatEvent::Activity {
+                connection,
                 session_dir,
                 activity,
             } => {
-                // Repeated copies from other streams carry no change.
-                self.attend(session_dir, activity.status, cx);
+                // Repeated copies from detached windows share this baseline.
+                // A retired lease must not update either notifications or badges.
+                let Some(attention) = self.windows.with_current_activity(*connection, |tracker| {
+                    tracker.observe(session_dir, activity.status)
+                }) else {
+                    return;
+                };
+                if let Some(attention) = attention {
+                    self.attend(*connection, session_dir, attention, cx);
+                }
                 self.refresh_subagent_activity(session_dir, activity.status, cx);
                 // Every session stream carries every update; only the active
                 // chat's copy counts, and a switch reloads the list anyway.
@@ -873,12 +916,15 @@ impl Workspace {
         };
         match sessions {
             Ok(sessions) => {
-                for summary in &sessions {
-                    if let Some(activity) = &summary.activity {
-                        cx.default_global::<crate::attention::Tracker>()
-                            .baseline(&summary.session_dir, activity.status);
-                    }
-                }
+                let _ = self
+                    .windows
+                    .with_current_activity(receipt.connection, |tracker| {
+                        for summary in &sessions {
+                            if let Some(activity) = &summary.activity {
+                                tracker.baseline(&summary.session_dir, activity.status);
+                            }
+                        }
+                    });
                 // Catalog omission does not prove deletion.
                 self.update_tabs(cx, |_| ());
                 self.sessions_arrived
@@ -927,6 +973,7 @@ impl Workspace {
                 }
             }
             self.active_chat = active;
+            self.defer_visual_agent(cx);
             cx.emit(HostEvent::SessionOpened);
             cx.notify();
             true

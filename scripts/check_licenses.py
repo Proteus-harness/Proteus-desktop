@@ -41,7 +41,7 @@ def check_vendor_mit(crate):
     notice = crate / "LICENSE"
     if not notice.is_file() or notice.is_symlink():
         return f"{notice}: vendored MIT crates must keep the upstream license text itself"
-    text = notice.read_text()
+    text = notice.read_text(encoding="utf-8")
     normalized = " ".join(text.split()).casefold()
     if (not re.search(r"(?im)^\s*copyright\s+(?:\(c\)\s*)?\S[^\r\n]*", text)
             or not all(clause.casefold() in normalized for clause in MIT_CLAUSES)):
@@ -79,7 +79,7 @@ def check(root):
     root = Path(root).resolve()
     errors = []
     root_manifest = root / "Cargo.toml"
-    root_cargo = tomllib.loads(root_manifest.read_text())
+    root_cargo = tomllib.loads(root_manifest.read_text(encoding="utf-8"))
     workspace = root_cargo.get("workspace", {}).get("package", {})
     for name in LICENSES.values():
         if not (root / name).is_file() or (root / name).is_symlink():
@@ -87,7 +87,7 @@ def check(root):
     for manifest in sorted(package_manifests(root)):
         crate = manifest.parent
         crate_parts = crate.relative_to(root).parts
-        cargo = root_cargo if manifest == root_manifest else tomllib.loads(manifest.read_text())
+        cargo = root_cargo if manifest == root_manifest else tomllib.loads(manifest.read_text(encoding="utf-8"))
         package = cargo.get("package")
         if package is None:
             continue
@@ -124,7 +124,7 @@ def check(root):
             for source in sorted(apache_sources(crate)):
                 # Adaptation markers are line-local. Don't retain the whole
                 # source file and a separate list of its matches.
-                with source.open() as lines:
+                with source.open(encoding="utf-8") as lines:
                     for line in lines:
                         for match in ADAPTED.finditer(line):
                             origin = match[1]

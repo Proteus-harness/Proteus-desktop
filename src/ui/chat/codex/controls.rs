@@ -16,6 +16,51 @@ fn model_index(models: &[Model], selected: Option<&str>) -> Option<usize> {
     }
 }
 
+/// Keep the selected effort on the same effective model, but apply the
+/// destination model's own default when switching to a different one.
+fn select_model(
+    models: &[Model],
+    selected: &mut Option<String>,
+    effort: &mut Option<String>,
+    id: &str,
+) -> bool {
+    let Some(model) = model_index(models, Some(id)).map(|index| &models[index]) else {
+        return false;
+    };
+    let same = model_index(models, selected.as_deref())
+        .is_some_and(|index| models[index].model == id);
+    let preferred = if same { effort.as_deref() } else { None };
+    let next = crate::conversations::CodexSelection::for_model(model, preferred);
+    if selected.as_deref() == Some(id) && *effort == next.effort {
+        return false;
+    }
+    *selected = Some(next.model);
+    *effort = next.effort;
+    true
+}
+
+/// An effort popup belongs to the exact model that supplied its options.
+fn select_effort(
+    models: &[Model],
+    selected: &mut Option<String>,
+    effort: &mut Option<String>,
+    shown_model: &str,
+    chosen: &str,
+) -> bool {
+    let Some(model) = model_index(models, selected.as_deref()).map(|index| &models[index]) else {
+        return false;
+    };
+    if model.model != shown_model || !model.efforts.iter().any(|value| value == chosen) {
+        return false;
+    }
+    if selected.is_some() && effort.as_deref() == Some(chosen) {
+        return false;
+    }
+    *selected = Some(model.model.clone());
+    *effort = Some(chosen.to_owned());
+    true
+}
+
 /// The retained dock needs the captions and icons, not the event envelope.
 pub(super) struct Plan(Box<[(String, StepStatus)]>);
 
@@ -82,8 +127,8 @@ impl Chat {
             move |menu, _, _| {
                 models.iter().fold(menu, |menu, model| {
                     let chat = chat.clone();
-                    // Capture the choice, not the full model and all its effort options.
-                    let choice = crate::conversations::CodexSelection::for_model(model, None);
+                    // Resolve the option again against the current catalog on click.
+                    let model_id = model.model.clone();
                     menu.item(
                         crate::ui::selection::menu_option(
                             model.title.clone(),
@@ -94,11 +139,18 @@ impl Chat {
                                 if this.session.running() {
                                     return;
                                 }
-                                let binding = this.codex.as_mut().unwrap();
-                                binding.model = Some(choice.model.clone());
-                                binding.effort = choice.effort.clone();
-                                this.remember_codex_selection(cx);
-                                cx.notify();
+                                let Some(binding) = this.codex.as_mut() else {
+                                    return;
+                                };
+                                if select_model(
+                                    &binding.models,
+                                    &mut binding.model,
+                                    &mut binding.effort,
+                                    &model_id,
+                                ) {
+                                    this.remember_codex_selection(cx);
+                                    cx.notify();
+                                }
                             })
                             .ok();
                         }),
@@ -124,9 +176,10 @@ impl Chat {
                 let Some(index) = model_index else {
                     return menu;
                 };
-                let efforts = &models[index].efforts;
-                efforts.iter().fold(menu, |menu, effort| {
+                let model = &models[index];
+                model.efforts.iter().fold(menu, |menu, effort| {
                     let chat = chat.clone();
+                    let model_id = model.model.clone();
                     let effort = effort.clone();
                     menu.item(
                         crate::ui::selection::menu_option(
@@ -135,16 +188,19 @@ impl Chat {
                         )
                         .on_click(move |_, _, cx| {
                             chat.update(cx, |this, cx| {
-                                if !this.session.running() {
-                                    let binding = this.codex.as_mut().unwrap();
-                                    if binding.model.is_none() {
-                                        binding.model = binding
-                                            .models
-                                            .iter()
-                                            .find(|model| model.default)
-                                            .map(|model| model.model.clone());
-                                    }
-                                    binding.effort = Some(effort.clone());
+                                if this.session.running() {
+                                    return;
+                                }
+                                let Some(binding) = this.codex.as_mut() else {
+                                    return;
+                                };
+                                if select_effort(
+                                    &binding.models,
+                                    &mut binding.model,
+                                    &mut binding.effort,
+                                    &model_id,
+                                    &effort,
+                                ) {
                                     this.remember_codex_selection(cx);
                                     cx.notify();
                                 }
@@ -228,7 +284,7 @@ impl Chat {
 
 #[cfg(test)]
 mod tests {
-    use super::{Model, model_index};
+    use super::{Model, model_index, select_effort, select_model};
 
     #[test]
     fn codex_plan_keeps_menu_visibility_and_protocol_statuses() {
@@ -260,6 +316,34 @@ mod tests {
                 ("A", Pending)
             ]
         );
+    }
+
+    #[test]
+    fn codex_choices_preserve_effort_and_reject_a_previous_models_popup() {
+        let model = |id: &str, default, default_effort: &str, efforts: &[&str]| Model {
+            model: id.into(),
+            title: id.into(),
+            default,
+            default_effort: default_effort.into(),
+            efforts: efforts.iter().map(|value| (*value).into()).collect(),
+        };
+        let models = [
+            model("first", true, "low", &["low", "high"]),
+            model("second", false, "medium", &["medium", "low"]),
+        ];
+        let (mut selected, mut effort) = (None, None);
+        assert!(select_effort(&models, &mut selected, &mut effort, "first", "high"));
+        assert!(!select_model(&models, &mut selected, &mut effort, "first"));
+        assert_eq!(effort.as_deref(), Some("high"));
+        assert!(select_model(&models, &mut selected, &mut effort, "second"));
+        assert_eq!(effort.as_deref(), Some("medium"));
+        assert!(!select_effort(&models, &mut selected, &mut effort, "first", "low"));
+        assert!(!select_effort(&models, &mut selected, &mut effort, "second", "high"));
+        assert!(!select_model(&models, &mut selected, &mut effort, "removed"));
+        assert_eq!(selected.as_deref(), Some("second"));
+        assert_eq!(effort.as_deref(), Some("medium"));
+        assert!(select_effort(&models, &mut selected, &mut effort, "second", "low"));
+        assert!(!select_effort(&models, &mut selected, &mut effort, "second", "low"));
     }
 
     #[test]

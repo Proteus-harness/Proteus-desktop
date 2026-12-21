@@ -256,6 +256,13 @@ impl History {
         Some((read, self.epoch == request))
     }
 
+    /// A replaced backend cannot complete a read in this history. Unlike
+    /// canceling a seek, it may not keep the new connection's read slot busy.
+    pub(super) fn retire_read_connection(&mut self) {
+        self.invalidate_request();
+        self.pending_read = None;
+    }
+
     fn invalidate_request(&mut self) {
         self.epoch += 1;
         if matches!(self.pending_read, Some((_, HistoryRead::Live))) {

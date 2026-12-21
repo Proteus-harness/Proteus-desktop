@@ -60,7 +60,10 @@ impl CodexCatalog {
 
 impl Workspace {
     pub(in crate::ui) fn refresh_codex_sessions(&mut self, cx: &mut Context<Self>) {
-        let project = self.active_project_path().to_path_buf();
+        self.refresh_codex_project(self.active_project_path().to_path_buf(), cx);
+    }
+
+    pub(in crate::ui) fn refresh_codex_project(&mut self, project: PathBuf, cx: &mut Context<Self>) {
         self.load_codex_catalog_page(project, Read::Refresh, cx);
     }
 

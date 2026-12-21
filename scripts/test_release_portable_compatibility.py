@@ -377,10 +377,24 @@ class PortableCompatibilityTests(unittest.TestCase):
         for launcher, entry in self.state.HOOK_LAUNCHERS.items():
             put(base / "bin" / launcher, "#!/bin/sh\nexit 0\n", executable=True)
             put(base / entry, "// fixture")
-        put(adapter / "src/entry.mjs", "// fixture")
+        source_files = [adapter / "src" / name for name in
+                        ("entry.mjs", "config.mjs", "matcher.mjs", "sdk.mjs")]
+        for path in source_files:
+            put(path, "// fixture")
         pin = adapter / "sdk-pin.json"
         valid = json.dumps({"sha256": {"worker.mjs": hashlib.sha256(worker.read_bytes()).hexdigest()}})
         put(pin, valid)
+        for path in source_files[1:]:
+            for empty in (False, True):
+                with self.subTest(missing_dependency=path.name, empty=empty):
+                    if empty:
+                        path.write_text("")
+                    else:
+                        path.unlink()
+                    self.assert_rejected_unchanged(
+                        ["--reuse-binaries"], f"Missing or invalid portable hook file: .*src/{path.name}",
+                    )
+                    put(path, "// fixture")
         worker.write_bytes(b"partial update")
         self.assert_rejected_unchanged(["--reuse-binaries"], "Portable hook SDK pin mismatch")
         worker.write_bytes(b"// fixture")
@@ -1042,6 +1056,28 @@ class PortableCompatibilityTests(unittest.TestCase):
         share.symlink_to(real_share, target_is_directory=True)
         self.assertIsNone(ignore(base))
         self.portable.run.assert_not_called()
+
+    def test_replace_linked_extension_directory_only_in_private_stage(self):
+        for kind in ("absolute", "relative"):
+            with self.subTest(kind=kind):
+                base = self.root / f"{kind}-ready"
+                seed(base, self.state)
+                link = base / "share/extensions"
+                target = self.root / f"{kind}-retained-extensions"
+                link.rename(target)
+                put(target / "retained-only", "old ready data")
+                link.symlink_to(target if kind == "absolute" else Path("../..") / target.name,
+                                target_is_directory=True)
+                before = snapshot(target)
+                self.state.read_record(base)
+                self.run_main(["--components", "extensions", "--base", str(base)])
+                installed = self.portable.PORTABLE / "share/extensions"
+                self.assertFalse(installed.is_symlink())
+                self.assertFalse((installed / "retained-only").exists())
+                self.assertTrue((installed / "sample/extension.json").is_file())
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(snapshot(target), before)
+        self.assertEqual(self.portable.publish.call_count, 2)
 
     def test_extensions_bundle_failure_preserves_destination_and_cleans_stage(self):
         self.portable.run.side_effect = SystemExit("inert extension bundle failed")

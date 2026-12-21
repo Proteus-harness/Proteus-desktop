@@ -151,6 +151,7 @@ impl<K: Kind> Rows<K> {
 
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        let previous = self.cursor;
         match (key, cursor_motion(key, self.cursor, self.rows.len())) {
             (_, Some((cursor, _))) => self.cursor = cursor,
             ("enter", None) => {
@@ -161,7 +162,15 @@ impl<K: Kind> Rows<K> {
             _ => return,
         }
         self.scroll.scroll_to_item(self.cursor, K::SCROLL);
-        if let Some(event) = K::MOVED {
+        // A boundary key can reveal the row again without reselecting
+        // the same row already confirmed by the extension.
+        if let Some(event) = K::MOVED
+            && (self.cursor != previous
+                || self
+                    .rows
+                    .get(self.cursor)
+                    .is_some_and(|row| !K::selected(row)))
+        {
             self.act_at(self.cursor, event, cx);
         }
         cx.notify();

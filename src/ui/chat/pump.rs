@@ -158,10 +158,13 @@ impl Chat {
             activity,
         } = event
         {
-            cx.emit(ChatEvent::Activity {
-                session_dir,
-                activity,
-            });
+            if let Some(connection) = self.core_connection() {
+                cx.emit(ChatEvent::Activity {
+                    connection,
+                    session_dir,
+                    activity,
+                });
+            }
             return false;
         }
         let session = &mut self.session;

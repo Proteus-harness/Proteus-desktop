@@ -7,9 +7,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTool;
 use serde_json::Value;
-use std::{collections::HashSet, fmt, sync::Arc};
+use std::{cell::RefCell, collections::HashSet, fmt, sync::Arc};
 
-use super::patch::{PreparedDiff, displayed_patch};
+use super::patch::{MEASURE_CACHE_MIN_BYTES, PreparedDiff, ToolScalarCache, displayed_patch};
 use super::{Chat, reveal_key, row_id};
 use crate::tool_display::{self, ArgumentValue, PlanStep, StepStatus};
 use crate::transcript::tool_args;
@@ -27,6 +27,24 @@ const PEEK_CHARS: usize = 2_000;
 /// Even a block shown in full stops somewhere.
 const FULL_LINES: usize = 400;
 const FULL_CHARS: usize = 40_000;
+
+/// Expanded output needs an exact omitted-line count for its fixed preview.
+/// Keep only that scalar with the immutable tool revision, not its source.
+#[derive(Default)]
+pub(super) struct ResultLines(RefCell<ToolScalarCache<usize, 64>>);
+
+impl ResultLines {
+    fn expanded(&self, key: u64, tool: &Arc<AppTranscriptTool>) -> String {
+        let text = tool.result.as_deref().unwrap_or_default();
+        format::clip_block_counting(text, FULL_LINES, FULL_CHARS, |tail| {
+            if text.len() >= MEASURE_CACHE_MIN_BYTES {
+                self.0.borrow_mut().measure(key, tool, || tail.count())
+            } else {
+                tail.count()
+            }
+        })
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum BlockPart {
@@ -84,7 +102,7 @@ impl ToolStatus {
     }
 
     /// A lost stream cannot confirm live work. Keep settled icons as-is.
-    fn visible(self, connected: bool) -> Self {
+    pub(super) fn visible(self, connected: bool) -> Self {
         if !connected && matches!(self, Self::Running | Self::WaitingApproval) {
             Self::Interrupted
         } else {
@@ -135,6 +153,8 @@ pub(super) fn render_tool(
     let fold = Fold {
         shell: matches!(tool.name.as_str(), "shell" | "exec_command"),
         key,
+        tool,
+        result_lines: &chat.tool_result_lines,
         full: chat.full_blocks.get(&key),
         clip: external_clip || crate::ui::motion::moving(&reveal_id, expanded, cx),
         chat: cx.entity().downgrade(),
@@ -207,6 +227,8 @@ pub(super) fn render_tool(
 struct Fold<'a> {
     shell: bool,
     key: u64,
+    tool: &'a Arc<AppTranscriptTool>,
+    result_lines: &'a ResultLines,
     full: Option<&'a HashSet<BlockPart>>,
     clip: bool,
     chat: WeakEntity<Chat>,
@@ -327,7 +349,13 @@ impl Fold<'_> {
                     .child(build(preview.unwrap_or_else(peek)))
                     .child(bottom_fade(theme.muted))
             },
-            || build(format::clip_block(text, FULL_LINES, FULL_CHARS)),
+            || {
+                let shown = match part {
+                    BlockPart::Result => self.result_lines.expanded(key, self.tool),
+                    _ => format::clip_block(text, FULL_LINES, FULL_CHARS),
+                };
+                build(shown)
+            },
         );
         frame(
             kit::code_surface(cx)
@@ -571,6 +599,31 @@ pub(super) fn code_block(id: ElementId, text: String, cx: &App) -> Div {
 #[cfg(test)]
 mod status_tests {
     use super::{ToolStatus, more_label};
+
+    #[test]
+    fn expanded_result_refreshes_cached_tail_count_after_replacement() {
+        use super::{AppTranscriptTool, Arc, FULL_CHARS, FULL_LINES, ResultLines, Value, format};
+
+        let lines = ResultLines::default();
+        let mut tool = Arc::new(AppTranscriptTool {
+            parent_call_id: None,
+            call_id: "one".into(),
+            name: "fixture".into(),
+            args: Value::Null,
+            effective_args: None,
+            status: "done".into(),
+            result: Some("первая строка\r\n".repeat(6000)),
+            metadata: Value::Null,
+            terminal: None,
+        });
+        let expected = |tool: &AppTranscriptTool| {
+            format::clip_block(tool.result.as_deref().unwrap(), FULL_LINES, FULL_CHARS)
+        };
+        assert_eq!(lines.expanded(17, &tool), expected(&tool));
+        assert_eq!(Arc::strong_count(&tool), 1);
+        Arc::make_mut(&mut tool).result = Some("другая строка\r\n".repeat(4000));
+        assert_eq!(lines.expanded(17, &tool), expected(&tool));
+    }
 
     #[test]
     fn footer_counts_actual_missing_lines_and_handles_a_single_clipped_line() {

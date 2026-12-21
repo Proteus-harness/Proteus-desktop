@@ -265,6 +265,13 @@ impl CodexSelections {
         }
     }
 
+    /// A confirmed deletion only forgets the thread's own override.
+    /// The last explicitly chosen model still seeds future new chats.
+    pub(crate) fn forget(&mut self, thread: &str) {
+        self.threads.remove(thread);
+        self.recent.retain(|id| id != thread);
+    }
+
     pub fn selection(
         &self,
         thread: &str,
@@ -534,6 +541,35 @@ mod tests {
                 .as_deref(),
             Some("high")
         );
+    }
+
+    #[test]
+    fn confirmed_deletion_releases_recent_space_without_resetting_the_new_chat_default() {
+        let mut stored = CodexSelections::default();
+        let live = CodexSelection {
+            model: "chosen-model".into(),
+            effort: Some("high".into()),
+        };
+        let latest = CodexSelection {
+            model: "server-model".into(),
+            effort: Some("low".into()),
+        };
+        stored.remember("opaque:live", live.clone());
+        for index in 0..255 {
+            stored.remember(&format!("opaque:old:{index}"), latest.clone());
+        }
+        stored.forget("opaque:old:254");
+        stored.forget("opaque:old:254"); // acknowledgement and catalog may both report it
+        assert!(stored.selection("opaque:old:254", false, &models()).is_none());
+        assert_eq!(stored.selection("new", true, &models()), Some(latest.clone()));
+        assert_eq!(stored.recent.len(), 255);
+
+        stored.remember("opaque:new", latest);
+        let restored: CodexSelections =
+            serde_json::from_value(serde_json::to_value(stored).unwrap()).unwrap();
+        assert_eq!(restored.selection("opaque:live", false, &models()), Some(live));
+        assert!(!restored.recent.iter().any(|key| key == "opaque:old:254"));
+        assert!(!restored.threads.contains_key("opaque:old:254"));
     }
 
     #[test]

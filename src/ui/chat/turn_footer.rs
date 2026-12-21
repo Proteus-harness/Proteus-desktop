@@ -98,6 +98,26 @@ pub(super) struct CopyState {
     task: Option<Task<()>>,
 }
 
+/// The clipboard is shared by all windows. Per-chat generations still
+/// own pending indicators, but only the latest whole-answer click may copy.
+#[derive(Default)]
+struct TurnCopyIntent(u64);
+
+impl Global for TurnCopyIntent {}
+
+impl TurnCopyIntent {
+    fn begin(cx: &mut App) -> u64 {
+        let serial = &mut cx.default_global::<Self>().0;
+        *serial = serial.wrapping_add(1);
+        *serial
+    }
+
+    fn is_current(cx: &App, serial: u64) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|intent| intent.0 == serial)
+    }
+}
+
 impl Chat {
     pub(super) fn turn_footer(
         &self,
@@ -136,6 +156,7 @@ impl Chat {
     }
 
     fn copy_turn(&mut self, key: u64, end_key: u64, cx: &mut Context<Self>) {
+        let intent = TurnCopyIntent::begin(cx);
         let plan = match self.turn_copy_plan(end_key) {
             Ok(plan) => plan,
             Err(error) => {
@@ -163,7 +184,8 @@ impl Chat {
                         return false;
                     }
                     chat.turn_copy.phase = CopyPhase::Idle;
-                    if chat.session.key != session
+                    if !TurnCopyIntent::is_current(cx, intent)
+                        || chat.session.key != session
                         || chat.api.as_ref().map(|api| api.connection_id()) != connection
                         || chat
                             .workspace
@@ -208,6 +230,19 @@ mod tests {
     use super::{ViewPreferences, stamp, turn_label};
     use proteus_contracts::{app_protocol::AppTurnMetrics, domain::ModelRef};
     use std::sync::Arc;
+
+    #[::core::prelude::v1::test]
+    fn whole_answer_copy_intent_is_shared_within_one_app() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            use super::TurnCopyIntent;
+            let older = TurnCopyIntent::begin(cx);
+            assert!(TurnCopyIntent::is_current(cx, older));
+            let newer = TurnCopyIntent::begin(cx);
+            assert!(!TurnCopyIntent::is_current(cx, older));
+            assert!(TurnCopyIntent::is_current(cx, newer));
+        });
+    }
 
     fn end(tokens: Option<u64>, ms: Option<u64>) -> stamp::TurnEnd {
         stamp::TurnEnd {

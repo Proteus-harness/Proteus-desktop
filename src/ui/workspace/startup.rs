@@ -253,7 +253,13 @@ fn restore_codex(boot: &mut Boot, service: CodexService, ids: &[&str], cwd: &Pat
             }
         }
     }
-    boot.codex_models = service.models().context("Reading Codex model catalog")?;
+    if boot.codex_opened.is_empty() {
+        // All requested tabs were definitively rejected. Keep their errors
+        // and the live service; there is no chat to consume a model catalog.
+        anyhow::ensure!(service.is_connected(), "Codex disconnected during startup");
+    } else {
+        boot.codex_models = service.models().context("Reading Codex model catalog")?;
+    }
     boot.codex = Some(service);
     Ok(())
 }

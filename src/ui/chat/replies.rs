@@ -2,7 +2,8 @@
 //! contributing process; the chat only supplies source and native lifetime.
 
 use crate::tabs::ChatKey;
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -406,20 +407,32 @@ fn reply_neighborhood(
     viewport: Range<usize>,
     mounted: impl Iterator<Item = usize>,
 ) -> Range<usize> {
-    let mut rows: Vec<_> = mounted.collect();
-    rows.sort_unstable();
-    let first = rows.partition_point(|row| *row < viewport.start);
-    let last = rows.partition_point(|row| *row < viewport.end);
-    let start = rows
-        .get(first.saturating_sub(NEARBY_REPLIES))
-        .copied()
-        .unwrap_or(viewport.start)
-        .min(viewport.start);
-    let end = rows
-        .get(last + NEARBY_REPLIES - 1)
-        .or_else(|| rows.last())
-        .map_or(viewport.end, |row| viewport.end.max(row + 1));
+    // Only the nearest mounted rows on either side can set the boundary.
+    // A long reading session need not copy and sort its entire reply set.
+    let mut before = BinaryHeap::with_capacity(NEARBY_REPLIES);
+    let mut after = BinaryHeap::with_capacity(NEARBY_REPLIES);
+    for row in mounted {
+        if row < viewport.start {
+            remember_nearby(&mut before, Reverse(row));
+        }
+        if row >= viewport.end {
+            remember_nearby(&mut after, row);
+        }
+    }
+    let start = before.peek().map_or(viewport.start, |row| row.0);
+    let end = after.peek().map_or(viewport.end, |row| row + 1);
     start..end
+}
+
+/// Max-heap keeps the farthest of the retained rows at its root.
+fn remember_nearby<T: Ord>(nearest: &mut BinaryHeap<T>, row: T) {
+    if nearest.len() < NEARBY_REPLIES {
+        nearest.push(row);
+    } else if let Some(mut farthest) = nearest.peek_mut()
+        && row < *farthest
+    {
+        *farthest = row;
+    }
 }
 
 #[cfg(test)]
@@ -432,6 +445,21 @@ mod tests {
         assert_eq!(reply_neighborhood(0..5, [2, 6, 9].into_iter()), 0..10);
         assert_eq!(reply_neighborhood(5..10, [7].into_iter()), 5..10);
         assert_eq!(reply_neighborhood(5..10, std::iter::empty()), 5..10);
+    }
+
+    #[::core::prelude::v1::test]
+    fn parking_bounds_unsorted_rows_without_counting_replies_inside_the_viewport() {
+        let inner = (100..1000).rev();
+        let outer = (0..100).rev().chain(1000..1200);
+        assert_eq!(
+            reply_neighborhood(100..1000, inner.chain(outer)),
+            76..1024,
+        );
+
+        let repeated = [1, 6].into_iter().cycle().take(48);
+        let rows = [2, 11].into_iter().chain(repeated);
+        // Equal offsets still count as separate entries, just as before.
+        assert_eq!(reply_neighborhood(3..5, rows), 1..7);
     }
 
     #[::core::prelude::v1::test]

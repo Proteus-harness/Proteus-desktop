@@ -27,12 +27,22 @@ impl Measurements {
             return;
         }
         let old_range = self.range;
-        // More live messages can extend the document without moving the
-        // displayed archive page. Retain that page's exact row observations.
-        if !old_range
-            .zip(range)
-            .is_some_and(|(old, new)| old.start == new.start && old.rows == new.rows)
+        if let Some((old, new)) = old_range.zip(range).filter(|(old, new)| old.start == new.start)
         {
+            // A stationary archive keeps its observations when only the
+            // document total changes. On growth, never promote the synthetic
+            // footer to the newly appended raw row.
+            if new.rows > old.rows {
+                self.readiness.truncate(old.rows);
+                reserve_for_growth(&mut self.readiness, new.rows + 1);
+                self.readiness.resize_with(new.rows + 1, Default::default);
+            } else if new.rows < old.rows {
+                self.readiness.truncate(new.rows + 1);
+                if self.readiness.len() < self.readiness.capacity() / 4 {
+                    self.readiness.shrink_to_fit();
+                }
+            }
+        } else {
             let mut old_readiness = std::mem::take(&mut self.readiness);
             self.readiness = range.map_or_else(Vec::new, |range| {
                 (0..=range.rows)
@@ -56,13 +66,8 @@ impl Measurements {
         self.range = range;
         self.epoch = self.epoch.wrapping_add(1);
         let slots = range.map_or(0, |range| range.rows + 1);
-        if self.pending.len() == slots && self.fraction_ready.len() == slots {
-            self.pending.fill(None);
-            self.fraction_ready.fill(false);
-        } else {
-            self.pending = vec![None; slots];
-            self.fraction_ready = vec![false; slots];
-        }
+        reset_slots(&mut self.pending, slots, None);
+        reset_slots(&mut self.fraction_ready, slots, false);
         self.dirty.clear();
     }
 
@@ -122,6 +127,28 @@ impl Measurements {
 
     pub fn fraction_ready(&self, index: usize) -> bool {
         self.fraction_ready.get(index).copied().unwrap_or(false)
+    }
+}
+
+/// These facts are generation-local. Reuse their allocation, not their values.
+fn reset_slots<T: Copy>(slots: &mut Vec<T>, len: usize, empty: T) {
+    if len == 0 || len < slots.capacity() / 4 {
+        *slots = vec![empty; len];
+    } else {
+        slots.truncate(len);
+        slots.fill(empty);
+        reserve_for_growth(slots, len);
+        slots.resize(len, empty);
+    }
+}
+
+/// Reserve modest headroom for consecutive appends, not a second whole
+/// history window. An already large jump still reserves only what it needs.
+fn reserve_for_growth<T>(slots: &mut Vec<T>, len: usize) {
+    let capacity = slots.capacity();
+    if len > capacity {
+        let target = len.max(capacity.saturating_add((capacity / 8).max(8)));
+        slots.reserve_exact(target - slots.len());
     }
 }
 
@@ -312,6 +339,50 @@ mod tests {
         content.set_ready(true);
         assert!(measurements.readiness[0].is_ready());
         assert!(!measurements.readiness[2].is_ready());
+    }
+
+    #[::core::prelude::v1::test]
+    fn growing_a_resident_tail_keeps_raw_observations_not_the_previous_footer() {
+        use crate::ui::layout_readiness::{Token, observe, track};
+
+        let old = HistoryRange {
+            start: 50,
+            rows: 2,
+            total: 52,
+        };
+        let mut measurements = Measurements::default();
+        measurements.set_range(Some(old));
+        measurements.readiness.reserve(8);
+        measurements.pending.reserve(8);
+        measurements.fraction_ready.reserve(8);
+        let raw = Token::default();
+        let footer = Token::default();
+        measurements.readiness[0] = observe(Default::default(), || track(&raw)).1;
+        measurements.readiness[2] = observe(Default::default(), || track(&footer)).1;
+        let raw_storage = measurements.readiness.as_ptr();
+        let pending_storage = measurements.pending.as_ptr();
+        let fraction_storage = measurements.fraction_ready.as_ptr();
+        let old_epoch = measurements.epoch;
+        measurements.fraction_ready[0] = true;
+        measurements.record(old, old_epoch, 0, px(42.));
+
+        let next = HistoryRange {
+            rows: 3,
+            total: 53,
+            ..old
+        };
+        measurements.set_range(Some(next));
+        assert_eq!(measurements.readiness.as_ptr(), raw_storage);
+        assert_eq!(measurements.pending.as_ptr(), pending_storage);
+        assert_eq!(measurements.fraction_ready.as_ptr(), fraction_storage);
+        assert!(!measurements.readiness[0].is_ready());
+        assert!(measurements.readiness[2].is_ready());
+        assert!(measurements.readiness[3].is_ready());
+        assert!(!measurements.fraction_ready(0));
+        measurements.record(next, old_epoch, 0, px(999.));
+        assert!(measurements.drain().next().is_none());
+        raw.set_ready(true);
+        assert!(measurements.readiness[0].is_ready());
     }
 
     #[::core::prelude::v1::test]

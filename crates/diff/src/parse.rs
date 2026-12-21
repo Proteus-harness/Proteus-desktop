@@ -7,6 +7,7 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
     let mut offset = 0;
     let (mut old, mut new) = (None, None);
     let (mut hunk, mut envelope) = (false, false);
+    let mut keep_git_path = false;
     let mut remaining = None;
     let mut binary = BinaryPart::Outside;
     let mut input = patch.split_inclusive('\n').peekable();
@@ -28,12 +29,15 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
                 || hunk
                 || (clipboard.text(patch).starts_with("--- ")
                     && clipboard.text(patch).lines().any(|line| line.starts_with("+++ "))));
+        let git_header = line.strip_prefix("diff --git ");
+        let same_path = git_header.and_then(literal_git_directory);
+        let literal_git_path = same_path.is_some();
         let start = if plain_header {
             Some(File::default())
-        } else if let Some(header) = line.strip_prefix("diff --git ") {
+        } else if let Some(header) = git_header {
             envelope = false;
             Some(File {
-                path: git_destination(header),
+                path: same_path.unwrap_or_else(|| git_destination(header)),
                 ..File::default()
             })
         } else {
@@ -60,6 +64,7 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
         if let Some(file) = start {
             finish_block(&mut files, patch, &clipboard, None);
             clipboard = ClipboardBlock::new(line_start);
+            keep_git_path = literal_git_path;
             new = (file.status == "added").then_some(1);
             old = None;
             hunk = envelope;
@@ -88,14 +93,14 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
             hunk = true;
             file.hunks.push(file.lines.len());
         } else if !hunk && line.starts_with("--- ") {
-            let path = path(&line[4..]);
+            let path = file_header_path(&line[4..], keep_git_path);
             if path != "/dev/null" {
                 file.old_path = Some(path);
             } else {
                 file.status = "added".into();
             }
         } else if !hunk && line.starts_with("+++ ") {
-            let path = path(&line[4..]);
+            let path = file_header_path(&line[4..], keep_git_path);
             if path != "/dev/null" {
                 file.path = path;
             } else {
@@ -108,6 +113,11 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
         } else if !hunk && line.starts_with("rename to ") {
             file.path = unquote(&line[10..]);
             file.status = "renamed".into();
+        } else if !hunk && let Some(target) = line.strip_prefix("copy to ") {
+            // Like rename metadata, this is a repository-relative path,
+            // not a space-separated pair. Keep the existing copy note.
+            file.path = unquote(target);
+            file.lines.push(Line::new(Kind::Note, line));
         } else if !hunk && line.starts_with("new file mode ") {
             file.status = "added".into();
         } else if !hunk && line.starts_with("deleted file mode ") {
@@ -129,7 +139,9 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
                 file.lines
                     .push(Line::new(Kind::Note, "Нет перевода строки в конце файла"));
             }
-        } else if hunk {
+        } else if hunk && remaining != Some((0, 0)) {
+            // Once both declared counts are consumed, a trailing line like
+            // the "-- " format-patch signature is not a source deletion.
             let (kind, text) = match line.as_bytes().first() {
                 Some(b'+') => {
                     file.added += 1;
@@ -172,6 +184,18 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
         .filter(|source| files.len() == 1 && std::ptr::eq(clipboard.text(patch), source.as_str()));
     finish_block(&mut files, patch, &clipboard, shared);
     files
+}
+
+/// With no prefix, Git repeats the exact same path for same-file changes
+/// (including adds/deletes). Only use this evidence to protect a literal a/
+/// or b/ directory that the default header normalizer would otherwise erase.
+fn literal_git_directory(header: &str) -> Option<String> {
+    let (source, rest) = header.split_at_checked(header.len() / 2)?;
+    if rest.strip_prefix(' ') != Some(source) {
+        return None;
+    }
+    let path = unquote(source);
+    (path.starts_with("a/") || path.starts_with("b/")).then_some(path)
 }
 
 fn content_line(raw: &str) -> Option<&str> {
@@ -314,7 +338,14 @@ fn positions(line: &str) -> Option<Positions> {
 }
 
 fn path(header: &str) -> String {
+    file_header_path(header, false)
+}
+
+fn file_header_path(header: &str, keep_git_path: bool) -> String {
     let value = unquote(header.split('\t').next().unwrap_or(header));
+    if keep_git_path {
+        return value;
+    }
     let value = value
         .strip_prefix("a/")
         .or_else(|| value.strip_prefix("b/"))
@@ -366,8 +397,8 @@ fn unquote(text: &str) -> String {
 }
 
 fn git_destination(header: &str) -> String {
-    // Unquoted names may contain spaces. The ` b/` separator is reliable
-    // for Git's binary/rename headers; +++/--- later refine textual paths.
+    // Quoted fields have an explicit end even if the path contains spaces.
+    // Textual and rename/copy headers may refine this initial path later.
     if let Some(rest) = header.strip_prefix('"') {
         let mut escaped = false;
         for (i, ch) in rest.char_indices() {
@@ -376,6 +407,16 @@ fn git_destination(header: &str) -> String {
             }
             escaped = ch == '\\' && !escaped;
         }
+    }
+    // On a same-file change the standard a/ and b/ paths have
+    // identical byte lengths. Prove that pair first: an earlier " b/"
+    // can belong to the source filename, not to the separator.
+    if let Some((left, right)) = header.split_at_checked(header.len() / 2)
+        && let Some(source) = left.strip_prefix("a/")
+        && let Some(destination) = right.strip_prefix(" b/")
+        && source == destination
+    {
+        return destination.to_owned();
     }
     match header.split_once(" b/") {
         Some((_, destination)) => destination.into(),

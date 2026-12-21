@@ -475,7 +475,15 @@ impl ThreadHandle {
             proteus_contracts::app_protocol::HISTORY_PAGE_ROWS
         };
         self.ensure_connected()?;
-        Self::load_history(&self.0.client, self.thread_id(), cursor, limit)
+        let page = Self::load_history(&self.0.client, self.thread_id(), cursor, limit)?;
+        // Reject the repeated continuation before even projecting its rows.
+        // A page carrying data can still fail to move the archive forward.
+        if cursor.is_some() && page.next_cursor.as_deref() == cursor {
+            return Err(Error::Protocol(
+                "Codex history cursor did not advance".into(),
+            ));
+        }
+        Ok(page)
     }
     fn ensure_connected(&self) -> Result<(), Error> {
         if self.is_connected() {

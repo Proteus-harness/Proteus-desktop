@@ -21,8 +21,7 @@ impl SettingsView {
             return;
         }
         if clear_focused(&self.catalogs.search.clone(), window, cx) {
-            self.catalogs.query.clear();
-            cx.notify();
+            self.set_catalog_query(String::new(), cx);
             return;
         }
         if self.page == PageId::Catalog && self.catalogs.selected().is_some() {

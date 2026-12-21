@@ -41,11 +41,7 @@ impl Item<'_> {
     }
 
     pub fn category(&self) -> Option<&str> {
-        self.catalog
-            .categories
-            .iter()
-            .find(|category| category.id == self.entry.category)
-            .map(|category| category.title.as_str())
+        category_title(self.catalog, self.entry)
     }
 
     /// Use the same local version source as the update status: a matching
@@ -55,23 +51,28 @@ impl Item<'_> {
             .map(|receipt| receipt.version.as_str())
             .or_else(|| self.present.and_then(|package| package.version.as_deref()))
     }
+}
+fn category_title<'a>(catalog: &'a Catalog, entry: &Entry) -> Option<&'a str> {
+    catalog
+        .categories
+        .iter()
+        .find(|category| category.id == entry.category)
+        .map(|category| category.title.as_str())
+}
 
-    fn matches(&self, query: &str) -> bool {
-        if query.is_empty() {
-            return true;
-        }
-        crate::settings::catalog::matches_words(
+fn matches_entry(catalog: &Catalog, entry: &Entry, query: &str) -> bool {
+    query.is_empty()
+        || crate::settings::catalog::matches_words(
             query,
-            &self.entry.id,
+            &entry.id,
             [
-                &self.entry.title,
-                self.entry.kind.title(),
-                self.category().unwrap_or_default(),
-                &self.catalog.title,
-                &self.entry.description,
+                &entry.title,
+                entry.kind.title(),
+                category_title(catalog, entry).unwrap_or_default(),
+                &catalog.title,
+                &entry.description,
             ],
         )
-    }
 }
 
 pub(super) const KINDS: [Kind; 5] = [
@@ -111,6 +112,13 @@ pub(super) fn kind_filter(kind: Kind) -> &'static str {
     kind_presentation(kind).1
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowseFilter {
+    None,
+    Scope,
+    ScopeAndText,
+}
+
 impl SettingsView {
     /// Every entry of the loaded catalogs; `installed` are the receipts.
     #[cfg(all(test, unix))]
@@ -125,6 +133,36 @@ impl SettingsView {
         installed: &'a [Installed],
         key: Option<(&'a Source, &'a str)>,
     ) -> impl Iterator<Item = Item<'a>> + 'a {
+        self.catalog_items_in(installed, key, BrowseFilter::None)
+    }
+
+    /// Browse only matching rows. In the full list, exclude by text before
+    /// receipt lookups and path checks. Status-only views still avoid searching
+    /// descriptions of entries they would never show.
+    pub(super) fn shown_catalog_items<'a>(
+        &'a self,
+        installed: &'a [Installed],
+    ) -> impl Iterator<Item = Item<'a>> + 'a {
+        let status_filter = matches!(self.catalogs.show, Show::Installed | Show::Updates);
+        let filter = if status_filter {
+            BrowseFilter::Scope
+        } else {
+            BrowseFilter::ScopeAndText
+        };
+        self.catalog_items_in(installed, None, filter)
+            .filter(move |item| {
+                self.shows_status(item.status)
+                    && (!status_filter
+                        || matches_entry(item.catalog, item.entry, self.catalogs.query.trim()))
+            })
+    }
+
+    fn catalog_items_in<'a>(
+        &'a self,
+        installed: &'a [Installed],
+        key: Option<(&'a Source, &'a str)>,
+        filter: BrowseFilter,
+    ) -> impl Iterator<Item = Item<'a>> + 'a {
         let profile = self
             .snapshot()
             .and_then(|snapshot| snapshot.target_path.as_deref())
@@ -133,12 +171,22 @@ impl SettingsView {
         self.catalogs
             .loaded
             .iter()
-            .filter(move |(source, _)| key.is_none_or(|(target, _)| source == target))
+            .filter(move |(source, _)| {
+                key.is_none_or(|(target, _)| source == target)
+                    && (filter == BrowseFilter::None
+                        || self
+                            .catalogs
+                            .scope
+                            .as_ref()
+                            .is_none_or(|scope| scope.source == *source))
+            })
             .flat_map(move |(source, catalog)| {
-                let entries = catalog
-                    .entries
-                    .iter()
-                    .filter(move |entry| key.is_none_or(|(_, id)| entry.id == id));
+                let entries = catalog.entries.iter().filter(move |entry| {
+                    key.is_none_or(|(_, id)| entry.id == id)
+                        && (filter == BrowseFilter::None || self.matches_catalog_scope(entry))
+                        && (filter != BrowseFilter::ScopeAndText
+                            || matches_entry(catalog, entry, self.catalogs.query.trim()))
+                });
                 entries.map(move |entry| {
                     let bundled = entry.kind == Kind::ClientExtension
                         && self.catalogs.inventory.is_bundled_extension(&entry.id);
@@ -198,35 +246,25 @@ impl SettingsView {
         })
     }
 
-    /// The count, visible rows and keyboard navigation share the same filter.
-    pub(super) fn filter_catalog_items<'a>(
-        &self,
-        items: impl Iterator<Item = Item<'a>>,
-    ) -> impl Iterator<Item = Item<'a>> {
-        items.filter(move |item| {
-            (match self.catalogs.show {
-                Show::Overview | Show::All => true,
-                Show::Installed => matches!(
-                    item.status,
-                    Status::Installed | Status::NewerInstalled | Status::Update | Status::Broken
-                ),
-                Show::Updates => item.status == Status::Update,
-            }) && self.matches_catalog_query(item)
-        })
+    fn shows_status(&self, status: Status) -> bool {
+        match self.catalogs.show {
+            Show::Overview | Show::All => true,
+            Show::Installed => matches!(
+                status,
+                Status::Installed | Status::NewerInstalled | Status::Update | Status::Broken
+            ),
+            Show::Updates => status == Status::Update,
+        }
     }
 
-    pub(super) fn matches_catalog_query(&self, item: &Item) -> bool {
-        self.catalogs
-            .kind
-            .is_none_or(|kind| item.entry.kind == kind)
-            && self.catalogs.scope.as_ref().is_none_or(|scope| {
-                *item.source == scope.source
-                    && scope
-                        .category
-                        .as_ref()
-                        .is_none_or(|category| item.entry.category == *category)
-            })
-            && item.matches(self.catalogs.query.trim())
+    fn matches_catalog_scope(&self, entry: &Entry) -> bool {
+        self.catalogs.kind.is_none_or(|kind| entry.kind == kind)
+            && self
+                .catalogs
+                .scope
+                .as_ref()
+                .and_then(|scope| scope.category.as_ref())
+                .is_none_or(|category| entry.category == *category)
     }
 
     /// The overview stands in for the list until something narrows it.
@@ -337,9 +375,9 @@ mod tests {
         assert!(updates.is_empty());
         assert_eq!(installed.len(), 1);
         assert_eq!(installed[0].status, Status::Broken);
-        assert!(items[0].matches("диаграмма"));
-        assert!(items[0].matches("mermaid markdown"));
-        assert!(!items[0].matches("mermaid terminal"));
+        assert!(matches_entry(&catalog, &catalog.entries[0], "диаграмма"));
+        assert!(matches_entry(&catalog, &catalog.entries[0], "mermaid markdown"));
+        assert!(!matches_entry(&catalog, &catalog.entries[0], "mermaid terminal"));
     }
 
     #[test]

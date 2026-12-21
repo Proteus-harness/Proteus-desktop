@@ -475,6 +475,11 @@ impl Chat {
 
     fn remember_codex_selection(&self, cx: &mut Context<Self>) {
         let binding = self.codex.as_ref().unwrap();
+        // Unsubscribe suspends the route before the delete RPC. A retained
+        // popup from that route must not recreate an acknowledged deletion.
+        if !binding.handle.is_connected() {
+            return;
+        }
         let Some(model) = &binding.model else {
             return;
         };

@@ -154,9 +154,9 @@ impl Measure<'_> {
             },
             ..Default::default()
         };
-        label.lines().fold(px(0.), |width, line| {
+        let widest = label.lines().try_fold(px(0.), |width, line| {
             if width >= self.key.limit || line.len() > 1024 {
-                return self.key.limit;
+                return Err(self.key.limit);
             }
             let measured = self
                 .window
@@ -166,8 +166,9 @@ impl Measure<'_> {
                 .ceil();
             // Native text measures in whole logical pixels. Allow the whole
             // result to fit even when its device width is fractional.
-            width.max((measured * self.key.scale).ceil() / self.key.scale)
-        })
+            Ok(width.max((measured * self.key.scale).ceil() / self.key.scale))
+        });
+        widest.unwrap_or_else(|limit| limit)
     }
 
     fn normal(&self, label: &str) -> Pixels {

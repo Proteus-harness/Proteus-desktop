@@ -45,6 +45,11 @@ ASSETS = Path(__file__).resolve().parent / "portable"
 
 def install_file(source, target, executable=False):
     target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink():
+        # Replace the selected package slot, not its retained alias target.
+        with staged_file(target) as staged:
+            install_file(source, staged, executable)
+        return
     shutil.copy2(source, target)
     if executable:
         target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -57,8 +62,13 @@ def build_and_stage_binary(stage, root, package, binary, manifest, flags, enviro
 
 def remove_packaged_tree(path):
     # These components replace whole directories, not individual files.
-    # Do not overlay fresh input on a partially removed old tree.
-    if path.exists() or path.is_symlink():
+    # The private stage may contain a retained link at the component leaf.
+    # Only its real share directory can own a replacement.
+    if path.parent.is_symlink():
+        raise SystemExit(f"Cannot replace a packaged tree below linked directory: {path.parent}")
+    if path.is_symlink():
+        path.unlink()
+    elif path.exists():
         shutil.rmtree(path)
 
 

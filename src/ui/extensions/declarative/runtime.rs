@@ -892,7 +892,7 @@ impl Runtime {
                         && let Some(argument) = &attached.argument
                         && let Some(host) = self.host_for(&view)
                     {
-                        host.document_title(argument, title, cx);
+                        host.document_title(argument, entity.entity_id(), title, cx);
                     }
                 }
                 self.content_finished(&view, source_revision, cx);

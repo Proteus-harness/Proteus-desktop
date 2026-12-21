@@ -72,6 +72,25 @@ class PortableProxyTests(unittest.TestCase):
         self.assertIn("internal.invalid", env["NO_PROXY"])
         self.assertIn("127.0.0.1", env["no_proxy"])
 
+    def test_explicit_no_proxy_wildcard_remains_global(self):
+        from urllib.request import proxy_bypass_environment
+
+        for overrides, expected in [
+            ({"NO_PROXY": "*"}, True),
+            ({"NO_PROXY": "internal.invalid", "no_proxy": "*"}, True),
+            ({"NO_PROXY": "*", "no_proxy": "internal.invalid"}, False),
+            ({"NO_PROXY": "*", "no_proxy": ""}, False),
+            ({"NO_PROXY": "*,internal.invalid"}, False),
+        ]:
+            with self.subTest(overrides=overrides), patch.object(proxy, "setting") as setting:
+                env = proxy.environment({"HTTPS_PROXY": "http://explicit.invalid:8080", **overrides})
+                setting.assert_not_called()
+                value = env["no_proxy"]
+                self.assertEqual(value, env["NO_PROXY"])
+                self.assertEqual(value == "*", expected)
+                self.assertEqual(proxy_bypass_environment("origin.invalid", {"no": value}), expected)
+                self.assertTrue(proxy_bypass_environment("127.0.0.1", {"no": value}))
+
     def test_disabled_or_unavailable_settings_do_not_enable_saved_proxy(self):
         for mode in ("none", "auto", None):
             with self.settings({(proxy.SCHEMA, "mode"): mode,
@@ -79,6 +98,40 @@ class PortableProxyTests(unittest.TestCase):
                                 (proxy.SCHEMA + ".http", "port"): 8080}):
                 env = proxy.environment({})
             self.assertFalse(any(key.lower() in proxy.PROXIES for key in env))
+
+    def test_native_version_does_not_source_user_config_or_seed_profiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            portable = root / "portable"
+            launch = portable / "proteus-native"
+            binary = portable / "bin/proteus-native"
+            binary.parent.mkdir(parents=True)
+            shutil.copy2(ASSETS / "proteus-native", launch)
+            binary.write_text('#!/bin/sh\nprintf "%s\\n" "${LD_LIBRARY_PATH-}" "$@"\n')
+            binary.chmod(0o755)
+            config = root / "client settings"
+            config.mkdir()
+            (config / "environment").write_text('printf tried > "$FIXTURE_ENV_MARK"\nexit 27\n')
+            mark = root / "sourced"
+            loader = str(root / "inherited library path")
+            env = {**os.environ, "PROTEUS_CONFIG_HOME": str(config), "FIXTURE_ENV_MARK": str(mark),
+                   "LD_LIBRARY_PATH": loader}
+            for flag in ("--version", "-V"):
+                result = subprocess.run([str(launch), flag], env=env, cwd=root, text=True,
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [loader, flag])
+                self.assertFalse(mark.exists())
+                self.assertFalse((config / "configs").exists())
+            fresh = root / "fresh config"
+            result = subprocess.run([str(launch), "--version"], env={**env, "PROTEUS_CONFIG_HOME": str(fresh)},
+                                    cwd=root, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(fresh.exists())
+            result = subprocess.run([str(launch), "--version", "extra"], env=env, cwd=root,
+                                    capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 27)
+            self.assertEqual(mark.read_text(), "tried")
 
     def test_launch_does_not_replace_a_profile_created_during_seed(self):
         with tempfile.TemporaryDirectory() as work:
@@ -146,6 +199,8 @@ class PortableProxyTests(unittest.TestCase):
             binary.write_text(f"#!{sys.executable}\nimport json,os,sys\n"
                               "print(json.dumps({'args':sys.argv[1:],'proxy':os.environ.get('HTTPS_PROXY'),"
                               "'bypass':os.environ['NO_PROXY'],'server':os.environ['PROTEUS_BIN'],"
+                              "'config':os.environ['PROTEUS_CONFIG_HOME'],"
+                              "'second_env':os.environ.get('TEST_SECOND_ENV_SOURCED'),"
                               "'codex':os.environ.get('PROTEUS_CODEX_EXECUTABLE')}))\n")
             binary.chmod(0o755)
             codex = root / "synthetic home/.npm-global/bin/codex"
@@ -210,6 +265,32 @@ printf '%s\\n' None
             result = subprocess.run([portable / "proteus-native"], cwd=root, env=env,
                                     capture_output=True, text=True, check=True, timeout=10)
             self.assertEqual(json.loads(result.stdout)["codex"], "/missing/explicit codex")
+
+            # An override must not upgrade the root that supplied it. No
+            # arguments exercise default-profile migration.
+            original = config / "configs/config.toml"
+            # The no-argument invocation above has already upgraded this profile.
+            # Restore a legacy profile to detect migration of the wrong root.
+            original.write_bytes(b"# synthetic legacy profile\n")
+            before = original.read_bytes()
+            self.assertNotIn(b"session_storage", before)
+            redirected = root / "redirected config"
+            redirected.mkdir()
+            (redirected / "environment").write_text("export TEST_SECOND_ENV_SOURCED=yes\n")
+            env.pop("TEST_SECOND_ENV_SOURCED", None)
+            env.pop("PROTEUS_CONFIG_PATH", None)
+            env["XDG_STATE_HOME"] = str(root / "migration state")
+            env["TEST_EFFECTIVE_CONFIG"] = str(redirected)
+            (config / "environment").write_text(
+                'export PROTEUS_CONFIG_HOME="$TEST_EFFECTIVE_CONFIG"\n')
+            result = subprocess.run([portable / "proteus-native"], cwd=root,
+                                    env=env, capture_output=True, text=True, check=True, timeout=10)
+            redirected_launch = json.loads(result.stdout)
+            self.assertEqual(redirected_launch["config"], str(redirected))
+            self.assertIsNone(redirected_launch["second_env"])
+            self.assertEqual(original.read_bytes(), before)
+            default = (redirected / "configs/config.toml").read_text()
+            self.assertIn('session_storage = "conversation"', default)
 
 
 if __name__ == "__main__":

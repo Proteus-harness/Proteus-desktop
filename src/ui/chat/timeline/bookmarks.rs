@@ -165,6 +165,34 @@ fn has_bookmark(key: &ChatKey, row: usize, cx: &App) -> bool {
         .is_some_and(|saved| saved.contains_key(&row))
 }
 
+fn bookmark_revision(chat: &Chat) -> Option<&str> {
+    chat.history
+        .turn_cursor()
+        .map(|cursor| cursor.revision.as_str())
+}
+
+struct BookmarkIntent {
+    key: ChatKey,
+    revision: Option<String>,
+    row: usize,
+    ordinal: usize,
+    add: bool,
+}
+
+impl BookmarkIntent {
+    fn new(chat: &Chat, row: usize, ordinal: usize, cx: &App) -> Self {
+        let key = chat.session.key.clone();
+        let add = !has_bookmark(&key, row, cx);
+        Self {
+            key,
+            revision: bookmark_revision(chat).map(str::to_owned),
+            row,
+            ordinal,
+            add,
+        }
+    }
+}
+
 pub(super) fn bookmark_button(
     chat: &WeakEntity<Chat>,
     row: usize,
@@ -174,27 +202,20 @@ pub(super) fn bookmark_button(
 ) -> Option<AnyElement> {
     use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
     use gpui_kit::component::*;
-    let key = chat.upgrade()?.read(cx).session.key.clone();
-    let add = !has_bookmark(&key, row, cx);
+    let intent = BookmarkIntent::new(chat.upgrade()?.read(cx), row, ordinal, cx);
     let target = chat.clone();
     let preview = preview.cloned();
-    let revision = chat
-        .upgrade()?
-        .read(cx)
-        .history
-        .turn_cursor()
-        .map(|c| c.revision.clone());
     Some(
         kit::button(ElementId::NamedInteger("turn-bookmark".into(), row as u64))
             .quiet(cx)
             .small()
-            .icon(if add {
+            .icon(if intent.add {
                 gpui_kit::assets::IconName::Bookmark
             } else {
                 gpui_kit::assets::IconName::BookmarkCheck
             })
             .hint(
-                if add {
+                if intent.add {
                     "Добавить закладку"
                 } else {
                     "Убрать закладку"
@@ -204,9 +225,7 @@ pub(super) fn bookmark_button(
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 let _ = target.update(cx, |chat, cx| {
-                    if chat.history.turn_cursor().map(|c| &c.revision) == revision.as_ref() {
-                        set_bookmarked(chat, &key, row, ordinal, add, preview.as_ref(), cx)
-                    }
+                    intent.apply(chat, preview.as_ref(), cx);
                 });
             })
             .into_any_element(),
@@ -219,10 +238,8 @@ pub(super) fn marker_bookmark_item(
     ordinal: usize,
     cx: &App,
 ) -> Option<PopupMenuItem> {
-    let owner = chat.upgrade()?;
-    let key = owner.read(cx).session.key.clone();
-    let add = !has_bookmark(&key, row, cx);
-    let (label, icon) = if add {
+    let intent = BookmarkIntent::new(chat.upgrade()?.read(cx), row, ordinal, cx);
+    let (label, icon) = if intent.add {
         ("Добавить закладку", IconName::BookmarkPlus)
     } else {
         ("Убрать закладку", IconName::BookmarkMinus)
@@ -233,56 +250,63 @@ pub(super) fn marker_bookmark_item(
             .icon(Icon::new(icon))
             .on_click(move |_, _, cx| {
                 let _ = chat.update(cx, |chat, cx| {
-                    set_bookmarked(chat, &key, row, ordinal, add, None, cx)
+                    intent.apply(chat, None, cx);
                 });
             }),
     )
 }
 
-fn set_bookmarked(
-    chat: &mut Chat,
-    key: &ChatKey,
-    row: usize,
-    ordinal: usize,
-    add: bool,
-    preview: Option<&super::preview::Preview>,
-    cx: &mut Context<Chat>,
-) {
-    // A retained menu describes an action, not a toggle on later preferences.
-    if &chat.session.key != key || has_bookmark(key, row, cx) == add {
-        return;
-    }
-    let bookmark = add.then(|| {
-        let entry = loaded_user_row(
-            chat.display_transcript().entries(),
+impl BookmarkIntent {
+    fn apply(
+        &self,
+        chat: &mut Chat,
+        preview: Option<&super::preview::Preview>,
+        cx: &mut Context<Chat>,
+    ) {
+        // A retained control describes an action on one history position,
+        // not a toggle on later preferences or on a different revision.
+        let Self {
+            key,
+            revision,
             row,
-            document_range(chat),
-        )
-        .map(|(_, entry)| entry);
-        TurnBookmark {
-            message_id: entry
-                .and_then(|entry| entry.message_id)
-                .or_else(|| preview.and_then(|p| p.id)),
-            revision: chat
-                .history
-                .turn_cursor()
-                .map(|cursor| cursor.revision.clone()),
-            title: entry.map_or_else(
-                || {
-                    preview.filter(|p| !p.prompt.is_empty()).map_or_else(
-                        || format!("Сообщение пользователя {}", ordinal + 1),
-                        |p| format::peek_block(&p.prompt, 1, 104),
-                    )
-                },
-                |entry| format::peek_block(&entry.text, 1, 104),
-            ),
+            ordinal,
+            add,
+        } = self;
+        if &chat.session.key != key
+            || bookmark_revision(chat) != revision.as_deref()
+            || has_bookmark(key, *row, cx) == *add
+        {
+            return;
         }
-    });
-    prefs::update(cx, |preferences| {
-        preferences.sessions.set_bookmark(key, row, bookmark)
-    });
-    let timeline = chat.thread_view.read(cx).timeline.clone();
-    timeline.update(cx, |_, cx| cx.notify());
+        let bookmark = add.then(|| {
+            let entry = loaded_user_row(
+                chat.display_transcript().entries(),
+                *row,
+                document_range(chat),
+            )
+            .map(|(_, entry)| entry);
+            TurnBookmark {
+                message_id: entry
+                    .and_then(|entry| entry.message_id)
+                    .or_else(|| preview.and_then(|p| p.id)),
+                revision: revision.clone(),
+                title: entry.map_or_else(
+                    || {
+                        preview.filter(|p| !p.prompt.is_empty()).map_or_else(
+                            || format!("Сообщение пользователя {}", ordinal + 1),
+                            |p| format::peek_block(&p.prompt, 1, 104),
+                        )
+                    },
+                    |entry| format::peek_block(&entry.text, 1, 104),
+                ),
+            }
+        });
+        prefs::update(cx, |preferences| {
+            preferences.sessions.set_bookmark(key, *row, bookmark)
+        });
+        let timeline = chat.thread_view.read(cx).timeline.clone();
+        timeline.update(cx, |_, cx| cx.notify());
+    }
 }
 
 pub(super) fn bookmark_menu(
@@ -378,6 +402,82 @@ mod tests {
                 second(&ClickEvent::default(), window, cx);
                 assert_eq!(has_bookmark(&key, 0, cx), expected);
             }
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn retained_marker_items_do_not_change_bookmarks_after_history_replacement() {
+        use proteus_contracts::app_protocol::AppTranscriptMessage;
+
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let window = app.add_empty_window();
+        window.update(|window, cx| {
+            let chat = cx.new(|cx| {
+                Chat::base(
+                    None,
+                    WeakEntity::new_invalid(),
+                    crate::ui::chat::Session::new("/synthetic/bookmark-revisions".into()),
+                    std::rc::Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                )
+            });
+            let set_history = |revision: &str, id: u128, cx: &mut App| {
+                chat.update(cx, |chat, _| {
+                    chat.history.apply(
+                        &mut chat.session.transcript,
+                        vec![AppTranscriptMessage {
+                            message_id: Some(uuid::Uuid::from_u128(id)),
+                            role: "user".into(),
+                            text: format!("Turn {id}"),
+                            timestamp_ms: None,
+                            phase: None,
+                            images: vec![],
+                            subagent: None,
+                            tool: None,
+                            turn_metrics: None,
+                            streaming: false,
+                        }],
+                        Some(AppTranscriptCursor {
+                            revision: revision.into(),
+                            before: 1,
+                            base: None,
+                        }),
+                    );
+                });
+            };
+            let key = chat.read(cx).session.key.clone();
+            let item = |cx: &App| {
+                let PopupMenuItem::Item {
+                    handler: Some(click),
+                    ..
+                } = marker_bookmark_item(&chat.downgrade(), 1, 0, cx).unwrap()
+                else {
+                    panic!("expected a clickable bookmark action");
+                };
+                click
+            };
+
+            set_history("first", 1, cx);
+            let stale_add = item(cx);
+            set_history("replacement", 2, cx);
+            stale_add(&ClickEvent::default(), window, cx);
+            assert!(!has_bookmark(&key, 1, cx));
+
+            item(cx)(&ClickEvent::default(), window, cx);
+            let stale_remove = item(cx);
+            set_history("next", 3, cx);
+            stale_remove(&ClickEvent::default(), window, cx);
+            let saved = &prefs::current(cx).sessions.bookmarks(&key).unwrap()[&1];
+            assert_eq!(saved.message_id, Some(uuid::Uuid::from_u128(2)));
+            assert_eq!(saved.revision.as_deref(), Some("replacement"));
+
+            item(cx)(&ClickEvent::default(), window, cx);
+            assert!(!has_bookmark(&key, 1, cx));
         });
     }
 }

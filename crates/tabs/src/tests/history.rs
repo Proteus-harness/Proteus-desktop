@@ -77,6 +77,29 @@ fn reopen_skips_unavailable_and_already_open_pages_and_removed_panes() {
 }
 
 #[test]
+fn reopening_older_content_keeps_deferred_entries_in_their_original_order() {
+    let mut layout = five();
+    for tab in ["a", "b", "c", "d", "e"] {
+        layout.close(tab);
+    }
+    let available = layout
+        .take_closed_preserving(|id| id == "a", |id| matches!(id, "b" | "d" | "e"))
+        .unwrap();
+    assert_eq!(available.id, "a");
+    assert_eq!(layout.closed_ids().collect::<Vec<_>>(), ["b", "d", "e"]);
+    assert_eq!(
+        layout
+            .take_closed_preserving(|_| false, |_| true)
+            .map(|tab| tab.id),
+        None
+    );
+    assert_eq!(layout.closed_ids().collect::<Vec<_>>(), ["b", "d", "e"]);
+    assert_eq!(layout.take_closed(|_| true).unwrap().id, "e");
+    assert_eq!(layout.take_closed(|_| true).unwrap().id, "d");
+    assert_eq!(layout.take_closed(|_| true).unwrap().id, "b");
+}
+
+#[test]
 fn moving_and_invalidating_pages_never_fill_the_closed_stack() {
     let mut layout = five();
     layout.split("e", PaneId(0), Edge::Bottom);

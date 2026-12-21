@@ -63,26 +63,35 @@ impl Workspace {
         }
     }
 
-    pub(in crate::ui) fn set_document_title_for_space(
+    pub(in crate::ui) fn set_document_title_for_view(
         &mut self,
-        root: &ChatKey,
+        root: Option<&ChatKey>,
         id: &str,
+        view: EntityId,
         title: String,
         cx: &mut Context<Self>,
     ) {
-        let root = root.tab_id();
-        if self.spaces.active_root() == Some(root.as_str()) {
-            if self
-                .space_views
-                .titles
-                .get(id)
-                .is_none_or(|old| old.as_ref() != title)
-            {
-                self.space_views.titles.insert(id.to_owned(), title.into());
+        let root = root.map(ChatKey::tab_id);
+        let active = self.spaces.active_root() == root.as_deref();
+        let space = if active {
+            &mut self.space_views
+        } else if let Some(parked) = self.parked_spaces.get_mut(&root) {
+            parked
+        } else {
+            return;
+        };
+        // A late render can still hold the view removed by preview
+        // replacement. The replacement may already use the same tab ID.
+        if space
+            .documents
+            .get(id)
+            .is_some_and(|surface| surface.view.entity_id() == view)
+            && space.titles.get(id).is_none_or(|old| old.as_ref() != title)
+        {
+            space.titles.insert(id.to_owned(), title.into());
+            if active {
                 cx.notify();
             }
-        } else if let Some(parked) = self.parked_spaces.get_mut(&Some(root)) {
-            parked.titles.insert(id.to_owned(), title.into());
         }
     }
 
@@ -119,7 +128,11 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn select_space_root(&mut self, root: &str, cx: &mut Context<Self>) -> bool {
-        if self.spaces.active_root() == Some(root) {
+        self.select_tab_area(Some(root), cx)
+    }
+
+    pub(super) fn select_tab_area(&mut self, root: Option<&str>, cx: &mut Context<Self>) -> bool {
+        if self.spaces.active_root() == root {
             return false;
         }
         self.creating_chat = None;
@@ -131,9 +144,13 @@ impl Workspace {
         let previous = self.spaces.active_root().map(str::to_owned);
         let views = std::mem::take(&mut self.space_views);
         self.parked_spaces.insert(previous, views);
-        self.spaces.select(root);
+        if let Some(root) = root {
+            self.spaces.select(root);
+        } else {
+            self.spaces.select_unbound();
+        }
         self.layout = self.spaces.active_layout().clone();
-        self.restore_space_views(Some(root.to_owned()));
+        self.restore_space_views(root.map(str::to_owned));
         let notice = self.space_views.notice.take();
         let session_opened = self.sync_chats(None, cx);
         self.space_views.notice = notice;

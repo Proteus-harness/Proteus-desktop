@@ -33,6 +33,7 @@ UPDATER = "share/install.py"
 CLI_ARCHIVE_REQUIRED = (*CLI_EXECUTABLES, CLI_CONFIG, UPDATER, RELEASE_RECORD)
 CLI_OMIT = ("proteus-native", "install-shortcut", "bin/proteus-native",
             "share/extensions", "share/icons")
+DESKTOP_HELPERS = ("share/system_proxy.py", "share/settings-migration.py")
 LAUNCHER = '''#!/bin/sh
 set -eu
 here=$(dirname "$(readlink -f "$0")")
@@ -165,14 +166,29 @@ def unpack(archive, digest, target, cli):
 
 
 def incomplete_desktop_helper(root):
-    # The user-facing command needs these before it can hand off to the GUI.
-    # Checking bin/proteus-native --version does not exercise the launcher.
-    for relative in ("share/system_proxy.py", "share/settings-migration.py"):
+    """Check the retained-Portable layout without changing its receipt contract."""
+    for relative in DESKTOP_HELPERS:
         helper = root / relative
         if not helper.is_file() or not helper.stat().st_size:
             return relative
     return None
 
+
+def desktop_helper_error(root):
+    # Checking bin/proteus-native --version does not exercise the launcher.
+    for relative in DESKTOP_HELPERS:
+        helper = root / relative
+        try:
+            data = helper.read_bytes() if helper.is_file() else b""
+        except OSError as error:
+            return f"Неполная поставка Desktop: не удалось прочитать {relative}: {error}"
+        if not data:
+            return f"Неполная поставка Desktop: отсутствует или пуст {relative}"
+        try:
+            compile(data, str(helper), "exec", dont_inherit=True)
+        except SyntaxError as error:
+            return f"Некорректный Python в {relative}: {error}"
+    return None
 
 def validate(path, commands):
     record = json.loads((path / RELEASE_RECORD).read_text())
@@ -183,8 +199,8 @@ def validate(path, commands):
     files = list(CLI_EXECUTABLES)
     if "proteus-native" in commands:
         files += ["proteus-native", "bin/proteus-native"]
-        if missing := incomplete_desktop_helper(path):
-            raise ValueError(f"Неполная поставка Desktop: отсутствует или пуст {missing}")
+        if error := desktop_helper_error(path):
+            raise ValueError(error)
     for name in files:
         require((path / name).is_file() and os.access(path / name, os.X_OK),
                 f"Нет исполняемого файла {name}")
@@ -254,12 +270,18 @@ def menu_entry(root, prefix):
         return
     # The existing portable shortcut resolves symlinks. Keep this one on
     # the stable path across upgrades, including upgrades from v0.2.0.
-    launcher = str(prefix / "bin/proteus-native")
+    # Desktop entries are UTF-8 even if Python started in an ASCII locale.
+    # Recover native path bytes first: str(path) may contain surrogate escapes.
+    try:
+        launcher = os.fsencode(prefix / "bin/proteus-native").decode("utf-8")
+        icon = os.fsencode(root / "current/share/icons/proteus-native.svg").decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise OSError("Путь ярлыка не записывается в UTF-8") from error
     escaped = re.sub(r'(["`$])', r'\\\\\1', launcher.replace("\\", "\\\\\\\\")).replace("%", "%%")
-    icon = str(root / "current/share/icons/proteus-native.svg").replace("\\", "\\\\")
+    icon = icon.replace("\\", "\\\\")
     with tempfile.TemporaryDirectory(dir=entry.parent, prefix=".menu-") as stage:
         staged = Path(stage) / "entry"
-        with staged.open("x") as f:
+        with staged.open("x", encoding="utf-8") as f:
             f.write(f"""[Desktop Entry]
 Type=Application
 Name=Proteus
@@ -294,9 +316,18 @@ def installed_version(path, commands, *, probe=True):
     require(record.get("cli") is cli and (path / "bin/proteus-native").is_file() != cli,
             f"Другой тип установки в {path}")
     launcher = path / "proteus"
-    require(launcher.is_file() and os.access(launcher, os.X_OK) and (path / "share/install.py").is_file(),
+    updater = path / UPDATER
+    require(launcher.is_file() and os.access(launcher, os.X_OK) and updater.is_file(),
             f"Неполная установка в {path}")
     if probe:
+        # The activated launcher needs this updater for its next update or
+        # rollback. Validate syntax without executing an inactive script.
+        source = updater.read_bytes()
+        require(source.strip(), f"Пустой файл обновления {updater}")
+        try:
+            compile(source, str(updater), "exec", dont_inherit=True)
+        except SyntaxError as error:
+            raise ValueError(f"Повреждён файл обновления {updater}: {error.msg}") from None
         require(record["version"] == validate(path, commands),
                 f"Версия установки отличается от манифеста в {path}")
     return record["version"]
@@ -376,7 +407,17 @@ def install(options, root, tmp):
         activate(root, tmp, commands, target=prior)
         print(f"Восстановлен Proteus {version}. Откройте приложение заново.")
         return
-    links = bind(prefix, root, commands)
+    # Availability is independent of whether public command links can be
+    # repaired. Still preflight them before any install or update mutation.
+    links = None if options.check else bind(prefix, root, commands)
+
+    def ensure_shortcut():
+        if cli or options.no_shortcut:
+            return
+        try:
+            menu_entry(root, prefix)
+        except OSError as error:
+            print(f"Не удалось создать ярлык. Запустите proteus-native. {error}", file=sys.stderr)
 
     def repair_commands():
         if options.command != "install" or options.check:
@@ -386,6 +427,7 @@ def install(options, root, tmp):
             restored = activate(root, tmp, commands)
             if restored:
                 print("Восстановлены команды: " + ", ".join(link.name for link in restored))
+        ensure_shortcut()
 
     wanted = options.version
     if not options.archive:
@@ -412,13 +454,19 @@ def install(options, root, tmp):
     unpack(archive, digest, bundle, cli)
     actual = validate(bundle, commands)
     require(not wanted or wanted == actual, "Версия архива отличается от запрошенной")
+    repairing_bundle = False
     if active:
         require(version_key(actual) >= version_key(state["version"]), "Для отката используйте proteus rollback")
         if digest == state["sha256"]:
             require(actual == state["version"], "Версия архива отличается от установленной записи")
-            repair_commands()
-            print(f"Уже установлен Proteus {actual}")
-            return
+            # An explicit reinstall can recover a damaged launcher helper.
+            # Activate a fresh generation; never overwrite the old private files.
+            repairing_bundle = (options.command == "install" and options.archive is not None
+                                and not cli and desktop_helper_error(active) is not None)
+            if not repairing_bundle:
+                repair_commands()
+                print(f"Уже установлен Proteus {actual}")
+                return
     # The published 0.2.0 has no updater. New releases supply their own.
     updater = bundle / UPDATER
     if not updater.is_file():
@@ -427,17 +475,17 @@ def install(options, root, tmp):
                    stdout=subprocess.DEVNULL, timeout=15)
     (bundle / "proteus").write_text(LAUNCHER)
     (bundle / "proteus").chmod(0o755)
+    previous = active.name if active else None
+    if repairing_bundle:
+        previous = state.get("previous")  # Do not offer the broken generation for rollback.
     (bundle / ".installed.json").write_text(json.dumps({
-        "version": actual, "sha256": digest, "cli": cli, "previous": active.name if active else None,
+        "version": actual, "sha256": digest, "cli": cli, "previous": previous,
     }))
     seed_profiles(bundle)
     activate(root, tmp, commands, bundle=bundle)
     print(f"Установлен Proteus {actual} · {prefix / 'bin/proteus'}")
-    if not active and not cli and not options.no_shortcut:
-        try:
-            menu_entry(root, prefix)
-        except OSError as error:
-            print(f"Не удалось создать ярлык. Запустите proteus-native. {error}", file=sys.stderr)
+    if not active:
+        ensure_shortcut()
     if str(prefix / "bin") not in os.get_exec_path():
         print(f"Добавьте в PATH папку {prefix / 'bin'}")
     if active:
@@ -472,6 +520,10 @@ def main():
     require(args.command != "rollback" or not (args.version or args.archive or args.check),
             "Используйте proteus rollback без параметров")
     require(not any(c in str(root) for c in "\n\r"), "Некорректный путь установки")
+    if args.check:
+        # Availability checks never download or activate a release.
+        # The active symlink changes atomically and snapshots remain on disk.
+        return install(args, root, None)
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".install.lock").open("a") as lock:
         try:

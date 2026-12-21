@@ -152,6 +152,67 @@ fn catalog_follows_configs_link_once_and_marks_a_canonical_current_alias() {
     assert!(catalog.files[0].current);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_container_alias_does_not_hide_the_configs_directories_profiles() {
+    let fixture = Fixture::new();
+    let main = fixture.file("configs/main.toml");
+    // Root entries are walked in order. This alias is visited before "configs",
+    // but its name never makes the files under it menu entries.
+    std::os::unix::fs::symlink(fixture.0.join("configs"), fixture.0.join("00-local")).unwrap();
+    let nested = fixture.file("setups/a/configs/second.toml");
+    std::fs::create_dir(fixture.0.join("second-alias")).unwrap();
+    std::os::unix::fs::symlink(
+        fixture.0.join("configs"),
+        fixture.0.join("second-alias/configs"),
+    )
+    .unwrap();
+    let other_fixture = Fixture::new();
+    let outside = other_fixture.file("outside.toml");
+    std::os::unix::fs::symlink(outside, fixture.0.join("configs/outside.toml")).unwrap();
+    let unrelated = fixture.file("not-configs/ignore.toml");
+    let catalog = discover(Some(fixture.0.clone()), Some(main.clone()));
+    assert!(catalog.problem.is_none());
+    assert_eq!(
+        catalog
+            .files
+            .iter()
+            .map(|file| file.path.as_path())
+            .collect::<Vec<_>>(),
+        [main.as_path(), nested.as_path()]
+    );
+    assert!(catalog.files[0].current);
+    assert!(!catalog.files[1].current);
+    assert!(!catalog.files.iter().any(|file| file.path == unrelated));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_alias_cannot_turn_an_already_listed_configs_directory_into_a_container() {
+    let fixture = Fixture::new();
+    let main = fixture.file("configs/main.toml");
+    fixture.file("configs/implementation/configs/internal.toml");
+    std::os::unix::fs::symlink(fixture.0.join("configs"), fixture.0.join("z-alias")).unwrap();
+    let catalog = discover(Some(fixture.0.clone()), None);
+    assert!(catalog.problem.is_none());
+    assert_eq!(catalog.files.len(), 1);
+    assert_eq!(catalog.files[0].path, main);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_external_directory_keeps_its_first_discovery_role() {
+    let fixture = Fixture::new();
+    let other_fixture = Fixture::new();
+    other_fixture.file("unrelated.toml");
+    for alias in ["00-outside", "configs"] {
+        std::os::unix::fs::symlink(&other_fixture.0, fixture.0.join(alias)).unwrap();
+    }
+    let catalog = discover(Some(fixture.0.clone()), None);
+    assert!(catalog.problem.is_none());
+    assert!(catalog.files.is_empty());
+}
+
 #[::core::prelude::v1::test]
 fn catalog_reports_limits_and_keeps_manual_file_selection_available() {
     let fixture = Fixture::new();

@@ -42,7 +42,9 @@ def prepare_tui(desktop, source, build, environ=None):
     if env.get("CARGO_NET_OFFLINE", "").lower() in ("1", "true", "yes", "on"):
         command.append("--offline")
     print("+", " ".join(command), flush=True)
-    library = Path(subprocess.check_output(command, cwd=workspace, env=env, text=True).strip())
+    # The helper prints a filesystem path, which need not decode in this locale.
+    output = subprocess.check_output(command, cwd=workspace, env=env)
+    library = Path(os.fsdecode(output.removesuffix(b"\n")))
     for name in ("libopentui.a", "opentui.h", *OPENTUI_NOTICES):
         if not library.is_absolute() or not (library / name).is_file():
             raise SystemExit(f"Missing OpenTUI artifact: {library / name}")

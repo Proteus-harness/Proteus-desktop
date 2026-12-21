@@ -143,6 +143,40 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"{expected} version mismatch"):
                     smoke_install.check(archive.parent, version, cli)
 
+    def test_update_check_reports_availability_with_a_local_native_command(self):
+        self.invoke("--archive", self.bundle("0.2.0"))
+        active = self.command.resolve(strict=True)
+        native = self.command.with_name("proteus-native")
+        native.unlink()
+        native.write_bytes(b"local native wrapper")
+        lock = self.root / ".install.lock"
+        lock.unlink()
+        versions = sorted((self.root / "versions").iterdir())
+        available = self.invoke("update", "--check", "--version", "0.2.1")
+        self.assertIn("Доступен Proteus 0.2.1", available)
+        up_to_date = self.invoke("update", "--check", "--version", "0.2.0")
+        self.assertIn("Обновлений нет", up_to_date)
+        self.assertFalse(lock.exists())
+        self.assertEqual(sorted((self.root / "versions").iterdir()), versions)
+        self.assertEqual(self.command.resolve(strict=True), active)
+        self.assertEqual(native.read_bytes(), b"local native wrapper")
+        refused = self.invoke("update", "--archive", self.bundle("0.2.1"), ok=False)
+        self.assertIn("proteus-native", refused)
+        self.assertEqual(self.command.resolve(strict=True), active)
+        self.assertEqual(native.read_bytes(), b"local native wrapper")
+
+    def test_shortcut_uses_utf8_with_ascii_locale(self):
+        self.env.update(LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0",
+                        PYTHONIOENCODING="utf-8:backslashreplace")
+        archive = self.bundle("0.2.0")
+        prefix = self.home / "Протеус тест"
+        self.invoke("--prefix", prefix, "--archive", archive)
+        self.assertTrue((prefix / "bin/proteus-native").is_file())
+        entry = self.desktop.read_text(encoding="utf-8")
+        self.assertIn(f'Exec=/usr/bin/env "{prefix}/bin/proteus-native"\n', entry)
+        self.assertIn(f"Icon={prefix}/share/proteus/current/share/icons/proteus-native.svg\n", entry)
+        self.assertFalse(list(self.desktop.parent.glob(".menu-*")))
+
     def test_failed_shortcut_close_keeps_the_menu_slot_free(self):
         from contextlib import contextmanager
         original = Path.open
@@ -159,6 +193,38 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse(os.path.lexists(self.desktop))
             install.menu_entry(self.root, self.prefix)
             self.assertIn("StartupWMClass=dev.proteus.native", self.desktop.read_text())
+
+    def test_reinstall_repairs_a_transiently_missing_menu_without_reinstalling(self):
+        from argparse import Namespace
+
+        archive = self.bundle("0.2.0")
+        obstruction = self.desktop.parent
+        obstruction.parent.mkdir(parents=True)
+        obstruction.write_text("temporary obstacle")
+        self.invoke("--archive", archive)
+        self.assertEqual(obstruction.read_text(), "temporary obstacle")
+        current = self.command.resolve(strict=True)
+        snapshots = set((self.root / "versions").iterdir())
+        obstruction.unlink()
+
+        def retry(*, no_shortcut=False, check=False):
+            options = Namespace(command="install", cli=False, no_shortcut=no_shortcut,
+                                check=check, version="0.2.0", archive=None)
+            install.install(options, self.root, self.root / "unused-stage")
+
+        with (patch.dict(os.environ, {"XDG_DATA_HOME": str(self.prefix / "share")}),
+              patch.object(install, "download", side_effect=AssertionError("download on retry")),
+              patch.object(install, "activate", side_effect=AssertionError("activation on retry"))):
+            retry(no_shortcut=True)
+            retry(check=True)
+            self.assertFalse(os.path.lexists(self.desktop))
+            retry()
+            self.assertIn(str(self.prefix / "bin/proteus-native"), self.desktop.read_text())
+            self.desktop.write_bytes(b"custom menu entry\n")
+            retry()
+        self.assertEqual(self.desktop.read_bytes(), b"custom menu entry\n")
+        self.assertEqual(self.command.resolve(strict=True), current)
+        self.assertEqual(set((self.root / "versions").iterdir()), snapshots)
 
     def test_already_installed_commands_and_existing_shortcut_are_preserved(self):
         self.command.parent.mkdir(parents=True)
@@ -191,6 +257,29 @@ class InstallerTests(unittest.TestCase):
         self.invoke("rollback")
         self.assertEqual(native.resolve(strict=True), old.with_name("proteus-native"))
         self.assertEqual(profile.read_text(), "custom")
+
+    def test_rollback_keeps_current_if_prior_updater_is_empty_or_malformed(self):
+        self.invoke("--archive", self.bundle("0.2.0"))
+        previous = self.command.resolve()
+        updater = previous.parent / install.UPDATER
+        original = updater.read_bytes()
+        self.invoke("update", "--archive", self.bundle("0.2.1"))
+        present = self.command.resolve()
+        profile = self.home / ".config/Proteus-harness/configs/config.toml"
+        profile.write_text("user profile")
+
+        for damaged in (b"", b"def main(\n"):
+            with self.subTest(damaged=damaged):
+                updater.write_bytes(damaged)
+                self.assertIn(str(updater), self.invoke("rollback", ok=False))
+                self.assertEqual(self.command.resolve(), present)
+                self.assertEqual(updater.read_bytes(), damaged)
+                self.assertEqual(profile.read_text(), "user profile")
+        updater.write_bytes(original)
+        self.invoke("rollback")
+        self.assertEqual(self.command.resolve(), previous)
+        self.assertIn("0.2.0", self.invoke("--version"))
+        self.assertEqual(profile.read_text(), "user profile")
 
     def test_rollback_does_not_split_the_installation_around_a_foreign_command(self):
         self.invoke("--archive", self.bundle("0.2.0"))
@@ -230,6 +319,31 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.command.resolve(), upgraded)
         self.invoke("--archive", partial, "--cli", "--prefix", self.home / "cli")
 
+    def test_bad_desktop_helper_syntax_does_not_activate_update(self):
+        self.invoke("--archive", self.bundle("0.2.0"))
+        active = self.command.resolve(strict=True)
+        versions = set((self.root / "versions").iterdir())
+        for version, relative in (
+            ("0.2.1", "share/system_proxy.py"),
+            ("0.2.2", "share/settings-migration.py"),
+        ):
+            with self.subTest(helper=relative):
+                archive = self.bundle(version, overrides={relative: b"def unfinished(\n"})
+                self.assertIn(relative, self.invoke("update", "--archive", archive, ok=False))
+                self.assertEqual(self.command.resolve(strict=True), active)
+                self.assertEqual(set((self.root / "versions").iterdir()), versions)
+        self.assertIn("0.2.0", self.invoke("--version"))
+
+    def test_bad_desktop_helper_syntax_does_not_activate_rollback(self):
+        self.invoke("--archive", self.bundle("0.2.0"))
+        original = self.command.resolve(strict=True)
+        self.invoke("update", "--archive", self.bundle("0.2.1"))
+        current = self.command.resolve(strict=True)
+        (original.parent / "share/system_proxy.py").write_bytes(b"def unfinished(\n")
+        self.assertIn("share/system_proxy.py", self.invoke("rollback", ok=False))
+        self.assertEqual(self.command.resolve(strict=True), current)
+        self.assertIn("0.2.1", self.invoke("--version"))
+
     def test_no_links_or_paths_outside_bundle(self):
         symlink = tarfile.TarInfo("Proteus/link")
         symlink.type = tarfile.SYMTYPE
@@ -247,6 +361,44 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Proteus/bin/proteus-native"):
             install.unpack(source, hashlib.sha256(source.read_bytes()).hexdigest(),
                            self.home / "cli", True)
+
+    def test_explicit_reinstall_recovers_broken_launcher_helpers(self):
+        self.invoke("--archive", self.bundle("0.2.0"))
+        previous = self.command.resolve(strict=True)
+        archive = self.bundle("0.2.1")
+        self.invoke("update", "--archive", archive)
+        current = self.command.resolve(strict=True)
+        profile = self.home / ".config/Proteus-harness/configs/config.toml"
+        profile.write_bytes(b"custom profile\n")
+        native = self.command.with_name("proteus-native")
+        public_links = {path: path.readlink() for path in (self.command, native)}
+        self.invoke("--archive", archive)
+        self.assertEqual(self.command.resolve(strict=True), current)
+
+        for name, data in (("system_proxy.py", None), ("settings-migration.py", b""),
+                           ("system_proxy.py", b"def incomplete(\n"),
+                           ("settings-migration.py", b"# encoding: not-an-encoding\n")):
+            with self.subTest(name=name):
+                damaged = current
+                helper = damaged.parent / "share" / name
+                if data is None:
+                    helper.unlink()
+                else:
+                    helper.write_bytes(data)
+                self.invoke("--archive", archive)
+                current = self.command.resolve(strict=True)
+                self.assertNotEqual(current, damaged)
+                self.assertNotEqual(current, previous)
+                self.assertTrue((current.parent / "share" / name).read_bytes())
+                self.assertEqual((helper.read_bytes() if helper.exists() else None), data)
+                self.assertEqual(profile.read_bytes(), b"custom profile\n")
+                self.assertEqual({path: path.readlink() for path in public_links}, public_links)
+                self.assertEqual(json.loads((current.parent / ".installed.json").read_text())["previous"],
+                                 previous.parent.name)
+
+        self.invoke("rollback")
+        self.assertEqual(self.command.resolve(strict=True), previous)
+        self.assertEqual(profile.read_bytes(), b"custom profile\n")
 
     def test_releases_sorted_numerically_with_prereleases_and_drafts(self):
         def release(v, draft=False):

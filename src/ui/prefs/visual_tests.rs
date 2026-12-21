@@ -332,3 +332,44 @@ fn refused_manual_visual_file_does_not_turn_off_the_automatic_binding() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[::core::prelude::v1::test]
+fn returning_to_an_installed_agent_binding_discards_the_other_agents_read() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("build/visual-ordering-tests")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&root).unwrap();
+    let register = |name: &str, scale| {
+        let agent = root.join(format!("{name}.toml"));
+        let visual = root.join(format!("{name}.json"));
+        std::fs::write(&agent, "").unwrap();
+        let mut appearance = crate::visual_config::VisualConfig::default();
+        appearance.view.scale = scale;
+        crate::visual_config::save(&visual, &appearance, Some(&agent)).unwrap();
+        (agent, visual)
+    };
+    let (a, av) = register("a", 125);
+    let (b, bv) = register("b", 150);
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(initialize);
+    app.update(|cx| {
+        update(cx, |prefs| {
+            prefs.visual_configs.bind(&a, &av).unwrap();
+            prefs.visual_configs.bind(&b, &bv).unwrap();
+        });
+    });
+    let mut window = add_window(&mut app);
+    window.update(|window, cx| {
+        initialize_visual_window(window, cx);
+        set_visual_agent(&a, window, cx);
+    });
+    app.run_until_parked();
+    window.update(|window, cx| {
+        assert_eq!(visual(cx).view.scale, 125);
+        set_visual_agent(&b, window, cx);
+        set_visual_agent(&a, window, cx);
+    });
+    app.run_until_parked();
+    window.update(|_, cx| assert_eq!(visual(cx).view.scale, 125));
+    std::fs::remove_dir_all(root).unwrap();
+}

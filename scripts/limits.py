@@ -8,6 +8,7 @@ memory cap, at the lowest CPU and disk priority, and caps cargo jobs. Defaults:
 import math
 import os
 import shutil
+import subprocess
 import sys
 
 MARK = "PROTEUS_BUILD_LIMITED"
@@ -24,6 +25,23 @@ def memory_mib():
     return None
 
 
+def user_scope_reachable():
+    if not (sys.platform.startswith("linux") and os.environ.get("XDG_RUNTIME_DIR")
+            and shutil.which("systemd-run")):
+        return False
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return True  # Cannot probe; keep using the configured scope runner.
+    try:
+        return subprocess.run(
+            [systemctl, "--user", "show", "--property=Version", "--value"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=2,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def limit():
     if os.environ.get(MARK) or os.environ.get("CI"):
         return
@@ -37,7 +55,7 @@ def limit():
         cpus = os.cpu_count() or 1
     os.environ.setdefault("CARGO_BUILD_JOBS", str(max(1, math.ceil(cpus * share / 100))))
     command = [sys.executable, *sys.argv]
-    if sys.platform.startswith("linux") and shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR"):
+    if user_scope_reachable():
         properties = ["-p", f"CPUQuota={cpus * share}%"]
         memory = memory_mib()
         if memory:

@@ -80,15 +80,22 @@ pub(in crate::ui) fn screen(
     focused: bool,
     cursor: Option<(usize, usize)>,
 ) -> Div {
-    let rows = screen.rows.iter().enumerate().map(|(index, runs)| {
-        div()
-            .absolute()
-            .top(px(PADDING) + cell.height * index as f32)
-            .left(px(PADDING))
-            .right(px(PADDING))
-            .h(cell.height)
-            .children(runs.iter().map(|run| render_run(run, cell)))
-    });
+    let rows = screen
+        .rows
+        .iter()
+        .enumerate()
+        // An empty row neither paints nor affects layout; later rows and the
+        // cursor still use their original coordinates.
+        .filter(|(_, runs)| !runs.is_empty())
+        .map(|(index, runs)| {
+            div()
+                .absolute()
+                .top(px(PADDING) + cell.height * index as f32)
+                .left(px(PADDING))
+                .right(px(PADDING))
+                .h(cell.height)
+                .children(runs.iter().map(|run| render_run(run, cell)))
+        });
     div()
         .absolute()
         .size_full()

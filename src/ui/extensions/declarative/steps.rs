@@ -104,8 +104,12 @@ impl Stepper {
         if self.disabled {
             return;
         }
-        self.scrub = Some(position);
-        cx.notify();
+        // Keep the gesture active even when the pointer stays on the
+        // selected step. Only a new displayed step needs another frame.
+        let previous = self.scrub.replace(position).or(self.selected);
+        if previous != Some(position) {
+            cx.notify();
+        }
     }
     fn finish_scrub(&mut self, cx: &mut Context<Self>) {
         if let Some(position) = self.scrub.take()
@@ -451,6 +455,47 @@ mod tests {
             assert_eq!(thumb.bounds.top(), bounds.top() + px(INSET));
             assert_eq!(thumb.bounds.bottom(), bounds.bottom() - px(INSET));
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn pointer_motion_on_the_same_step_keeps_the_drag_without_a_redraw() {
+        let app = ::gpui::TestAppContext::single();
+        let draws = Rc::new(Cell::new(0));
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let control = app.update(|cx| {
+            let events = sent.clone();
+            let control = cx.new(|_| {
+                let stepper = Stepper::new(
+                    ["Low", "Medium", "High"].map(str::to_owned).into(),
+                    Some(0),
+                    None,
+                    false,
+                    WidgetAction::new("effort", move |_, value, _| events.borrow_mut().push(value)),
+                );
+                stepper
+                    .track
+                    .set(Bounds::new(point(px(0.), px(0.)), size(px(300.), px(PILL))));
+                stepper
+            });
+            let observed = draws.clone();
+            cx.observe(&control, move |_, _| observed.set(observed.get() + 1))
+                .detach();
+            control
+        });
+        let scrub = |x| {
+            app.update(|cx| control.update(cx, |stepper, cx| stepper.scrub_at(0, px(x), cx)));
+        };
+        for _ in 0..8 {
+            scrub(20.);
+        }
+        assert_eq!(draws.get(), 0);
+        assert!(sent.borrow().is_empty());
+        for _ in 0..8 {
+            scrub(150.);
+        }
+        assert_eq!(draws.get(), 1);
+        app.update(|cx| control.update(cx, |stepper, cx| stepper.finish_scrub(cx)));
+        assert_eq!(&*sent.borrow(), &[serde_json::json!(1)]);
     }
 
     #[::core::prelude::v1::test]

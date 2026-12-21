@@ -58,12 +58,12 @@ impl Kind for ListRows {
                     super::toggle::label_chip(chip.as_str(), cx).id(("list-chip", n))
                 }))
                 .when(hidden > 0, |chips| {
-                    let names = row.chips[CHIPS..].join(", ");
+                    let row = row.clone();
                     chips.child(
                         super::toggle::label_chip(format!("+{hidden}"), cx)
                             .flex_none()
                             .id("list-chip-more")
-                            .tip_text(names),
+                            .tip_text_with(move || row.chips[CHIPS..].join(", ").into()),
                     )
                 })
         });
