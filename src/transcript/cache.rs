@@ -29,23 +29,38 @@ pub(crate) fn incoming_bytes(row: &AppTranscriptMessage) -> usize {
 }
 
 impl Transcript {
-    /// Speculative startup pages must fit together with the already visible tail.
-    pub(crate) fn prepend_within_bytes(
+    pub(crate) fn remaining_bytes(&self, budget: usize) -> usize {
+        self.entries
+            .iter()
+            .try_fold(budget, |left, row| {
+                left.checked_sub(row.retained_bytes()).filter(|&n| n > 0)
+            })
+            .unwrap_or(0)
+    }
+
+    /// Keep the newest adjacent rows. An oversized older result must not
+    /// evict a usable suffix or force us to allocate the rejected entries.
+    pub(crate) fn prepend_within_budget(
         &mut self,
-        messages: Vec<AppTranscriptMessage>,
+        mut messages: Vec<AppTranscriptMessage>,
+        room: usize,
         budget: usize,
-    ) -> Option<Change> {
-        let incoming = messages.iter().map(incoming_bytes);
-        let fits = incoming
-            .chain(self.entries.iter().map(Entry::retained_bytes))
-            .try_fold(budget, |left, charge| left.checked_sub(charge))
-            .is_some();
-        if !fits {
-            // Preserve the shared row-key sequence without constructing rows just to evict them.
-            self.reserve_keys(messages.len());
-            return None;
+    ) -> Option<(Change, usize)> {
+        let mut left = self.remaining_bytes(budget);
+        let mut start = messages.len();
+        for row in messages.iter().rev().take(room) {
+            let Some(rest) = left.checked_sub(incoming_bytes(row)) else {
+                break;
+            };
+            left = rest;
+            start -= 1;
         }
-        Some(self.prepend(messages))
+        if start != 0 {
+            self.reserve_keys(start);
+            messages.drain(..start);
+        }
+        let inserted = messages.len();
+        (inserted > 0).then(|| (self.prepend(messages), inserted))
     }
 }
 
@@ -327,10 +342,10 @@ mod tests {
         row.turn_metrics = Some(Box::new(metrics));
         let total = plain_bytes + payload;
         assert_eq!(
-            history.prepend_within_bytes(vec![row.clone()], total - 1),
+            history.prepend_within_budget(vec![row.clone()], 1, total - 1),
             None
         );
-        assert!(history.prepend_within_bytes(vec![row], total).is_some());
+        assert!(history.prepend_within_budget(vec![row], 1, total).is_some());
         assert_eq!(history.entries()[0].retained_bytes(), total);
     }
 

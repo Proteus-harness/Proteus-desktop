@@ -156,6 +156,64 @@ fn large_live_tail_defers_older_rows_until_browsing() {
 }
 
 #[test]
+fn a_heavy_folded_tail_still_fills_the_measured_viewport() {
+    let (mut history, mut live) = fixture();
+    let mut messages = rows(950, 1000);
+    for (i, row) in messages[..49].iter_mut().enumerate() {
+        row.role = "system".into();
+        row.tool = Some(proteus_contracts::app_protocol::AppTranscriptTool {
+            call_id: i.to_string(),
+            name: "shell".into(),
+            parent_call_id: None,
+            terminal: None,
+            args: serde_json::Value::Null,
+            effective_args: None,
+            status: "done".into(),
+            result: Some("x".repeat(4096)),
+            metadata: serde_json::Value::Null,
+        });
+    }
+    messages[49].role = "assistant".into();
+    history.apply(&mut live, messages, Some(cursor("first", 950)));
+    assert_eq!(live.remaining_bytes(128 * 1024), 0);
+    assert!(history.can_fill_startup_tail(&live));
+    let request = history.older_cursor().unwrap();
+    let mut earlier = page(900, 950);
+    earlier.messages[46].text = "x".repeat(super::CACHE_BYTES);
+    assert_eq!(
+        history.prepend_startup_page(&mut live, &request, earlier),
+        Some((
+            Change::Spliced {
+                start: 0,
+                removed: 0,
+                inserted: 3
+            },
+            false
+        ))
+    );
+    assert_eq!(history.older_cursor().unwrap().before, 947);
+    assert_eq!(live.entries()[0].text.as_ref(), "row 947");
+    assert_eq!(live.entries()[3].text.as_ref(), "row 950");
+    assert_eq!(live.entries().last().unwrap().text.as_ref(), "row 999");
+}
+
+#[test]
+fn startup_does_not_skip_rows_if_the_live_tail_grew_while_loading() {
+    let (mut history, mut live) = fixture();
+    history.apply(&mut live, rows(804, 1000), Some(cursor("first", 804)));
+    let request = history.older_cursor().unwrap();
+    live.push_user(None, "just sent", vec![]);
+    history
+        .prepend_startup_page(&mut live, &request, page(754, 804))
+        .unwrap();
+    assert_eq!(live.entries().len(), CACHE_ROWS);
+    assert_eq!(history.older_cursor().unwrap().before, 801);
+    assert_eq!(live.entries()[0].text.as_ref(), "row 801");
+    assert_eq!(live.entries().last().unwrap().text.as_ref(), "just sent");
+    assert!(!history.can_fill_startup_tail(&live));
+}
+
+#[test]
 fn startup_pages_extend_the_live_tail_without_resetting_existing_rows() {
     let (mut history, mut live) = fixture();
     let first_live = live.entries()[0].key;
@@ -166,11 +224,14 @@ fn startup_pages_extend_the_live_tail_without_resetting_existing_rows() {
         let adjacent = page(end - 50, end);
         assert_eq!(
             history.prepend_startup_page(&mut live, &requested, adjacent),
-            Some(Change::Spliced {
-                start: 0,
-                removed: 0,
-                inserted: 50
-            })
+            Some((
+                Change::Spliced {
+                    start: 0,
+                    removed: 0,
+                    inserted: 50
+                },
+                true
+            ))
         );
     }
     assert!(!history.can_fill_startup_tail(&live));
@@ -203,7 +264,7 @@ fn startup_pages_reject_stale_nonadjacent_and_over_budget_responses() {
     );
     let existing = live.entries().as_ptr();
     let mut oversized = page(900, 950);
-    oversized.messages[0].text = "x".repeat(super::CACHE_BYTES);
+    oversized.messages.last_mut().unwrap().text = "x".repeat(super::CACHE_BYTES);
     assert!(
         history
             .prepend_startup_page(&mut live, &requested, oversized)

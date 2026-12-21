@@ -442,39 +442,41 @@ impl History {
     }
 
     fn can_fill_startup_tail(&self, live: &Transcript) -> bool {
-        // A single large row already fills the viewport. Do not fetch an
-        // entire preceding archive window only to reject it after decoding.
+        // A folded tool or reasoning row can hold megabytes behind a single
+        // line. Let the measured footer decide whether the viewport is full.
+        // Only a literal user message can take the old large-text shortcut.
+        let entries = live.entries();
         self.live_start() > 0
-            && live.entries().len() < CACHE_ROWS
-            && live
-                .entries()
-                .iter()
-                .try_fold(128 * 1024usize, |budget, entry| {
-                    budget.checked_sub(entry.retained_bytes())
-                })
-                .is_some()
+            && !self.archived()
+            && entries.len() < CACHE_ROWS
+            && !entries.iter().any(|entry| {
+                entry.role == crate::transcript::Role::User && entry.text.len() > 128 * 1024
+            })
     }
 
+    /// Return the list edit and whether we admitted the entire reply. A
+    /// partial fit ends prefetch: another page would retry the same large row.
     fn prepend_startup_page(
         &mut self,
         live: &mut Transcript,
         requested: &AppTranscriptCursor,
         page: AppTranscriptPage,
-    ) -> Option<Change> {
+    ) -> Option<(Change, bool)> {
         let cursor = self.cursor.as_mut()?;
-        let count = page.messages.len();
         if self.archive.is_some()
             || cursor.before != requested.before
             || cursor.revision != requested.revision
             || !page_matches(requested, &page)
-            || count > PAGE_ROWS
-            || live.entries().len().saturating_add(count) > CACHE_ROWS
+            || page.messages.len() > PAGE_ROWS
         {
             return None;
         }
-        let change = live.prepend_within_bytes(page.messages, CACHE_BYTES)?;
-        cursor.before = page.start;
-        Some(change)
+        // The live tail can grow while the request is in flight. Admit only
+        // its contiguous neighbour; never skip rows at either budget limit.
+        let room = CACHE_ROWS.saturating_sub(live.entries().len());
+        let (change, inserted) = live.prepend_within_budget(page.messages, room, CACHE_BYTES)?;
+        cursor.before -= inserted;
+        Some((change, cursor.before == page.start))
     }
 
     fn accept_page(
@@ -1045,8 +1047,9 @@ impl Chat {
 
     pub(super) fn fill_startup_tail(&mut self, cx: &mut Context<Self>) {
         if !self.history.request_pending()
-            && self.history.can_fill_startup_tail(&self.session.transcript)
             && self.scroller.read(cx).accepting_tail_fill()
+            && self.history.can_fill_startup_tail(&self.session.transcript)
+            && self.session.transcript.remaining_bytes(CACHE_BYTES) > 0
             && let Some(cursor) = self.history.older_cursor()
             && self
                 .request_history_page(cursor, Direction::Older, true, cx)
@@ -1054,7 +1057,7 @@ impl Chat {
         {
             return;
         }
-        self.finish_startup_tail(false, cx);
+        self.finish_startup_tail(None, cx);
     }
 
     fn request_history_page(
@@ -1073,6 +1076,8 @@ impl Chat {
             .then(|| self.history.archive.as_ref().map(HistoryWindow::end))
             .flatten();
         let live_start = self.history.live_start();
+        let startup_rows =
+            PAGE_ROWS.min(CACHE_ROWS.saturating_sub(self.session.transcript.entries().len()));
         let compact = browsing
             && self.open_chains.is_empty()
             && crate::ui::prefs::visual(cx).view.compact_tools;
@@ -1096,7 +1101,7 @@ impl Chat {
                 .spawn(async move {
                     if !browsing {
                         let page = if startup {
-                            api.older_history_page(&dir, &cursor, PAGE_ROWS)
+                            api.older_history_page(&dir, &cursor, startup_rows)
                         } else {
                             api.history_page(&dir, &cursor)
                         };
@@ -1116,7 +1121,7 @@ impl Chat {
                     return;
                 }
                 if startup {
-                    let change = if this.scroller.read(cx).accepting_tail_fill()
+                    let update = if this.scroller.read(cx).accepting_tail_fill()
                         && this.history.seek.is_none()
                         && this.history.context_seek.is_none()
                     {
@@ -1130,10 +1135,7 @@ impl Chat {
                     } else {
                         None
                     };
-                    if let Some(change) = change {
-                        this.apply_history_changes(vec![change], cx);
-                    }
-                    this.finish_startup_tail(change.is_some(), cx);
+                    this.finish_startup_tail(update, cx);
                     if this.history.seek.is_some() {
                         this.continue_history_seek(cx);
                     } else {
@@ -1187,10 +1189,15 @@ impl Chat {
         Some(())
     }
 
-    fn finish_startup_tail(&mut self, applied: bool, cx: &mut Context<Self>) {
-        let can_fill = self.history.can_fill_startup_tail(&self.session.transcript);
+    fn finish_startup_tail(&mut self, update: Option<(Change, bool)>, cx: &mut Context<Self>) {
+        let can_fill = if let Some((change, complete)) = update {
+            self.apply_history_changes(vec![change], cx);
+            complete && self.history.can_fill_startup_tail(&self.session.transcript)
+        } else {
+            false
+        };
         self.scroller.update(cx, |state, cx| {
-            state.finish_tail_fill(applied, can_fill, cx)
+            state.finish_tail_fill(update.is_some(), can_fill, cx)
         });
     }
 
