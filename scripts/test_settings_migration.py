@@ -271,6 +271,80 @@ class SettingsMigrationTests(unittest.TestCase):
         self.assertEqual((installed / named).read_bytes(), unsupported)
         self.assertEqual(tomllib.loads(self.profile.read_text())['modules']['session_storage'], 'conversation')
 
+    def test_model_idle_policy_updates_pristine_profiles_once_even_after_v3(self):
+        share = self.root / 'portable/share'
+        bundled = share / 'configs'
+        bundled.mkdir(parents=True)
+        installed = self.agent / 'configs'
+        (installed / '.stock-tool-policies-v3').touch()
+        marker = installed / '.stock-model-idle-v1'
+        script = share / SCRIPT.name
+        script.write_bytes(SCRIPT.read_bytes())
+        launcher = share / 'system_proxy.py'
+        launcher.write_bytes((SCRIPT.parent / 'portable/system_proxy.py').read_bytes())
+        old = (b'[components.model]\ncommand = "model-pack"\n'
+               b'[components.model.exports.model.codex]\n')
+        new = old.replace(b'command =', b'http_model_idle_ms = 300000\ncommand =')
+        custom = {
+            'tuned.config.toml': new.replace(b'300000', b'900000'),
+            'wrapper.config.toml': old.replace(b'model-pack', b'my-wrapper'),
+            'annotated.config.toml': old + b'# custom\n',
+        }
+        for name in ('config.toml', 'codex.config.toml', *custom):
+            (installed / name).write_bytes(custom.get(name, old))
+            (bundled / name).write_bytes(old)
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.source), 'https_proxy': 'http://offline.invalid'}
+
+        def launch():
+            subprocess.run([sys.executable, str(launcher), '--seed-profiles', str(self.agent), '/bin/true'],
+                           env=env, check=True)
+
+        launch()
+        self.assertFalse(marker.exists())
+        for name in ('config.toml', 'codex.config.toml', *custom):
+            (bundled / name).write_bytes(new)
+        subprocess.run([sys.executable, str(script), 'upgrade-stock-tool-policies',
+                        '--dry-run', '--home', str(self.source)], check=True, capture_output=True)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.profile.read_bytes(), old)
+        backups = self.source / '.local/state/Proteus-settings-backups'
+        self.assertFalse(backups.exists())
+        launch()
+        self.assertTrue(marker.is_file())
+        destinations = [self.profile, installed / 'codex.config.toml']
+        for dest in destinations:
+            self.assertEqual(dest.read_bytes(), new)
+        for name, data in custom.items():
+            self.assertEqual((installed / name).read_bytes(), data)
+        manifest, = backups.glob('*/manifest.json')
+        saved = json.loads(manifest.read_text())
+        self.assertCountEqual(saved.values(), map(str, destinations))
+        for path in saved:
+            self.assertEqual(Path(path).read_bytes(), old)
+        # Restoring the original does not opt in again next launch.
+        self.profile.write_bytes(old)
+        launch()
+        self.assertEqual(self.profile.read_bytes(), old)
+
+    def test_model_idle_policy_recognizes_pre_v3_but_not_embedded_text_or_mixed_components(self):
+        changes = migration_helpers()['stock_tool_policy_updates']
+        installed = self.agent / 'configs'
+        bundled = self.root / 'bundle'
+        bundled.mkdir()
+        old = (b'[components.shell]\ncommand = "shell"\n'
+               b'[components.model]\ncommand = "model"\n[components.model.exports.model.codex]\n')
+        new = old.replace(b'command = "shell"', b'release_after_discovery = true\ncommand = "shell"')
+        new = new.replace(b'command = "model"', b'http_model_idle_ms = 300000\ncommand = "model"')
+        self.profile.write_bytes(old)
+        (bundled / 'config.toml').write_bytes(new)
+        for name, template in {
+            'mixed.config.toml': new + b'[components.model.exports.tool.other]\n',
+            'prompt.config.toml': b'prompt = """\nhttp_model_idle_ms = 300000\n"""\n',
+        }.items():
+            (bundled / name).write_bytes(template)
+            (installed / name).write_bytes(template.replace(b'http_model_idle_ms = 300000\n', b''))
+        self.assertEqual(changes(installed, bundled, model_idle=True), {self.profile: new})
+
     def test_incomplete_stock_scan_keeps_all_profiles_pending_until_retry(self):
         share = self.root / 'portable/share'
         bundled = share / 'configs'

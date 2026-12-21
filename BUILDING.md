@@ -92,6 +92,20 @@ MALLOC_CONF не передаётся приложением. На других 
 ревизии в `build/sources`. Модулям нужен также исходный код Core для SDK хуков.
 Сборка `proteus-contracts` в составе клиента не пересобирает сервер.
 
+Чтобы включить локальные изменения Desktop, Core, Modules и Extensions,
+из корня Desktop явно задайте пути к соседним деревьям. Опустите `--pinned`,
+иначе упаковщик проигнорирует эти пути и возьмёт версии из `repositories.json`.
+
+```sh
+export PROTEUS_HARNESS_SOURCE="$PWD/../Proteus-core"
+export PROTEUS_MODULES_SOURCE="$PWD/../Proteus-modules"
+export PROTEUS_EXTENSIONS_SOURCE="$PWD/../Proteus-desktop-extensions"
+../Proteus-core/scripts/with-forge python3 scripts/portable.py --full --no-archive
+```
+
+Без Forge последняя команда выглядит как `python3 scripts/portable.py --full --no-archive`.
+Проверьте ревизии в `share/release-sources.json` собранной папки.
+
 По умолчанию профиль — release. Расширения собираются в release и при
 `--debug`. Без `--no-archive` упаковщик дополнительно создаёт tar.gz.
 Для просмотра выбора без компиляции и изменений используйте `--plan`.
@@ -106,6 +120,8 @@ python3 scripts/portable.py --components desktop extensions --base /absolute/rea
 При запуске Desktop добавляет недостающие подписки штатных хуков в сохранённые
 профили и встроенные роли. Настройки лимита кадра и освобождения процесса
 при простое сохраняются. Явные подписки и команды пользователя остаются без изменений.
+Для неизменённых копий комплектных профилей действует
+[одноразовое обновление таймаута модели](docs/distribution.md#таймаут-модели-и-откат).
 
 Упаковщик проверяет базу при реальной сборке. Отсутствующий компонент
 останавливает сборку. Из готовой базы копируются целые пакеты, включая

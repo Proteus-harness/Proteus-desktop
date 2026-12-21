@@ -16,6 +16,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 const MAX_SUBAGENT_TOOLS: usize = 64;
+// Match Core's turn_progress snapshot for nested tool previews. The child's
+// own transcript remains the source for the complete result.
+const MAX_SUBAGENT_TOOL_RESULT_BYTES: usize = 10_000;
 
 pub(crate) fn tool_args(tool: &AppTranscriptTool) -> &Value {
     tool.effective_args.as_ref().unwrap_or(&tool.args)
@@ -348,27 +351,29 @@ impl Transcript {
                 result: None,
                 metadata: Value::Null,
             }),
-            Event::ToolCallResolved { call } => self.update_tool(thread_id, &call.id, |tool| {
+            Event::ToolCallResolved { call } => self.update_tool(thread_id, &call.id, |tool, _| {
                 tool.effective_args = Some(call.args);
             }),
             Event::ToolTerminalBound { call_id, terminal } => {
-                self.update_tool(thread_id, &call_id, |tool| {
+                self.update_tool(thread_id, &call_id, |tool, _| {
                     tool.terminal = Some(terminal);
                 })
             }
             Event::ApprovalRequested { call_id, .. } => {
-                self.update_tool(thread_id, &call_id, |tool| {
+                self.update_tool(thread_id, &call_id, |tool, _| {
                     tool.status = "waiting_approval".to_owned();
                 })
             }
             Event::ApprovalResolved { call_id, approved } => {
-                self.update_tool(thread_id, &call_id, |tool| {
+                self.update_tool(thread_id, &call_id, |tool, _| {
                     tool.status = if approved { "approved" } else { "denied" }.to_owned();
                 })
             }
             Event::ToolFinished { mut result } => {
                 let call_id = std::mem::take(&mut result.call_id);
-                self.update_tool(thread_id, &call_id, |tool| finish_tool(tool, result))
+                self.update_tool(thread_id, &call_id, |tool, nested| {
+                    finish_tool(tool, result, nested)
+                })
             }
             Event::SubagentStarted {
                 role,
@@ -544,7 +549,7 @@ impl Transcript {
         &mut self,
         thread_id: ThreadId,
         call_id: &str,
-        update: impl FnOnce(&mut AppTranscriptTool),
+        update: impl FnOnce(&mut AppTranscriptTool, bool),
     ) -> Change {
         if self.turn_thread != Some(thread_id) {
             let mut child_has_card = false;
@@ -552,7 +557,7 @@ impl Transcript {
                 child_has_card = true;
                 if let Some(tool) = card.tools.iter().rposition(|tool| tool.call_id == call_id) {
                     // Late updates still belong to an existing card after the child ends.
-                    update(&mut Arc::make_mut(card).tools[tool]);
+                    update(&mut Arc::make_mut(card).tools[tool], true);
                     return Change::Updated(index);
                 }
             }
@@ -563,7 +568,7 @@ impl Transcript {
         if self.is_turn_thread(thread_id) {
             for (index, entry) in self.entries.iter_mut().enumerate().rev() {
                 if let Some(tool) = entry.tool.as_mut().filter(|tool| tool.call_id == call_id) {
-                    update(Arc::make_mut(tool));
+                    update(Arc::make_mut(tool), false);
                     return Change::Updated(index);
                 }
             }
@@ -824,11 +829,29 @@ fn join_text(prefix: &str, delta: &str) -> Arc<str> {
     text.into()
 }
 
-fn finish_tool(tool: &mut AppTranscriptTool, mut result: ToolResult) {
+fn child_tool_preview(result: &ToolResult) -> String {
+    // A slice writer stops the structured formatter at the limit. Copy only
+    // complete UTF-8 scalars out of the buffer, even for a multi-MiB source.
+    let mut bytes = [0; MAX_SUBAGENT_TOOL_RESULT_BYTES];
+    let mut remaining = &mut bytes[..];
+    if let Err(error) = result.write_text_or_status(&mut remaining) {
+        debug_assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
+    }
+    let end = MAX_SUBAGENT_TOOL_RESULT_BYTES - remaining.len();
+    bytes[..end]
+        .utf8_chunks()
+        .next()
+        .map_or("", |chunk| chunk.valid())
+        .to_owned()
+}
+
+fn finish_tool(tool: &mut AppTranscriptTool, mut result: ToolResult, nested: bool) {
     // Preserve ToolResult::text_or_status precedence, including a nonempty
     // error on an otherwise successful result. Mixed content and empty output
     // still use the contracts formatter as the authoritative fallback.
-    let text = if result.error.as_ref().is_some_and(|error| !error.is_empty()) {
+    let text = if nested {
+        child_tool_preview(&result)
+    } else if result.error.as_ref().is_some_and(|error| !error.is_empty()) {
         result.error.take().expect("nonempty error")
     } else if !result.output.is_empty() {
         std::mem::take(&mut result.output)

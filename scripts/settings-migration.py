@@ -673,24 +673,48 @@ STOCK_TOOL_POLICY_LINE = re.compile(
     rb'|(?P<hooks>hook_events\.(?:working_context|codex_compact|codex_base_instructions'
     rb'|opencode_prompt|opencode_compact) = \[[^\n]*\]))\n'
 )
+STOCK_MODEL_IDLE_LINE = re.compile(rb'(?m)^http_model_idle_ms = [1-9][0-9]*\r?\n')
 
 
-def stock_tool_policy_updates(installed, bundled, *, recover_partial=False):
-    """Refresh only unedited copies of profiles from before tool discovery policies."""
+def has_stock_model_idle(template):
+    """Recognize only a bundled model-only setting, never a line inside a prompt."""
+    before = STOCK_MODEL_IDLE_LINE.sub(b'', template)
+    if before == template:
+        return False
+    expected = structured(template, '.toml')
+    for component in expected.get('components', {}).values():
+        if 'http_model_idle_ms' in component:
+            delay = component.pop('http_model_idle_ms')
+            if (type(delay) is not int or not 0 < delay <= 0xffff_ffff
+                    or component.get('release_when_idle')
+                    or component.get('exports', {}).keys() != {'model'}):
+                return False
+    return structured(before, '.toml') == expected
+
+
+def stock_tool_policy_updates(installed, bundled, *, recover_partial=False, tools=True, model_idle=False):
+    """Refresh only byte-identical copies of earlier bundled profiles."""
     updates = {}
     for source in settings_tree(bundled, suffix='.toml'):
-        template = source.read_bytes()
-        old = STOCK_TOOL_POLICY_LINE.sub(b'', template)
-        if old == template:
+        model_profile = model_idle and source.parent == bundled and is_profile_filename(source.name)
+        if not tools and not model_profile:
             continue
-        previous = {old}
-        if recover_partial:
+        template = source.read_bytes()
+        previous = set()
+        if tools:
+            previous.add(STOCK_TOOL_POLICY_LINE.sub(b'', template))
+        if tools and recover_partial:
             # The original launcher could install one policy and mark both done.
             for policy in ('discovery', 'hooks'):
                 previous.add(STOCK_TOOL_POLICY_LINE.sub(
                     lambda line: b'' if line.lastgroup == policy else line[0], template,
                 ))
-            previous.discard(template)
+        if model_profile and has_stock_model_idle(template):
+            # A pre-v3 install may be missing both generations of policies.
+            previous.update(STOCK_MODEL_IDLE_LINE.sub(b'', data) for data in [template, *previous])
+        previous.discard(template)
+        if not previous:
+            continue
         target = installed / source.relative_to(bundled)
         if (target.is_file() and target.stat().st_size in {len(data) for data in previous}
                 and target.read_bytes() in previous):
@@ -708,7 +732,8 @@ def upgrade_stock_tool_policies(args):
         return
     # A previous launcher could create v1 before the bundle supplied the policies.
     marker = installed / '.stock-tool-policies-v3'
-    if marker.exists():
+    idle_marker = installed / '.stock-model-idle-v1'
+    if marker.exists() and idle_marker.exists():
         return
     # Desktop and the bundled Core profiles can be updated independently.
     # An older or partial bundle must not consume the one-time migration.
@@ -716,12 +741,17 @@ def upgrade_stock_tool_policies(args):
         default = (bundled / 'config.toml').read_bytes()
     except FileNotFoundError:
         return
-    if {line.lastgroup for line in STOCK_TOOL_POLICY_LINE.finditer(default)} != {'discovery', 'hooks'}:
+    tools = (not marker.exists()
+             and {line.lastgroup for line in STOCK_TOOL_POLICY_LINE.finditer(default)} == {'discovery', 'hooks'})
+    model_idle = not idle_marker.exists() and has_stock_model_idle(default)
+    if not tools and not model_idle:
         return
     updates = stock_tool_policy_updates(
         installed, bundled, recover_partial=(installed / '.stock-tool-policies-v1').is_file(),
+        tools=tools, model_idle=model_idle,
     )
-    for target in installed.glob('*.toml'):
+    hook_profiles = installed.glob('*.toml') if tools else ()
+    for target in hook_profiles:
         stock = bundled / target.name
         if not is_profile_filename(target.name) or not stock.is_file():
             continue
@@ -734,7 +764,10 @@ def upgrade_stock_tool_policies(args):
             updates[target] = migrated
     apply_settings(state, updates, args.dry_run, action='update')
     if not args.dry_run:
-        marker.touch()
+        if tools:
+            marker.touch()
+        if model_idle:
+            idle_marker.touch()
 
 
 def upgrade_storage(args):
