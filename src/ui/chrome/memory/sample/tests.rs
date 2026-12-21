@@ -86,3 +86,32 @@ fn only_a_bounded_safe_basename_is_retained() {
     assert_eq!(name, format!("a__{}", "b".repeat(45)));
     assert_eq!(group, Group::Tool);
 }
+
+#[test]
+fn commands_follow_the_launcher_and_do_not_inflate_proteus() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    process(root, 10, 1, "proteus-native", "20 30");
+    process(root, 20, 10, "proteus", "21 22");
+    process(root, 21, 20, "proteus-shell-tool-module", "23");
+    process(root, 22, 20, "python3", ""); // persistent service, not a command
+    process(root, 23, 21, "bwrap", "24");
+    process(root, 24, 23, "cargo", "25 26");
+    process(root, 25, 24, "rustc", "");
+    process(root, 26, 24, "proteus-test-module", ""); // test executable
+    process(root, 30, 10, "/bin/bash", "31");
+    process(root, 31, 30, "make", "");
+    let active = Tree::sample(root, 10).unwrap();
+    assert_eq!(active.proteus_kib(), 48);
+    assert_eq!(active.commands_kib, 72);
+    assert_eq!(active.total_kib, 120);
+    assert_eq!(active.swap_kib, 30);
+    for row in &active.rows {
+        assert_eq!(row.group == Group::Command, row.pid >= 23);
+    }
+    fs::write(root.join("21/task/21/children"), "").unwrap();
+    fs::write(root.join("10/task/10/children"), "20").unwrap();
+    let idle = Tree::sample(root, 10).unwrap();
+    assert_eq!(idle.total_kib, active.proteus_kib());
+    assert_eq!(idle.commands_kib, 0);
+}

@@ -12,9 +12,16 @@ use {
 #[derive(Debug, Clone)]
 pub(super) struct Snapshot {
     pub total_kib: u64,
+    pub commands_kib: u64,
     pub swap_kib: u64,
     pub partial: bool,
     pub rows: Vec<Row>,
+}
+
+impl Snapshot {
+    pub fn proteus_kib(&self) -> u64 {
+        self.total_kib - self.commands_kib
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +40,7 @@ pub(super) enum Group {
     Subagent,
     Module,
     Extension,
+    Command,
     Tool,
 }
 
@@ -66,15 +74,20 @@ impl<'a> Tree<'a> {
             partial: false,
             rows: Vec::new(),
         };
-        tree.visit(pid, None, false, 0)?;
+        tree.visit(pid, None, false, false, 0)?;
         let mut total_kib = 0u64;
+        let mut commands_kib = 0;
         let mut swap_kib = 0u64;
         for row in &tree.rows {
             total_kib = total_kib.checked_add(row.pss_kib)?;
             swap_kib = swap_kib.checked_add(row.swap_kib)?;
+            if row.group == Group::Command {
+                commands_kib += row.pss_kib;
+            }
         }
         Some(Snapshot {
             total_kib,
+            commands_kib,
             swap_kib,
             partial: tree.partial,
             rows: tree.rows,
@@ -86,6 +99,7 @@ impl<'a> Tree<'a> {
         pid: u32,
         parent: Option<(u32, &OwnedFd)>,
         inside_core: bool,
+        inside_command: bool,
         depth: u8,
     ) -> Option<()> {
         // Bound both the stack and the number of open ancestor directories.
@@ -108,7 +122,22 @@ impl<'a> Tree<'a> {
             self.parent_pid(parent_dir, expected)?;
         }
         let exe = fs::readlinkat(&dir, "exe", Vec::new()).ok()?;
-        let (name, group) = Self::label(exe.to_bytes(), parent.is_none(), inside_core)?;
+        let (name, mut group) = Self::label(exe.to_bytes(), parent.is_none(), inside_core)?;
+        // Attribute an entire job to its launcher. Neither process lifetime
+        // nor a compiler allowlist can distinguish a build from a service.
+        // The native terminal starts its shell directly under Desktop.
+        if inside_command
+            || (depth == 1
+                && group == Group::Tool
+                && matches!(
+                    name.as_str(),
+                    "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "nu" | "pwsh"
+                ))
+        {
+            group = Group::Command;
+        }
+        let command_children = group == Group::Command
+            || (group == Group::Module && name == "proteus-shell-tool-module");
         let checkpoint = self.rows.len();
         let memory = self.read(&dir, "smaps_rollup").and_then(Self::rollup);
         if let Some((pss_kib, swap_kib)) = memory {
@@ -126,7 +155,13 @@ impl<'a> Tree<'a> {
         }
         let inside_core = inside_core || group == Group::Core;
         for child in self.children(&dir) {
-            let result = self.visit(child, Some((pid, &dir)), inside_core, depth + 1);
+            let result = self.visit(
+                child,
+                Some((pid, &dir)),
+                inside_core,
+                command_children,
+                depth + 1,
+            );
             self.partial |= result.is_none();
         }
         // Discard the whole branch if its link to Desktop no longer holds.

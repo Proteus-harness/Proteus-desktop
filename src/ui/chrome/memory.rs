@@ -22,6 +22,7 @@ impl Global for Shared {}
 struct Tracker {
     current: Option<Snapshot>,
     peak_kib: u64,
+    proteus_peak_kib: u64,
     sampled: bool,
     _task: Task<()>,
 }
@@ -40,6 +41,8 @@ impl Tracker {
                         .update(cx, |tracker, cx| {
                             if let Some(snapshot) = &next {
                                 tracker.peak_kib = tracker.peak_kib.max(snapshot.total_kib);
+                                tracker.proteus_peak_kib =
+                                    tracker.proteus_peak_kib.max(snapshot.proteus_kib());
                             }
                             tracker.current = next;
                             tracker.sampled = true;
@@ -55,6 +58,7 @@ impl Tracker {
             Self {
                 current: None,
                 peak_kib: 0,
+                proteus_peak_kib: 0,
                 sampled: false,
                 _task: task,
             }
@@ -90,11 +94,7 @@ impl Render for Meter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tracker = self.tracker.read(cx);
         let label = match &tracker.current {
-            Some(s) => format!(
-                "ОЗУ {}{}",
-                if s.partial { "≥" } else { "" },
-                size_label(s.total_kib, false)
-            ),
+            Some(s) => meter_label(s),
             None if tracker.sampled => "ОЗУ —".to_owned(),
             None => "ОЗУ …".to_owned(),
         };
@@ -108,20 +108,31 @@ impl Render for Meter {
                     .small()
                     .label(label)
                     .accessibility_label("Память Proteus по процессам")
-                    .tip_text("Память Proteus · показать процессы"),
+                    .tip_text("Память Proteus + запущенные команды · показать процессы"),
             )
             .content(move |_, window, cx| owner.read(cx).panel(owner.downgrade(), window, cx))
     }
 }
 
-const GROUPS: [(Group, &str); 6] = [
+const GROUPS: [(Group, &str); 7] = [
     (Group::Desktop, "Desktop"),
     (Group::Core, "Core"),
     (Group::Module, "Модули"),
     (Group::Extension, "Расширения"),
     (Group::Subagent, "Ядра субагентов"),
     (Group::Tool, "Другие процессы"),
+    (Group::Command, "Команды"),
 ];
+
+fn meter_label(s: &Snapshot) -> String {
+    let mark = if s.partial { "≥" } else { "" };
+    let mut label = format!("ОЗУ {mark}{}", size_label(s.proteus_kib(), false));
+    if s.commands_kib != 0 {
+        label.push_str(" + ");
+        label.push_str(&size_label(s.commands_kib, s.commands_kib < 1024));
+    }
+    label
+}
 
 fn size_label(kib: u64, detailed: bool) -> String {
     let mib = kib as f64 / 1024.;
@@ -157,24 +168,36 @@ impl Meter {
                 "Измеряю память…"
             }));
         };
+        let summary = |title: &'static str, current, peak| {
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().font_semibold().child(title))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("Пик: {}", size_label(peak, true))),
+                )
+                .child(div().font_semibold().child(size_label(current, true)))
+        };
         body = body.child(
             v_flex()
                 .px_2()
                 .py_2()
                 .gap_1()
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .font_semibold()
-                        .child("Память Proteus")
-                        .child(size_label(s.total_kib, true)),
+                .child(summary(
+                    "Proteus",
+                    s.proteus_kib(),
+                    tracker.proteus_peak_kib,
+                ))
+                .when(
+                    s.commands_kib != 0 || tracker.peak_kib != tracker.proteus_peak_kib,
+                    |body| body.child(summary("Всего", s.total_kib, tracker.peak_kib)),
                 )
                 .child(
-                    h_flex()
-                        .justify_between()
+                    div()
                         .text_xs()
                         .text_color(muted)
-                        .child(format!("Пик: {}", size_label(tracker.peak_kib, true)))
                         .child(format!("Swap: {}", size_label(s.swap_kib, true))),
                 ),
         );
@@ -246,10 +269,21 @@ impl Meter {
                 body = body.children(rows.into_iter().map(|r| process_row(r, cx)));
             }
         }
-        body = body.child(v_flex().px_2().pt_2().pb_1().gap_1().text_xs().text_color(muted)
-            .when(s.partial, |foot| foot.child("Часть процессов недоступна. Показан минимум."))
-            .child("PSS · Desktop и его дочерние процессы. Общие страницы учтены пропорционально, swap — отдельно.")
-            .child("Внешние серверы не учитываются. Обновление каждые 2 с."));
+        body = body.child(
+            v_flex()
+                .px_2()
+                .pt_2()
+                .pb_1()
+                .gap_1()
+                .text_xs()
+                .text_color(muted)
+                .when(s.partial, |foot| {
+                    foot.child("Часть процессов недоступна. Показан минимум.")
+                })
+                .child("После «+» — команды из shell и терминала. В «Всего» они уже учтены.")
+                .child("PSS · Общие страницы учтены пропорционально, swap — отдельно.")
+                .child("Внешние серверы не учитываются. Обновление каждые 2 с."),
+        );
         panel.child(kit::contain_scroll(
             div()
                 .id("memory-scroll")
@@ -288,7 +322,26 @@ fn process_row(row: &Row, cx: &App) -> impl IntoElement + use<> {
 
 #[cfg(test)]
 mod tests {
-    use super::size_label;
+    use super::{Snapshot, meter_label, size_label};
+
+    #[test]
+    fn commands_are_separate_from_the_main_readout() {
+        let mut snapshot = Snapshot {
+            total_kib: 768 * 1024,
+            commands_kib: 0,
+            swap_kib: 100,
+            partial: false,
+            rows: vec![],
+        };
+        assert_eq!(meter_label(&snapshot), "ОЗУ 768 МиБ");
+        snapshot.commands_kib = 1536 * 1024;
+        snapshot.total_kib += snapshot.commands_kib;
+        assert_eq!(meter_label(&snapshot), "ОЗУ 768 МиБ + 1,50 ГиБ");
+        snapshot.partial = true;
+        snapshot.total_kib = 1032;
+        snapshot.commands_kib = 8;
+        assert_eq!(meter_label(&snapshot), "ОЗУ ≥1 МиБ + 8 КиБ");
+    }
 
     #[test]
     fn memory_labels_are_binary_and_keep_small_processes_visible() {
