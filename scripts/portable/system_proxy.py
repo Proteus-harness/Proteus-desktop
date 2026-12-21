@@ -61,6 +61,18 @@ def environment(inherited):
     return result
 
 
+def needs_stock_upgrade(share, configs):
+    if not (configs / ".stock-tool-policies-v3").exists():
+        return True
+    if (configs / ".stock-model-idle-v1").exists():
+        return False
+    # Avoid loading the migration helper on every launch with older bundles.
+    try:
+        return b"http_model_idle_ms" in (share / "configs/config.toml").read_bytes()
+    except OSError:
+        return False
+
+
 def upgrade_profiles(steps):
     from contextlib import redirect_stdout
     from pathlib import Path
@@ -133,7 +145,7 @@ if __name__ == "__main__":
             raise SystemExit(f"Invalid profile directory: {config_home!r}; use an explicit path")
         configs = Path(config_home) / "configs"
         seed_profiles(share, configs)
-        if not (configs / ".stock-tool-policies-v3").exists() and not configs.samefile(share / "configs"):
+        if needs_stock_upgrade(share, configs) and not configs.samefile(share / "configs"):
             steps.append(["upgrade-stock-tool-policies", "--agent-config", config_home])
     if command[0] == "--upgrade-startup":
         steps.append(["upgrade-startup", command[1]])
