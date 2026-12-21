@@ -268,6 +268,42 @@ fn owned_tool_results_keep_child_routing_and_orphan_behavior() {
         owned.entries()[1].subagent.as_ref().unwrap().tools[0].status,
         "done"
     );
+
+    let output = format!("{}🦀{}", "x".repeat(9_999), "a".repeat(256 * 1024));
+    for thread in [child, root] {
+        owned.apply_runtime_owned(
+            thread,
+            Event::ToolFinished {
+                result: ToolResult::ok("same".into(), output.clone()),
+            },
+        );
+    }
+    let preview = &owned.entries()[1].subagent.as_ref().unwrap().tools[0];
+    let preview = preview.result.as_ref().unwrap();
+    assert_eq!(preview, &output[..9_999]);
+    assert!(preview.capacity() <= MAX_SUBAGENT_TOOL_RESULT_BYTES);
+    let full = owned.entries()[0].tool.as_ref().unwrap();
+    assert_eq!(full.result.as_ref(), Some(&output));
+}
+
+#[test]
+fn nested_tool_results_match_snapshot_prefix_for_errors_and_structured_content() {
+    use proteus_contracts::domain::ToolContent;
+
+    for result in [
+        ToolResult::error("e".into(), "ошибка".repeat(4_096)),
+        ToolResult::ok("s".into(), "").with_content(vec![
+            ToolContent::Text { text: "a".into() },
+            ToolContent::Json {
+                value: Value::String("🦀".repeat(8_192)),
+            },
+        ]),
+        ToolResult::ok("t".into(), ""),
+    ] {
+        let full = result.text_or_status();
+        let end = full.floor_char_boundary(MAX_SUBAGENT_TOOL_RESULT_BYTES);
+        assert_eq!(child_tool_preview(&result), &full[..end]);
+    }
 }
 
 fn delta(message_id: MessageId, offset: usize, text: &str) -> Event {
