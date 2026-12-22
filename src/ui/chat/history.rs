@@ -1120,7 +1120,16 @@ impl Chat {
                 if !this.finish_history_page(request, page.as_ref().ok(), cx) {
                     return;
                 }
-                if startup {
+                // Both reads ask for a bounded older page at this cursor.
+                // If the reader reached the edge during prefetch, let normal
+                // browsing preserve their anchor instead of requesting it again.
+                let reader_took_over = startup
+                    && !this.history.request_pending()
+                    && this.scroller.read(cx).browsing_older_tail()
+                    && page.as_ref().is_ok_and(|page| {
+                        page.messages.len() <= PAGE_ROWS && page_matches(&cursor, page)
+                    });
+                if startup && !reader_took_over {
                     let update = if this.scroller.read(cx).accepting_tail_fill()
                         && this.history.seek.is_none()
                         && this.history.context_seek.is_none()

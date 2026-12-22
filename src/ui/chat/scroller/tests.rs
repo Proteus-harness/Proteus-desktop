@@ -111,11 +111,27 @@ fn startup_fill_measures_folded_tail_and_yields_to_the_reader() {
         scroller.update(cx, |state, cx| {
             state.measure_startup_tail(cx);
             assert!(state.accepting_tail_fill());
+            state.scrollbar.set_range(
+                Some(HistoryRange {
+                    start: 20,
+                    rows: state.row_count(),
+                    total: 20 + state.row_count(),
+                }),
+                false,
+            );
+            assert!(!state.browsing_older_tail());
             state.user_scroll(point(px(0.), px(20.)));
             assert!(
                 !state.accepting_tail_fill(),
                 "a wheel gesture owns the viewport"
             );
+            assert!(state.browsing_older_tail(), "reuse the in-flight page");
+            state.user_scroll(point(px(0.), px(-40.)));
+            assert!(
+                !state.browsing_older_tail(),
+                "the reader reversed direction"
+            );
+            state.user_scroll(point(px(0.), px(40.)));
             state.history_edges = (true, false);
             state.finish_tail_fill(false, true, cx);
             assert_eq!(state.history_edges, (false, false));
@@ -129,14 +145,6 @@ fn startup_fill_measures_folded_tail_and_yields_to_the_reader() {
             state.start_tail_fill(true, cx);
             assert!(matches!(state.startup_fill, StartupFill::Done));
             state.set_archived(false, cx);
-            state.scrollbar.set_range(
-                Some(HistoryRange {
-                    start: 20,
-                    rows: state.row_count(),
-                    total: 20 + state.row_count(),
-                }),
-                false,
-            );
             state.scroll_to_end(cx);
             assert!(matches!(state.startup_fill, StartupFill::Measure(_)));
             state.toggled(3..4, true, cx);

@@ -746,6 +746,17 @@ impl ChatScroller {
         matches!(self.startup_fill, StartupFill::Loading(_)) && self.startup_tail_underfilled()
     }
 
+    /// Wheel input cancels automatic filling, but the reader can be waiting
+    /// for exactly the older page that is already on its way.
+    pub(super) fn browsing_older_tail(&self) -> bool {
+        self.startup_fill == StartupFill::Done
+            && !self.archived
+            && self.scroll_direction == Some(Direction::Older)
+            && self.hold.is_none()
+            && !self.list.is_scrollbar_dragging()
+            && self.page_edges().0
+    }
+
     pub(super) fn finish_tail_fill(
         &mut self,
         applied: bool,
