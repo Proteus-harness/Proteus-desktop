@@ -303,9 +303,16 @@ impl Transcript {
                 Change::None
             }
             Event::HistoryCompactionCompleted { report } if self.turn_thread == Some(thread_id) => {
-                let Some(message) = AppTranscriptMessage::compaction_notice(&report, None) else {
+                let Some(mut message) = AppTranscriptMessage::compaction_notice(&report, None)
+                else {
                     return Change::None;
                 };
+                // Match Core's persisted system row. Do not expose provider
+                // metadata or try to read a private replacement message.
+                if let Some(summary) = report.summary.filter(|s| !s.trim().is_empty()) {
+                    message.text.push('\n');
+                    message.text.push_str(&summary);
+                }
                 let entry = Entry::from_wire(self.allocate_key(), message, Role::System, None);
                 self.entries.push(entry);
                 Change::Pushed
@@ -613,10 +620,25 @@ impl Transcript {
 }
 
 impl Entry {
+    /// Only a system notice with an explicit second line has a disclosure.
+    pub(crate) fn compaction(&self) -> Option<(&str, &str)> {
+        if self.role != Role::System || self.tool.is_some() || self.subagent.is_some() {
+            return None;
+        }
+        let (title, body) = self.text.split_once('\n')?;
+        (matches!(title, "Контекст сжат" | "Контекст автоматически сжат")
+            && !body.trim().is_empty())
+        .then_some((title, body))
+    }
+
     /// Preserve the raw row for reconciliation, search and diagnostics.
     pub(crate) fn display_text(&self) -> &str {
         if self.role != Role::System || self.tool.is_some() || self.subagent.is_some() {
             return &self.text;
+        }
+        // Secondary surfaces such as mobile should only see the caption.
+        if let Some((title, _)) = self.compaction() {
+            return title;
         }
         match self.text.as_ref() {
             text if text.starts_with("AppServer canceled: ") => "Ответ остановлен",

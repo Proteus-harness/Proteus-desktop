@@ -1003,3 +1003,33 @@ fn successful_root_compaction_is_a_standalone_row_replaced_by_snapshot() {
     assert_eq!(transcript.entries().len(), 1);
     assert_eq!(transcript.entries()[0].time, Some(43));
 }
+
+#[test]
+fn only_the_explicit_compaction_summary_is_disclosed_and_survives_reload() {
+    use proteus_contracts::domain::HistoryCompactionReport;
+    let mut transcript = Transcript::default();
+    let root = uuid::Uuid::new_v4();
+    transcript.set_root_thread(Some(root));
+    let mut report = HistoryCompactionReport::unchanged(8, Some("manual".into()));
+    report.changed = true;
+    report.summary = Some("сводка\n2".into());
+    report.metadata = serde_json::json!({"body":"opaque"});
+    transcript.apply_runtime_owned(root, Event::HistoryCompactionCompleted { report });
+    for _ in 0..2 {
+        let row = &transcript.entries()[0];
+        assert_eq!(row.compaction(), Some(("Контекст сжат", "сводка\n2")));
+        assert_eq!(row.display_text(), "Контекст сжат");
+        transcript.reset(vec![message("system", None, "Контекст сжат\nсводка\n2")]);
+    }
+    transcript.reset(vec![
+        message("user", None, "Контекст сжат\nсводка"),
+        message("system", None, "Контекст сжат"),
+        message("system", None, "ошибка\nдетали"),
+    ]);
+    assert!(
+        transcript
+            .entries()
+            .iter()
+            .all(|e| e.compaction().is_none())
+    );
+}

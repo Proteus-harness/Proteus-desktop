@@ -20,7 +20,6 @@ impl Chat {
         let key = entry.key;
         let body = self.replies.rendered(key);
         let connected = self.session.connected && self.session.running();
-        let muted = cx.theme().chat_secondary_foreground;
         let active = entry.streaming && connected;
         let icon = if active {
             Spinner::new().xsmall().into_any_element()
@@ -31,14 +30,45 @@ impl Chat {
                 .into_any_element()
         };
         let header = h_flex()
-            .id(row_id("reasoning", key))
             .gap_2()
+            .child(icon)
+            .child("Рассуждения")
+            .children(self.projection.mark(entry));
+        self.disclosure(key, header, expanded, cx, || {
+            body.unwrap_or_else(|| Part::Plain(entry.text.clone()))
+        })
+    }
+
+    pub(super) fn render_summary(
+        &self,
+        key: u64,
+        title: &str,
+        summary: &str,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let header = h_flex()
+            .gap_2()
+            .child(Icon::new(Lucide::Archive).xsmall().tone(IconTone::Muted))
+            .child(title.to_owned());
+        // Treat generated summaries as selectable text, never as commands or markup.
+        self.disclosure(key, header, expanded, cx, || Part::Plain(summary.into()))
+    }
+
+    fn disclosure(
+        &self,
+        key: u64,
+        header: Div,
+        expanded: bool,
+        cx: &mut Context<Self>,
+        body: impl FnOnce() -> Part,
+    ) -> AnyElement {
+        let muted = cx.theme().chat_secondary_foreground;
+        let header = header
+            .id(row_id("reasoning", key))
             .text_sm()
             .text_color(muted)
             .chat_disclosure(cx)
-            .child(icon)
-            .child("Рассуждения")
-            .children(self.projection.mark(entry))
             .child(chevron(
                 row_id("reasoning-chevron", key),
                 expanded,
@@ -55,10 +85,7 @@ impl Chat {
                 .font_family(prefs::chat_font(cx))
                 .text_size(prefs::chat_text(cx))
                 .text_color(muted)
-                .child(
-                    body.unwrap_or_else(|| Part::Plain(entry.text.clone()))
-                        .element(key),
-                )
+                .child(body().element(key))
                 .into_any_element()
         });
         v_flex()

@@ -399,7 +399,12 @@ impl Chat {
                 self.session.connected,
                 cx,
             ),
-            (_, Role::System, None, None) => render_note(entry, cx),
+            (_, Role::System, None, None) => match entry.compaction() {
+                Some((title, summary)) => {
+                    self.render_summary(entry.key, title, summary, expanded, cx)
+                }
+                None => render_note(entry, cx),
+            },
         };
         let body = if entry.role == Role::User {
             body
