@@ -130,6 +130,7 @@ impl Chat {
                 let reconnecting = session.link_error.is_some();
                 self.context_requests.invalidate();
                 session.stream_connected();
+                self.reset_projection(cx);
                 if reconnecting {
                     self.sent_images.rearm_after_reconnect();
                     let timeline = self.thread_view.read(cx).timeline.clone();
@@ -141,6 +142,8 @@ impl Chat {
             }
             PumpItem::Disconnected(error) => {
                 session.stream_disconnected(error);
+                self.context_requests.retire_connection();
+                self.reset_projection(cx);
                 cx.emit(ChatEvent::state_changed());
                 true
             }
@@ -182,6 +185,7 @@ impl Chat {
             refresh_context || matches!(&event, AppServerEvent::ExecutionUpdated { .. });
         let mut shown = true;
         let mut display_changes = None;
+        let mut new_sample = false;
         let change = match event {
             AppServerEvent::SessionSnapshot { snapshot } => {
                 crate::startup_trace::first("chat.snapshot.applied");
@@ -270,6 +274,7 @@ impl Chat {
                 {
                     self.context_requests.invalidate();
                     session.context = Some(ContextUsage::from_event(usage));
+                    new_sample = true;
                 } else {
                     shown = feedback_changed;
                 }
@@ -366,6 +371,8 @@ impl Chat {
             }
             AppServerEvent::Shutdown => {
                 session.stream_shutdown();
+                self.context_requests.retire_connection();
+                self.reset_projection(cx);
                 self.approvals_in_flight.clear();
                 self.answers_in_flight.clear();
                 self.user_input = Default::default();
@@ -383,7 +390,12 @@ impl Chat {
             self.apply_live_change(change, RowUpdate::General, cx);
         }
         if refresh_context {
+            if !previous.same_session || !previous.same_stream {
+                self.reset_projection(cx);
+            }
             self.load_context(cx);
+        } else if new_sample {
+            self.refresh_projection(cx);
         }
         if !matches!(change, Change::None) {
             cx.emit(ChatEvent::entries_changed(change));

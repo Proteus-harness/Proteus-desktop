@@ -59,7 +59,13 @@ fn session_shutdown_only_emits_session_state_and_preserves_shared_api_identity()
 
     // A failed connection is uncertain, not a completed/cancelled run.
     chat.update(&mut cx, |chat, cx| {
+        chat.projection_supported = true;
+        chat.projection.revision = uuid::Uuid::new_v4();
+        chat.projection.tools.insert("session-local-id".into());
+        let pending = chat.projection_requests.request().unwrap();
         chat.apply(PumpItem::Disconnected("os error 111".into()), cx);
+        assert!(!chat.projection_supported && chat.projection.tools.is_empty());
+        assert!(!chat.projection_requests.finish(pending).apply);
         assert_eq!(chat.session.state(), ChatState::Trouble("Переподключение…"));
         assert_eq!(
             chat.session.execution.active.as_ref().unwrap().run_id,

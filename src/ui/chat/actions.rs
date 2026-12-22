@@ -176,17 +176,18 @@ impl Chat {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    api.context_usage(&dir)
-                        .map(|usage| usage.as_ref().map(ContextUsage::from_snapshot))
-                })
+                .spawn(async move { api.context_usage(&dir) })
                 .await;
             this.update(cx, |this, cx| {
                 let completed = this.context_requests.finish(generation);
                 if completed.apply {
                     match result {
-                        Ok(usage) => {
-                            this.session.context = usage;
+                        Ok(snapshot) => {
+                            this.projection_revision(snapshot.projection_revision, cx);
+                            this.session.context = snapshot
+                                .latest_usage
+                                .as_ref()
+                                .map(ContextUsage::from_snapshot);
                             cx.emit(ChatEvent::state_changed());
                         }
                         Err(error) => this.show_notice(format!("{error:#}"), cx),

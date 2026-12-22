@@ -336,6 +336,7 @@ impl Chat {
                     &entries[chain.rows.clone()],
                     chain.open,
                     self.session.connected,
+                    &self.projection,
                     (activity_head == Some(entry.key)).then(|| self.activity_caption()),
                     self.run_elapsed.as_ref().and_then(|(start, view)| {
                         (clock_head == Some((entry.key, *start))).then(|| view.clone())
@@ -377,7 +378,7 @@ impl Chat {
                 if entry.role == Role::User {
                     render_user(entry, &self.sent_images, Some(reply), cx)
                 } else {
-                    render_assistant(entry, reply, cx)
+                    render_assistant(entry, reply, self.projection.mark(entry), cx)
                 }
             }
             (_, Role::Reasoning, _, _) => self.render_reasoning(entry, expanded, cx),
@@ -615,8 +616,17 @@ pub(super) fn user_bubble(id: ElementId, content: impl IntoElement, cx: &App) ->
     .into_any_element()
 }
 
-fn render_assistant(entry: &Entry, reply: super::replies::Part, cx: &App) -> AnyElement {
+fn render_assistant(
+    entry: &Entry,
+    reply: super::replies::Part,
+    mark: Option<Div>,
+    cx: &App,
+) -> AnyElement {
     v_flex()
+        .relative()
+        // The left inset belongs to the interactive timeline. Use the inner
+        // part of the 24px right inset, clear of the scrollbar and body text.
+        .children(mark.map(|icon| icon.absolute().right(prefs::scaled(-15.)).top_1()))
         .w_full()
         .font_family(prefs::chat_font(cx))
         .text_size(prefs::chat_text(cx))

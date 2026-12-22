@@ -122,6 +122,7 @@ pub(super) fn render_chain_header(
     entries: &[Entry],
     open: bool,
     connected: bool,
+    projection: &crate::api::ContextProjection,
     activity: Option<AnyElement>,
     elapsed: Option<Entity<super::tool_row::ElapsedView>>,
     cx: &mut Context<Chat>,
@@ -130,6 +131,10 @@ pub(super) fn render_chain_header(
     let muted = theme.chat_secondary_foreground;
     let summary = summary::summarize(entries, connected);
     let status = summary.status;
+    let excluded = entries
+        .iter()
+        .filter(|row| projection.excludes(row))
+        .count();
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))
         .font_family(cx.theme().font_family.clone())
@@ -147,6 +152,9 @@ pub(super) fn render_chain_header(
                 .truncate()
                 .child(summary.label()),
         )
+        .when(excluded > 0 && !open, |row| {
+            row.child(super::projection::marker(format!("Вне контекста последнего запроса: {excluded}. Раскройте цепочку, чтобы увидеть отметки.")))
+        })
         .when_some(elapsed, |row, clock| {
             row.child(
                 div()

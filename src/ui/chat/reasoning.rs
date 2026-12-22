@@ -38,6 +38,7 @@ impl Chat {
             .chat_disclosure(cx)
             .child(icon)
             .child("Рассуждения")
+            .children(self.projection.mark(entry))
             .child(chevron(
                 row_id("reasoning-chevron", key),
                 expanded,

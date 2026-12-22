@@ -42,6 +42,19 @@ pub struct Api {
     drafts: Arc<SessionDrafts>,
 }
 
+#[derive(Default, Deserialize)]
+pub(crate) struct ContextProjection {
+    pub revision: uuid::Uuid,
+    pub messages: HashSet<MessageId>,
+    pub tools: HashSet<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ContextSnapshot {
+    pub latest_usage: Option<AppContextUsageSnapshot>,
+    pub projection_revision: Option<uuid::Uuid>,
+}
+
 #[derive(Default)]
 struct SessionDrafts {
     /// Orders catalog filtering after an admitted creation publishes its ID.
@@ -372,16 +385,22 @@ impl Api {
         self.get("/config/local", Some(session_dir))
     }
 
-    pub fn context_usage(&self, session_dir: &Path) -> Result<Option<AppContextUsageSnapshot>> {
-        #[derive(Deserialize)]
-        struct Usage {
-            latest_usage: Option<AppContextUsageSnapshot>,
-        }
+    pub fn context_projection(
+        &self,
+        session_dir: &Path,
+        since: uuid::Uuid,
+    ) -> Result<Option<ContextProjection>> {
+        self.get_with(
+            "/context",
+            Some(session_dir),
+            &[("view", "projection"), ("since", &since.to_string())],
+        )
+    }
 
+    pub fn context_usage(&self, session_dir: &Path) -> Result<ContextSnapshot> {
         // Older servers ignore the view query. Both response shapes have the
         // same latest_usage field, so a retry or capability probe is unnecessary.
-        let usage: Usage = self.get_with("/context", Some(session_dir), &[("view", "usage")])?;
-        Ok(usage.latest_usage)
+        self.get_with("/context", Some(session_dir), &[("view", "usage")])
     }
 
     pub fn set_session_setting(

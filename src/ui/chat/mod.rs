@@ -19,6 +19,7 @@ mod images;
 pub(in crate::ui) mod mobile;
 mod notice;
 mod patch;
+mod projection;
 mod pump;
 mod question_card;
 pub(in crate::ui) mod readonly;
@@ -212,6 +213,9 @@ pub(super) struct Chat {
     /// Invalidates a delayed catalog when another config snapshot was applied.
     config_generation: u64,
     context_requests: context_requests::ContextRequests,
+    projection_requests: context_requests::ContextRequests,
+    projection_supported: bool,
+    projection: crate::api::ContextProjection,
     history: history::History,
     scroller: Entity<ChatScroller>,
     thread_view: Entity<view::ChatListView>,
@@ -382,6 +386,7 @@ impl Chat {
         self._pump = None;
         self.config_generation = self.config_generation.wrapping_add(1);
         self.context_requests.retire_connection();
+        self.reset_projection(cx);
         self.session.stream_disconnected(report.to_owned());
         self.backend_stopped = true;
         self.session.pending = None;
@@ -506,6 +511,9 @@ impl Chat {
             session,
             config_generation: 0,
             context_requests: context_requests::ContextRequests::default(),
+            projection_requests: Default::default(),
+            projection_supported: false,
+            projection: Default::default(),
             history: history::History::default(),
             scroller,
             thread_view,
