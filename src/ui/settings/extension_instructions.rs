@@ -1,9 +1,9 @@
 //! A renderer's packaged instructions are for the person configuring it.
 //! The agent's catalog remains the sole source of Skills navigation targets.
 
+use crate::settings::addons::LiveAddons;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use crate::settings::addons::LiveAddons;
 
 use super::SettingsView;
 use super::spot::{self, Destination};
@@ -275,27 +275,29 @@ mod tests {
     use serde_json::json;
 
     fn snapshot(id: &str, enabled: bool) -> LiveAddons {
-        serde_json::from_value::<proteus_contracts::app_protocol::addons::AppAddonsSnapshot>(json!({
-            "reload_error": null,
-            "writable": true,
-            "settings": {
-                "addons": { "disabled_skills": [], "disabled_mcp_servers": [], "plugins": [] },
-                "mcp_servers": []
-            },
-            "catalogs": [{
-                "provider": "skills",
-                "catalog": {
-                    "skills": [{
-                        "id": id, "name": id, "description": "", "path": "/skills/example",
-                        "source": "project", "enabled": enabled
-                    }],
-                    "warnings": []
+        serde_json::from_value::<proteus_contracts::app_protocol::addons::AppAddonsSnapshot>(
+            json!({
+                "reload_error": null,
+                "writable": true,
+                "settings": {
+                    "addons": { "disabled_skills": [], "disabled_mcp_servers": [], "plugins": [] },
+                    "mcp_servers": []
                 },
-                "error": null
-            }],
-            "mcp_servers": [],
-            "plugins": []
-        }))
+                "catalogs": [{
+                    "provider": "skills",
+                    "catalog": {
+                        "skills": [{
+                            "id": id, "name": id, "description": "", "path": "/skills/example",
+                            "source": "project", "enabled": enabled
+                        }],
+                        "warnings": []
+                    },
+                    "error": null
+                }],
+                "mcp_servers": [],
+                "plugins": []
+            }),
+        )
         .unwrap()
         .into()
     }

@@ -30,7 +30,10 @@ impl Receipt {
             attached.view.upgrade()?;
             // The attachment already has its destination Host during rehost,
             // even before the destination window's Scope is installed.
-            (attached.context.as_str(), attached.host_in(&runtime.scopes)?)
+            (
+                attached.context.as_str(),
+                attached.host_in(&runtime.scopes)?,
+            )
         } else {
             let (context, scope) = runtime.scopes.get_key_value(&self.context)?;
             (context.as_str(), &scope.host)
@@ -252,7 +255,10 @@ mod tests {
                 assert_eq!(inflight.route(runtime).unwrap().0, old);
                 runtime.rehost(&id, destination.downgrade(), window.window_handle(), cx);
                 assert!(!runtime.scopes.contains_key(&new));
-                assert_eq!(runtime.views[&id].pending_host.as_ref().unwrap().scope(), new);
+                assert_eq!(
+                    runtime.views[&id].pending_host.as_ref().unwrap().scope(),
+                    new
+                );
                 for setting in [&inflight, &queued] {
                     let (context, host) = setting.route(runtime).unwrap();
                     assert_eq!(context, new);

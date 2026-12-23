@@ -33,7 +33,10 @@ fn active_snapshot_shares_both_areas_but_outlives_edits() {
     spaces.set_active(None, loose);
     let saved = spaces.active_layout_snapshot();
     assert!(std::ptr::eq(saved.as_ref(), spaces.active_layout()));
-    assert!(Arc::ptr_eq(&saved, &spaces.clone().active_layout_snapshot()));
+    assert!(Arc::ptr_eq(
+        &saved,
+        &spaces.clone().active_layout_snapshot()
+    ));
     spaces.save_active(TabLayout::default());
     assert!(saved.contains("files:loose.rs"));
 }

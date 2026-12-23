@@ -79,10 +79,16 @@ mod tests {
         tracker.on_connection(10).baseline(dir, Status::Running);
 
         // Same-lease consumers, including detached windows, share a baseline.
-        assert_eq!(tracker.on_connection(10).observe(dir, Status::Running), None);
+        assert_eq!(
+            tracker.on_connection(10).observe(dir, Status::Running),
+            None
+        );
         // A replacement at the same origin starts from a fresh observation.
         assert_eq!(tracker.on_connection(11).observe(dir, Status::Idle), None);
-        assert_eq!(tracker.on_connection(11).observe(dir, Status::Running), None);
+        assert_eq!(
+            tracker.on_connection(11).observe(dir, Status::Running),
+            None
+        );
         assert_eq!(
             tracker.on_connection(11).observe(dir, Status::Idle),
             Some(Attention::Finished)

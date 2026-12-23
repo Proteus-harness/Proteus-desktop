@@ -46,9 +46,8 @@ impl Target {
             .into_iter()
             .flat_map(|pane| pane.tabs.iter())
             .find(|id| {
-                Self::parse(id).is_some_and(|shown| {
-                    shown.owner == self.owner && shown.session == self.session
-                })
+                Self::parse(id)
+                    .is_some_and(|shown| shown.owner == self.owner && shown.session == self.session)
             })
             .map(String::as_str)
     }
@@ -351,8 +350,7 @@ impl Chat {
             return false;
         };
         if let Some(binding) = &mut self.readonly {
-            binding.dirty |= matches!(read, HistoryRead::Saved { tail: true })
-                && !accepted;
+            binding.dirty |= matches!(read, HistoryRead::Saved { tail: true }) && !accepted;
             // Only a visible renderer may start the next pending read.
             cx.notify();
         }

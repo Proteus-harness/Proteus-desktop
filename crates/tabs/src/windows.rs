@@ -155,7 +155,11 @@ mod tests {
         let pane = target.pane(target.focused).unwrap();
         assert_eq!(
             pane.tabs,
-            ["files:incoming-pin", "files:present", "files:incoming-normal"]
+            [
+                "files:incoming-pin",
+                "files:present",
+                "files:incoming-normal"
+            ]
         );
         assert_eq!(pane.pinned, 1);
         assert_eq!(pane.active.as_deref(), Some("files:present"));

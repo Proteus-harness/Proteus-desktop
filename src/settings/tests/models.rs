@@ -82,7 +82,10 @@ fn model_presets_and_role_choices_are_independent_minimal_draft_changes() {
     assert!(request.model.is_none());
     assert!(request.role_models.is_none());
     assert!(request.module_config.is_empty());
-    assert_eq!(changed_pages(&draft, &baseline).collect::<Vec<_>>(), [PageId::Models]);
+    assert_eq!(
+        changed_pages(&draft, &baseline).collect::<Vec<_>>(),
+        [PageId::Models]
+    );
     edit_model_text(
         draft.models.get_mut("cheap").unwrap(),
         None,

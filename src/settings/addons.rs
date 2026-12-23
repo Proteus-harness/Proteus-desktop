@@ -373,10 +373,7 @@ pub fn skills(addons: &LiveAddons) -> impl Iterator<Item = (&str, &SkillDescript
 }
 
 /// Load state of a package of the saved profile, matched by its entry.
-pub fn package_state<'a>(
-    addons: &'a LiveAddons,
-    path: &Path,
-) -> Option<&'a AppAgentPluginState> {
+pub fn package_state<'a>(addons: &'a LiveAddons, path: &Path) -> Option<&'a AppAgentPluginState> {
     let ix = addons
         .authored_packages
         .iter()

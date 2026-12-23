@@ -376,8 +376,16 @@ mod tests {
         assert_eq!(installed.len(), 1);
         assert_eq!(installed[0].status, Status::Broken);
         assert!(matches_entry(&catalog, &catalog.entries[0], "диаграмма"));
-        assert!(matches_entry(&catalog, &catalog.entries[0], "mermaid markdown"));
-        assert!(!matches_entry(&catalog, &catalog.entries[0], "mermaid terminal"));
+        assert!(matches_entry(
+            &catalog,
+            &catalog.entries[0],
+            "mermaid markdown"
+        ));
+        assert!(!matches_entry(
+            &catalog,
+            &catalog.entries[0],
+            "mermaid terminal"
+        ));
     }
 
     #[test]

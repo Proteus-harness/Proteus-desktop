@@ -293,10 +293,8 @@ mod tests {
                     Some("Из другого окна")
                 );
 
-                for (value, expected) in [
-                    ("Новый заголовок", Some("Новый заголовок")),
-                    ("", None),
-                ] {
+                for (value, expected) in [("Новый заголовок", Some("Новый заголовок")), ("", None)]
+                {
                     this.start_rename(key.clone(), window, cx);
                     let input = this.renaming.as_ref().unwrap().input.clone();
                     input.update(cx, |input, cx| input.set_value(value, window, cx));
@@ -403,7 +401,9 @@ mod tests {
                     activity: None,
                 });
                 this.session_list.cursor = Some(key.clone());
-                this.session_list.branches.extend([key.clone(), other.clone()]);
+                this.session_list
+                    .branches
+                    .extend([key.clone(), other.clone()]);
                 this.start_rename(key.clone(), window, cx);
                 let editor = this.renaming.as_ref().unwrap().input.entity_id();
 

@@ -207,8 +207,7 @@ fn empty_registry_needs_no_default_global() {
 #[::core::prelude::v1::test]
 fn a_new_selection_does_not_use_or_rehost_the_previous_default() {
     with_context(|window, cx| {
-        let (_workspace, host, old) =
-            fixture("registry-fixture", Lifetime::Workspace, window, cx);
+        let (_workspace, host, old) = fixture("registry-fixture", Lifetime::Workspace, window, cx);
         let mut successor = old.read(cx).extension().clone();
         successor.revision += 1;
         successor.manifest.title = "Successor".into();

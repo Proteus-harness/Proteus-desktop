@@ -88,7 +88,15 @@ fn popup_page_of(root: &Node) -> PopupPage {
         return layout.page;
     }
     // Older packages implied navigation by adding a back button to a picker.
-    if root.any(&mut |node| matches!(node, Node::Picker { back_action: Some(_), .. })) {
+    if root.any(&mut |node| {
+        matches!(
+            node,
+            Node::Picker {
+                back_action: Some(_),
+                ..
+            }
+        )
+    }) {
         PopupPage::Child
     } else {
         PopupPage::Home

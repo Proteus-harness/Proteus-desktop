@@ -63,7 +63,11 @@ impl Workspace {
         self.refresh_codex_project(self.active_project_path().to_path_buf(), cx);
     }
 
-    pub(in crate::ui) fn refresh_codex_project(&mut self, project: PathBuf, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn refresh_codex_project(
+        &mut self,
+        project: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         self.load_codex_catalog_page(project, Read::Refresh, cx);
     }
 

@@ -1,10 +1,10 @@
 //! Edit provider/model pairs per agent while preserving source references.
 
 use super::Draft;
-use proteus_contracts::domain::ReasoningConfig;
 use proteus_contracts::app_protocol::config_builder::{
     ConfigBuilderModelPreset, ConfigBuilderModelRole, ConfigBuilderSnapshot,
 };
+use proteus_contracts::domain::ReasoningConfig;
 
 impl Draft {
     /// A read-only role can shadow a parent alias in its own catalogue.
@@ -368,15 +368,16 @@ pub fn edit_model_text(
             };
         }
         ModelText::Efforts => {
-            model.reasoning_efforts = match baseline.filter(|saved| model_text(saved, field) == text) {
-                Some(saved) => saved.reasoning_efforts.clone(),
-                None => text
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            };
+            model.reasoning_efforts =
+                match baseline.filter(|saved| model_text(saved, field) == text) {
+                    Some(saved) => saved.reasoning_efforts.clone(),
+                    None => text
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                };
         }
     }
     Ok(())

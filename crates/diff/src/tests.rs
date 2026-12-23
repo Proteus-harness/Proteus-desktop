@@ -284,7 +284,10 @@ fn git_without_artificial_prefixes_keeps_real_a_and_b_directories() {
     });
     let files = parse(patch, &meta);
     assert_eq!(
-        files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(),
+        files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
         expected
     );
     assert!(files.iter().all(|file| file.old_path.is_none()));
@@ -428,29 +431,44 @@ fn interleaved_edits_preserve_source_order_across_anchors() {
 }
 
 fn parsed_indices(file: &File) -> Vec<usize> {
-    (0..file.lines.len()).map(|row| file.parsed_index(row)).collect()
+    (0..file.lines.len())
+        .map(|row| file.parsed_index(row))
+        .collect()
 }
 
 #[test]
 fn invisible_hunks_keep_source_order_and_metadata_rules_without_display_rows() {
-    let raw = "*** Update File: x.rs\n+a\n@@ one\n@@ two\n\\ No newline at end of file\n-b\n@@ last";
+    let raw =
+        "*** Update File: x.rs\n+a\n@@ one\n@@ two\n\\ No newline at end of file\n-b\n@@ last";
     let file = &parse(raw, &[])[0];
     assert_eq!(file.patch.as_str(), raw);
     assert_eq!(parsed_indices(file), [0, 3, 4]);
     assert_eq!(
-        file.syntax_rows().map(|row| row.map(|(at, _)| at)).collect::<Vec<_>>(),
+        file.syntax_rows()
+            .map(|row| row.map(|(at, _)| at))
+            .collect::<Vec<_>>(),
         [Some(0), None, None, Some(1), Some(2), None],
     );
     assert!(!file.lines[0].no_newline);
     assert_eq!(file.lines[1].kind, Kind::Note);
 
-    let info = FileInfo { path: "x.rs".into(), status: "modified".into(), message: Some("not a row".into()) };
+    let info = FileInfo {
+        path: "x.rs".into(),
+        status: "modified".into(),
+        message: Some("not a row".into()),
+    };
     let raw = "diff --git a/x.rs b/x.rs\n@@ heading";
     let only_hunk = &parse(raw, &[info])[0];
     assert_eq!(only_hunk.patch.as_str(), raw);
     assert_eq!(only_hunk.status, "modified");
     assert!(only_hunk.lines.is_empty());
-    assert_eq!(only_hunk.syntax_rows().map(|row| row.map(|(at, _)| at)).collect::<Vec<_>>(), [None]);
+    assert_eq!(
+        only_hunk
+            .syntax_rows()
+            .map(|row| row.map(|(at, _)| at))
+            .collect::<Vec<_>>(),
+        [None]
+    );
 }
 
 #[test]
@@ -490,11 +508,17 @@ literal 4\r\n\
     for file in files {
         assert_eq!(
             file.added,
-            file.lines.iter().filter(|line| line.kind == Kind::Added).count()
+            file.lines
+                .iter()
+                .filter(|line| line.kind == Kind::Added)
+                .count()
         );
         assert_eq!(
             file.removed,
-            file.lines.iter().filter(|line| line.kind == Kind::Removed).count()
+            file.lines
+                .iter()
+                .filter(|line| line.kind == Kind::Removed)
+                .count()
         );
     }
 }
@@ -514,7 +538,11 @@ fn completed_unified_counts_do_not_number_the_format_patch_signature() {
     assert_eq!(file.patch.as_str(), block);
     assert_eq!((file.added, file.removed), (2, 1));
     assert_eq!(
-        (file.lines[0].kind, file.lines[0].text.as_str(), file.lines[0].old),
+        (
+            file.lines[0].kind,
+            file.lines[0].text.as_str(),
+            file.lines[0].old
+        ),
         (Kind::Removed, "- ", Some(10))
     );
     assert_eq!((file.lines[1].new, file.lines[2].new), (Some(10), Some(11)));
@@ -530,6 +558,9 @@ fn apply_patch_with_unknown_counts_keeps_delimiter_like_source() {
     let files = parse("*** Update File: item.txt\n@@ heading\n-- \n+next\n", &[]);
     let file = &files[0];
     assert_eq!((file.added, file.removed), (1, 1));
-    assert_eq!((file.lines[0].kind, file.lines[0].old), (Kind::Removed, None));
+    assert_eq!(
+        (file.lines[0].kind, file.lines[0].old),
+        (Kind::Removed, None)
+    );
     assert_eq!(file.lines[0].text, "- ");
 }

@@ -95,7 +95,8 @@ impl SettingsView {
     ) -> Option<AnyElement> {
         let pick = |name| match placements.get(name) {
             Some((tool, placed)) => (self.tool_query.matches_tool(tool)
-                && placed.is_some_and(|(owner, group)| owner.id == plugin.id && group.id == pack.id))
+                && placed
+                    .is_some_and(|(owner, group)| owner.id == plugin.id && group.id == pack.id))
             .then_some((name, Some(tool))),
             None => self.tool_query.is_empty().then_some((name, None)),
         };

@@ -16,8 +16,8 @@ use scopes::Scope;
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
-use std::rc::{Rc, Weak};
 use std::path::PathBuf;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 

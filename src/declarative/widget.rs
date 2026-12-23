@@ -781,9 +781,11 @@ impl Node {
                 bail!("code/diff height must be finite and positive")
             }
             Node::Graph { nodes, edges, .. } => {
-                let Some(ids) = unique_keys(nodes.iter().map(|node| {
-                    (node.x.is_finite() && node.y.is_finite()).then_some(&node.id)
-                })) else {
+                let Some(ids) =
+                    unique_keys(nodes.iter().map(|node| {
+                        (node.x.is_finite() && node.y.is_finite()).then_some(&node.id)
+                    }))
+                else {
                     bail!("graph requires unique ids and finite positions");
                 };
                 if edges
@@ -794,8 +796,12 @@ impl Node {
                 }
             }
             Node::Sortable { items, .. } => {
-                if unique_keys(items.iter().map(|item| (!item.id.is_empty()).then_some(&item.id)))
-                    .is_none()
+                if unique_keys(
+                    items
+                        .iter()
+                        .map(|item| (!item.id.is_empty()).then_some(&item.id)),
+                )
+                .is_none()
                 {
                     bail!("sortable requires non-empty unique item ids");
                 }

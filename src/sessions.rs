@@ -316,7 +316,8 @@ impl SessionMarks {
                 if included[row] == Inclusion::Hidden {
                     return None;
                 }
-                while let Some(parent) = parent_at(row).filter(|&i| included[i] != Inclusion::Hidden)
+                while let Some(parent) =
+                    parent_at(row).filter(|&i| included[i] != Inclusion::Hidden)
                 {
                     row = parent;
                 }

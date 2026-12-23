@@ -1,10 +1,10 @@
 //! Addons snapshot of the profile (`/addons`): skill catalogs, MCP discovery
 //! and package diagnostics shown by the MCP, Skills and Packages pages.
 
+use crate::settings::addons::LiveAddons;
 use crate::ui::kit::ButtonLabel as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use crate::settings::addons::LiveAddons;
 
 use super::SettingsView;
 use super::widgets::card;

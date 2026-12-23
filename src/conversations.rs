@@ -560,14 +560,24 @@ mod tests {
         }
         stored.forget("opaque:old:254");
         stored.forget("opaque:old:254"); // acknowledgement and catalog may both report it
-        assert!(stored.selection("opaque:old:254", false, &models()).is_none());
-        assert_eq!(stored.selection("new", true, &models()), Some(latest.clone()));
+        assert!(
+            stored
+                .selection("opaque:old:254", false, &models())
+                .is_none()
+        );
+        assert_eq!(
+            stored.selection("new", true, &models()),
+            Some(latest.clone())
+        );
         assert_eq!(stored.recent.len(), 255);
 
         stored.remember("opaque:new", latest);
         let restored: CodexSelections =
             serde_json::from_value(serde_json::to_value(stored).unwrap()).unwrap();
-        assert_eq!(restored.selection("opaque:live", false, &models()), Some(live));
+        assert_eq!(
+            restored.selection("opaque:live", false, &models()),
+            Some(live)
+        );
         assert!(!restored.recent.iter().any(|key| key == "opaque:old:254"));
         assert!(!restored.threads.contains_key("opaque:old:254"));
     }

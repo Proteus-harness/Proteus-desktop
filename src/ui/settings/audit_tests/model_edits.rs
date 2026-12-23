@@ -73,7 +73,8 @@ fn model_effort_list_undo_restores_exact_source_values_without_reverting_other_f
                 view.page = PageId::Models;
                 view.prepare_model_editors(window, cx);
                 assert_eq!(
-                    &view.draft, view.baseline.as_ref(),
+                    &view.draft,
+                    view.baseline.as_ref(),
                     "Opening must not normalize opaque IDs"
                 );
                 let displayed = crate::settings::models::model_text(

@@ -111,9 +111,7 @@ impl TabLayout {
         // order within both groups without copying IDs or shifting once per pin.
         merged.tabs[merged.pinned..start + incoming_pins].rotate_right(incoming_pins);
         merged.pinned += incoming_pins;
-        if restore_focus
-            && let Some(active) = active
-        {
+        if restore_focus && let Some(active) = active {
             merged.show(&active);
         }
         if merged.active.is_none() {

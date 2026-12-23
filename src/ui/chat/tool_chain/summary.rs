@@ -85,7 +85,10 @@ mod tests {
         reason.tool = None;
         reason.role = Role::Reasoning;
         calls.push(reason);
-        assert_eq!(summarize(&calls, true).label(), "Tools · 305   Reasoning · 1");
+        assert_eq!(
+            summarize(&calls, true).label(),
+            "Tools · 305   Reasoning · 1"
+        );
         assert_eq!(running.status, ToolStatus::Running);
         let offline = summarize(&calls, false);
         assert_eq!(offline.count, running.count);

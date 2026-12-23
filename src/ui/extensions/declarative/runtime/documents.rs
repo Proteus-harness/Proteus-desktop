@@ -182,7 +182,9 @@ mod tests {
                 workspace.test_tab_title("files:rename-me.txt", cx).as_ref(),
                 "rename-me.txt"
             );
-            workspace.space_views.documents["files:rename-me.txt"].view.entity_id()
+            workspace.space_views.documents["files:rename-me.txt"]
+                .view
+                .entity_id()
         });
         assert!(window.downcast::<gpui_kit::base::Root>().is_some());
         assert!(window.downcast::<Launcher>().is_none());
@@ -210,7 +212,9 @@ mod tests {
                 Some("files:renamed.txt")
             );
             assert_eq!(
-                workspace.space_views.documents["files:renamed.txt"].view.entity_id(),
+                workspace.space_views.documents["files:renamed.txt"]
+                    .view
+                    .entity_id(),
                 identity
             );
             assert!(!workspace.layout.contains("files:rename-me.txt"));

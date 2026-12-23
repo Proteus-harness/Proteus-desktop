@@ -75,7 +75,10 @@ fn stable_diff_geometry_survives_until_a_disclosure_and_after_its_final_frame() 
         view.remeasure_disclosures(before_toggle, cx)
     });
     assert!(list.bounds_for_item(0).is_none());
-    assert!(list.bounds_for_item(1).is_some(), "unrelated row stays measured");
+    assert!(
+        list.bounds_for_item(1).is_some(),
+        "unrelated row stays measured"
+    );
 
     measure(&list, &rows, cx);
     let settled = Instant::now() + Duration::from_secs(60);
@@ -403,9 +406,8 @@ fn retained_file_disclosure_follows_its_path_not_the_old_visible_index() {
                 .collect::<String>(),
         )
     };
-    let view = cx.update(|_, cx| {
-        cx.new(|cx| DiffView::new(patch(&["a.rs", "b.rs"]), Vec::new(), cx))
-    });
+    let view =
+        cx.update(|_, cx| cx.new(|cx| DiffView::new(patch(&["a.rs", "b.rs"]), Vec::new(), cx)));
 
     update(&view, cx, |view, cx| {
         let drawn_file = view.files[0].clone();

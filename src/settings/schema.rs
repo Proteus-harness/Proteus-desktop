@@ -117,7 +117,11 @@ impl FieldKind<'_> {
 pub fn field_kind(field: &ConfigField) -> FieldKind<'_> {
     match schema_kind(&field.value) {
         FieldKind::Group([]) | FieldKind::Text(TextFormat::Json) => FieldKind::Text(
-            if field.default.as_ref().is_some_and(|v| v.is_number() || v.is_string()) {
+            if field
+                .default
+                .as_ref()
+                .is_some_and(|v| v.is_number() || v.is_string())
+            {
                 TextFormat::Value
             } else {
                 TextFormat::Json

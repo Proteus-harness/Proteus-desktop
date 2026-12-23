@@ -1,7 +1,7 @@
 use super::super::{SettingsContext, editors::TextInput};
 use super::*;
-use crate::settings::catalog::PageId;
 use crate::settings::TextFormat;
+use crate::settings::catalog::PageId;
 use proteus_contracts::app_protocol::config_builder::{ConfigBuilderModule, ConfigBuilderSnapshot};
 use proteus_contracts::domain::ModuleConfigSchema;
 use serde_json::json;

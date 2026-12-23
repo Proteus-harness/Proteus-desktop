@@ -251,7 +251,9 @@ mod tests {
                 fraction: 0.
             }))
         );
-        history.begin_request(super::super::HistoryRead::Live).unwrap();
+        history
+            .begin_request(super::super::HistoryRead::Live)
+            .unwrap();
         assert!(history.request_pending());
         assert!(history.cancel_seek());
         assert!(history.context_seek.is_none());

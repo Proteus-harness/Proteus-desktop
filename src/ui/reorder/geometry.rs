@@ -245,10 +245,7 @@ mod tests {
             assert!(!retained_order_changed(&before, &after));
             assert!(!retained_order_changed(&after, &before));
         }
-        for after in [
-            ids(&["a", "b", "b", "c"]),
-            ids(&["a", "c", "new", "b"]),
-        ] {
+        for after in [ids(&["a", "b", "b", "c"]), ids(&["a", "c", "new", "b"])] {
             assert!(retained_order_changed(&before, &after));
             assert!(retained_order_changed(&after, &before));
         }

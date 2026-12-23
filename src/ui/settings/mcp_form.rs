@@ -14,8 +14,8 @@ use super::widgets::{
     MenuOption, changed_dot, described, disclosure, hashed_id, nested, nested_group, select_menu_in,
 };
 use crate::settings::mcp::{McpProblem, McpText, SAFETY_TITLES, mcp_text, safety_title};
-use crate::ui::kit::{self, RowFit};
 use crate::ui::kit::Hint as _;
+use crate::ui::kit::{self, RowFit};
 
 /// Title, tooltip and profile key of a text field.
 pub(super) fn describe_field(field: McpText) -> (&'static str, &'static str, &'static str) {
@@ -259,7 +259,11 @@ impl SettingsView {
             saved.is_some_and(|saved| saved.safety != server.safety),
             cx,
         );
-        self.spotted(&row.field(SAFETY.1), kit::settings_row(title, menu, RowFit::Fixed), cx)
+        self.spotted(
+            &row.field(SAFETY.1),
+            kit::settings_row(title, menu, RowFit::Fixed),
+            cx,
+        )
     }
 
     fn mcp_parallel_row(

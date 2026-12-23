@@ -165,7 +165,10 @@ fn new_server_is_checked_before_saving_and_parses_its_fields() {
     assert_eq!(server.timeout_ms, Some(500));
     assert_eq!(server.protocol_version, mcp_protocol_version());
 
-    assert_eq!(changed_pages(&draft, &baseline).collect::<Vec<_>>(), [PageId::Mcp]);
+    assert_eq!(
+        changed_pages(&draft, &baseline).collect::<Vec<_>>(),
+        [PageId::Mcp]
+    );
     draft.remove_mcp(0);
     assert!(draft.addons.addons.disabled_mcp_servers.is_empty());
     assert_eq!(draft.addons.mcp_servers.len(), 1);
@@ -191,7 +194,10 @@ fn package_folders_are_listed_once_and_removed() {
         listed,
         [("pkg".to_string(), true), ("/work/new".to_string(), true)]
     );
-    assert_eq!(changed_pages(&draft, &baseline).collect::<Vec<_>>(), [PageId::Packages]);
+    assert_eq!(
+        changed_pages(&draft, &baseline).collect::<Vec<_>>(),
+        [PageId::Packages]
+    );
     draft.remove_package(Path::new("/work/new"));
     draft.set_package(Path::new("pkg"), false);
     assert!(!draft.is_dirty(&baseline));

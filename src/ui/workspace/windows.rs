@@ -295,8 +295,7 @@ impl WindowGroup {
             .windows
             .iter()
             .find(|(view, spaces)| {
-                view.entity_id() != source
-                    && external_tab_area(spaces, id, root).is_some()
+                view.entity_id() != source && external_tab_area(spaces, id, root).is_some()
             })
             .map(|(view, _)| view.clone())
     }

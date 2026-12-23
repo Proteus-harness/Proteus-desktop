@@ -96,7 +96,9 @@ impl Syntax {
         // painted from the new side, even in a hunk with no additions.
         let after = file.added > 0 || file.lines.iter().any(|line| line.kind == Kind::Context);
         Self {
-            before: (file.removed > 0).then(|| side(file, true, theme)).flatten(),
+            before: (file.removed > 0)
+                .then(|| side(file, true, theme))
+                .flatten(),
             after: after.then(|| side(file, false, theme)).flatten(),
         }
     }

@@ -325,7 +325,8 @@ fn merge_project_codex_rows(
     }
     // The last occurrence also owns the row's order for project navigation.
     let winners = crate::agents::codex::last_catalog_rows(&incoming);
-    sessions.retain(|row| !matches!(&row.key, ChatKey::Codex(id) if winners.contains_key(id.as_str())));
+    sessions
+        .retain(|row| !matches!(&row.key, ChatKey::Codex(id) if winners.contains_key(id.as_str())));
     let mut keep = vec![false; incoming.len()];
     for index in winners.into_values() {
         keep[index] = true;

@@ -27,8 +27,8 @@ fn select_model(
     let Some(model) = model_index(models, Some(id)).map(|index| &models[index]) else {
         return false;
     };
-    let same = model_index(models, selected.as_deref())
-        .is_some_and(|index| models[index].model == id);
+    let same =
+        model_index(models, selected.as_deref()).is_some_and(|index| models[index].model == id);
     let preferred = if same { effort.as_deref() } else { None };
     let next = crate::conversations::CodexSelection::for_model(model, preferred);
     if selected.as_deref() == Some(id) && *effort == next.effort {
@@ -332,18 +332,53 @@ mod tests {
             model("second", false, "medium", &["medium", "low"]),
         ];
         let (mut selected, mut effort) = (None, None);
-        assert!(select_effort(&models, &mut selected, &mut effort, "first", "high"));
+        assert!(select_effort(
+            &models,
+            &mut selected,
+            &mut effort,
+            "first",
+            "high"
+        ));
         assert!(!select_model(&models, &mut selected, &mut effort, "first"));
         assert_eq!(effort.as_deref(), Some("high"));
         assert!(select_model(&models, &mut selected, &mut effort, "second"));
         assert_eq!(effort.as_deref(), Some("medium"));
-        assert!(!select_effort(&models, &mut selected, &mut effort, "first", "low"));
-        assert!(!select_effort(&models, &mut selected, &mut effort, "second", "high"));
-        assert!(!select_model(&models, &mut selected, &mut effort, "removed"));
+        assert!(!select_effort(
+            &models,
+            &mut selected,
+            &mut effort,
+            "first",
+            "low"
+        ));
+        assert!(!select_effort(
+            &models,
+            &mut selected,
+            &mut effort,
+            "second",
+            "high"
+        ));
+        assert!(!select_model(
+            &models,
+            &mut selected,
+            &mut effort,
+            "removed"
+        ));
         assert_eq!(selected.as_deref(), Some("second"));
         assert_eq!(effort.as_deref(), Some("medium"));
-        assert!(select_effort(&models, &mut selected, &mut effort, "second", "low"));
-        assert!(!select_effort(&models, &mut selected, &mut effort, "second", "low"));
+        assert!(select_effort(
+            &models,
+            &mut selected,
+            &mut effort,
+            "second",
+            "low"
+        ));
+        assert!(!select_effort(
+            &models,
+            &mut selected,
+            &mut effort,
+            "second",
+            "low"
+        ));
     }
 
     #[test]

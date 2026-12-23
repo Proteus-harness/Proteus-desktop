@@ -769,20 +769,13 @@ mod tests {
     }
     #[::core::prelude::v1::test]
     fn ascii_reuse_keeps_short_labels_and_contextual_unicode_folding() {
-        let options = [
-            "LONG-LOCAL-ALIAS",
-            "Go",
-            "ΟΣ",
-            "ΟΣA",
-            "İ",
-            "Локальная GO",
-        ]
-        .map(|label| Choice {
-            label: label.into(),
-            value: label,
-            selected: false,
-            group: Some("LOCAL".into()),
-        });
+        let options =
+            ["LONG-LOCAL-ALIAS", "Go", "ΟΣ", "ΟΣA", "İ", "Локальная GO"].map(|label| Choice {
+                label: label.into(),
+                value: label,
+                selected: false,
+                group: Some("LOCAL".into()),
+            });
         let found = |query| {
             matching(&options, query)
                 .into_iter()

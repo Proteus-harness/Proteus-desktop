@@ -667,7 +667,11 @@ mod navigation_tests {
         let cx = app.add_empty_window();
         let tree = tree(
             cx,
-            vec![folder("parent", 0, true), file("visible", 1), file("tail", 0)],
+            vec![
+                folder("parent", 0, true),
+                file("visible", 1),
+                file("tail", 0),
+            ],
         );
         tree.read_with(cx, |tree, _| {
             let top = ListOffset {

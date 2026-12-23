@@ -28,7 +28,10 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
                 || matches!(binary, BinaryPart::Header)
                 || hunk
                 || (clipboard.text(patch).starts_with("--- ")
-                    && clipboard.text(patch).lines().any(|line| line.starts_with("+++ "))));
+                    && clipboard
+                        .text(patch)
+                        .lines()
+                        .any(|line| line.starts_with("+++ "))));
         let git_header = line.strip_prefix("diff --git ");
         let same_path = git_header.and_then(literal_git_directory);
         let literal_git_path = same_path.is_some();

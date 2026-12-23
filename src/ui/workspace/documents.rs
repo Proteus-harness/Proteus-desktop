@@ -150,15 +150,21 @@ mod tests {
         workspace.spaces.save_active(workspace.layout.clone());
         let document = surface(cx);
         let identity = document.view.entity_id();
-        workspace.space_views.documents.insert("fixture:old".into(), document);
         workspace
-            .space_views.titles
+            .space_views
+            .documents
+            .insert("fixture:old".into(), document);
+        workspace
+            .space_views
+            .titles
             .insert("fixture:old".into(), "Caption".into());
         workspace
-            .space_views.navigation
+            .space_views
+            .navigation
             .visit(Destination::Tab("fixture:old".into()));
         workspace
-            .space_views.navigation
+            .space_views
+            .navigation
             .visit(Destination::Tab("other:old".into()));
         identity
     }
@@ -209,11 +215,16 @@ mod tests {
                     cx,
                 );
                 assert_eq!(
-                    workspace.space_views.documents["fixture:new"].view.entity_id(),
+                    workspace.space_views.documents["fixture:new"]
+                        .view
+                        .entity_id(),
                     identity
                 );
                 assert!(!workspace.space_views.documents.contains_key("fixture:old"));
-                assert_eq!(workspace.space_views.titles["fixture:new"].as_ref(), "Caption");
+                assert_eq!(
+                    workspace.space_views.titles["fixture:new"].as_ref(),
+                    "Caption"
+                );
                 assert_eq!(workspace.layout.focused, before.focused);
                 assert_eq!(workspace.layout.preview.as_deref(), Some("fixture:new"));
                 assert_eq!(
@@ -224,7 +235,8 @@ mod tests {
                 assert_eq!(workspace.spaces.active_layout(), &workspace.layout);
                 assert_eq!(
                     workspace
-                        .space_views.navigation
+                        .space_views
+                        .navigation
                         .back_step(|_| true)
                         .map(|step| step.commit()),
                     Some(Destination::Tab("fixture:new".into()))
@@ -248,7 +260,8 @@ mod tests {
                 let destination = surface(cx);
                 let identity = destination.view.entity_id();
                 workspace
-                    .space_views.documents
+                    .space_views
+                    .documents
                     .insert("fixture:new".into(), destination);
                 assert!(workspace.select_space_root("chat:/two", cx));
                 let foreground_entity = seed(workspace, "/two", cx);
@@ -267,7 +280,9 @@ mod tests {
                 assert_eq!(workspace.layout, foreground);
                 assert_eq!(workspace.spaces.active_layout(), &foreground);
                 assert_eq!(
-                    workspace.space_views.documents["fixture:old"].view.entity_id(),
+                    workspace.space_views.documents["fixture:old"]
+                        .view
+                        .entity_id(),
                     foreground_entity
                 );
                 let parked = &workspace.parked_spaces[&Some("chat:/one".into())];
@@ -278,13 +293,20 @@ mod tests {
                 assert!(!workspace.layout.contains("fixture:old"));
                 assert!(workspace.layout.contains("fixture:new"));
                 assert_eq!(
-                    workspace.space_views.navigation.back_step(|_| true).unwrap().commit(),
+                    workspace
+                        .space_views
+                        .navigation
+                        .back_step(|_| true)
+                        .unwrap()
+                        .commit(),
                     Destination::Tab("fixture:new".into())
                 );
                 assert!(workspace.select_space_root("chat:/two", cx));
                 assert_eq!(workspace.layout, foreground);
                 assert_eq!(
-                    workspace.space_views.documents["fixture:old"].view.entity_id(),
+                    workspace.space_views.documents["fixture:old"]
+                        .view
+                        .entity_id(),
                     foreground_entity
                 );
                 assert!(workspace.spaces.validate().is_ok());
@@ -360,7 +382,8 @@ mod tests {
                     );
                     assert_eq!(
                         workspace
-                            .space_views.navigation
+                            .space_views
+                            .navigation
                             .back_step(|_| true)
                             .map(|step| step.commit()),
                         Some(Destination::Tab("fixture:new".into()))
@@ -371,7 +394,9 @@ mod tests {
             .unwrap();
         destination.read_with(&cx, |workspace, _| {
             assert_eq!(
-                workspace.space_views.documents["fixture:new"].view.entity_id(),
+                workspace.space_views.documents["fixture:new"]
+                    .view
+                    .entity_id(),
                 identity
             );
             assert_eq!(

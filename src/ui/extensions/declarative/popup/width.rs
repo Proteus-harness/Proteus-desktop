@@ -106,14 +106,16 @@ impl Width {
         }
         let measure = Measure { window, key: &key };
         let mut caption_slack = false;
-        let width = measure.node(root, &mut caption_slack).map_or(limit, |content| {
-            let slack = if caption_slack {
-                measure.normal("0000")
-            } else {
-                px(0.)
-            };
-            padded_width(content + slack, key.rem, |width| window.pixel_snap(width)).min(limit)
-        });
+        let width = measure
+            .node(root, &mut caption_slack)
+            .map_or(limit, |content| {
+                let slack = if caption_slack {
+                    measure.normal("0000")
+                } else {
+                    px(0.)
+                };
+                padded_width(content + slack, key.rem, |width| window.pixel_snap(width)).min(limit)
+            });
         self.0 = Some((key, width));
         width
     }
@@ -305,10 +307,14 @@ mod tests {
             json!({"type":"text", "text":"Caption"}),
             json!({"type":"cells", "columns":16, "legend":false, "segments":[]}),
         ] {
-            assert!(!leaf_needs_caption_slack(&serde_json::from_value(leaf).unwrap()));
+            assert!(!leaf_needs_caption_slack(
+                &serde_json::from_value(leaf).unwrap()
+            ));
         }
         let button = json!({"type":"button", "label":"Refresh", "action":"refresh"});
-        assert!(leaf_needs_caption_slack(&serde_json::from_value(button).unwrap()));
+        assert!(leaf_needs_caption_slack(
+            &serde_json::from_value(button).unwrap()
+        ));
     }
 
     #[::core::prelude::v1::test]
@@ -326,7 +332,9 @@ mod tests {
             json!({"type":"text","text":"7 дн. · осталось 11% · сброс через 124 ч 10 мин"}),
             json!({"type":"progress","value":11,"max":100}),
         ] {
-            assert!(!leaf_needs_caption_slack(&serde_json::from_value(leaf).unwrap()));
+            assert!(!leaf_needs_caption_slack(
+                &serde_json::from_value(leaf).unwrap()
+            ));
         }
     }
 

@@ -307,11 +307,10 @@ impl Workspace {
             .rfind(|id| {
                 tab_available(id, cx)
                     && !self.layout.contains(id)
-                    && tabs::chat_key(id)
-                        .is_none_or(|key| {
-                            !self.deleting_sessions.contains(&key)
-                                && self.sessions.iter().any(|session| session.key == key)
-                        })
+                    && tabs::chat_key(id).is_none_or(|key| {
+                        !self.deleting_sessions.contains(&key)
+                            && self.sessions.iter().any(|session| session.key == key)
+                    })
             })
             .map(str::to_owned);
         // Missing catalog rows and pending deletes are not delete ACKs.

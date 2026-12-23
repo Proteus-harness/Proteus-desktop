@@ -20,10 +20,7 @@ const MAX_FILES: usize = 16_384;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 fn validate_revision(revision: &str) -> Result<()> {
-    ensure!(
-        valid_revision(revision),
-        "Неверная Git-ревизия исходников"
-    );
+    ensure!(valid_revision(revision), "Неверная Git-ревизия исходников");
     Ok(())
 }
 

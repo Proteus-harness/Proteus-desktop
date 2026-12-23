@@ -425,7 +425,9 @@ mod tests {
             assert!(!effects.visual_defaults);
             update_settings(cx, |prefs| prefs.show_frame_meter = true);
             assert!(current(cx).show_memory_meter);
-            update_settings(cx, |prefs| preferences::Preference::MemoryMeter.reset(prefs));
+            update_settings(cx, |prefs| {
+                preferences::Preference::MemoryMeter.reset(prefs)
+            });
             assert!(!current(cx).show_memory_meter);
             assert!(current(cx).show_frame_meter);
         });

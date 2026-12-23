@@ -26,13 +26,7 @@ pub enum McpText {
 }
 
 impl McpText {
-    pub const MAIN: [Self; 5] = [
-        Self::Name,
-        Self::Command,
-        Self::Args,
-        Self::Cwd,
-        Self::Env,
-    ];
+    pub const MAIN: [Self; 5] = [Self::Name, Self::Command, Self::Args, Self::Cwd, Self::Env];
     pub const ADVANCED: [Self; 4] = [
         Self::EnvAllowlist,
         Self::TimeoutMs,

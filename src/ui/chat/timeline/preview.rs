@@ -36,11 +36,7 @@ struct ResidentPreview {
     complete: bool,
 }
 
-fn resident(
-    entries: &[Entry],
-    row: usize,
-    range: Option<HistoryRange>,
-) -> Option<ResidentPreview> {
+fn resident(entries: &[Entry], row: usize, range: Option<HistoryRange>) -> Option<ResidentPreview> {
     let (local, user) = loaded_user_row(entries, row, range)?;
     let mut content = Preview::new(user.message_id, &user.text, !user.images.is_empty());
     for entry in &entries[local + 1..] {

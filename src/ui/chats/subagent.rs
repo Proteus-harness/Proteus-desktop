@@ -217,14 +217,17 @@ impl Workspace {
                 rehost.update(cx, |chat, cx| chat.rehost_window(workspace, window, cx));
             }),
         };
-        self.space_views.documents.insert(id.to_owned(), surface.clone());
+        self.space_views
+            .documents
+            .insert(id.to_owned(), surface.clone());
         Some(surface)
     }
 
     pub(in crate::ui) fn document_visible(&self, id: &str, entity: EntityId) -> bool {
         self.settings.is_none()
             && self
-                .space_views.documents
+                .space_views
+                .documents
                 .get(id)
                 .is_some_and(|surface| surface.view.entity_id() == entity)
             && self.layout.is_visible(id)

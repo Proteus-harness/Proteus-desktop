@@ -10,7 +10,11 @@ pub(super) struct StreamRevision<S> {
 
 impl<S> StreamRevision<S> {
     pub(super) fn new(session: S, stream: String, seq: u64) -> Self {
-        Self { session, stream, seq }
+        Self {
+            session,
+            stream,
+            seq,
+        }
     }
 
     /// Reopening can accept an earlier baseline, but only after the caller

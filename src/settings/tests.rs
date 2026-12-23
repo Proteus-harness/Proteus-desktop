@@ -11,8 +11,8 @@ use serde_json::json;
 use super::addons::{mcp_servers, package_contents, package_state, skills, tool_server};
 use super::catalog::{
     CONTEXT_PROVIDER_SLOT, HOOK_SLOT, MODEL_SLOT, POLICY_SLOT, PackState, PageId, TOOL_SLOT,
-    builtin_page_groups, changed_pages, missing_tools, module_info, ordered_page_slots,
-    pack_summary, page_labels, page_title, slot_page, slot_title, ToolPlacement,
+    ToolPlacement, builtin_page_groups, changed_pages, missing_tools, module_info,
+    ordered_page_slots, pack_summary, page_labels, page_title, slot_page, slot_title,
 };
 use super::{Draft, FieldKind, FieldPath, TextFormat, field_kind, format_value, parse_text};
 
@@ -595,7 +595,10 @@ fn tool_edits_and_pack_parameters_share_the_tools_page() {
     let baseline = Draft::default();
     let mut draft = baseline.clone();
     draft.set_tool("sample", true);
-    draft.set_value(&FieldPath::new("tool", "sample-pack", "limit"), Some(json!(2)));
+    draft.set_value(
+        &FieldPath::new("tool", "sample-pack", "limit"),
+        Some(json!(2)),
+    );
     let snapshot = ConfigBuilderSnapshot::default();
     assert_eq!(
         page_labels(&snapshot, changed_pages(&draft, &baseline)),
@@ -638,11 +641,15 @@ fn canonical_pack_uses_the_owner_and_keeps_unplaced_and_missing_tools() {
     };
     let placements = ToolPlacement::new(&snapshot);
     assert_eq!(
-        placements.pack("ordinary").map(|(plugin, _)| plugin.id.as_str()),
+        placements
+            .pack("ordinary")
+            .map(|(plugin, _)| plugin.id.as_str()),
         Some("first")
     );
     assert_eq!(
-        placements.pack("owned").map(|(plugin, _)| plugin.id.as_str()),
+        placements
+            .pack("owned")
+            .map(|(plugin, _)| plugin.id.as_str()),
         Some("second")
     );
     assert!(placements.pack("stale_owner").is_none());

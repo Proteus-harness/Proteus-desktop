@@ -17,10 +17,13 @@ type EdgeFrame = (Rc<Vec<EdgeLine>>, bool);
 
 fn paint_order(lines: &[EdgeLine], mixed: bool) -> impl Iterator<Item = &EdgeLine> {
     // Keep source order within each priority, with only one pass for uniform edges.
-    lines
-        .iter()
-        .filter(move |line| !mixed || !line.3)
-        .chain(mixed.then_some(lines).into_iter().flatten().filter(|line| line.3))
+    lines.iter().filter(move |line| !mixed || !line.3).chain(
+        mixed
+            .then_some(lines)
+            .into_iter()
+            .flatten()
+            .filter(|line| line.3),
+    )
 }
 
 enum Drag {

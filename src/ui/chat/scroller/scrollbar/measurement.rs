@@ -27,7 +27,9 @@ impl Measurements {
             return;
         }
         let old_range = self.range;
-        if let Some((old, new)) = old_range.zip(range).filter(|(old, new)| old.start == new.start)
+        if let Some((old, new)) = old_range
+            .zip(range)
+            .filter(|(old, new)| old.start == new.start)
         {
             // A stationary archive keeps its observations when only the
             // document total changes. On growth, never promote the synthetic

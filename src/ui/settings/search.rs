@@ -7,8 +7,8 @@ mod names;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use gpui_kit::*;
 use crate::settings::addons::LiveAddons;
+use gpui_kit::*;
 use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 use proteus_contracts::domain::{ConfigField, ConfigValueSchema};
 
@@ -174,7 +174,11 @@ impl Finder {
         Some(rank)
     }
 
-    fn accept(&mut self, rank: u8, make_hit: impl FnOnce() -> Hit) -> Option<&mut spot::Destination> {
+    fn accept(
+        &mut self,
+        rank: u8,
+        make_hit: impl FnOnce() -> Hit,
+    ) -> Option<&mut spot::Destination> {
         // Later ties cannot displace earlier hits of the same rank. Keep
         // discovery order here: field groups retarget their own appended hits.
         let retained = &mut self.retained_by_rank[usize::from(rank)];
@@ -372,9 +376,15 @@ impl SettingsView {
         search_client_rows(&mut finder);
         let place = page_title(None, &PageId::Shortcuts);
         for command in Command::ALL {
-            finder.add_lazy(command.title(), &place, &[command.id(), "сочетание клавиш"], || {
-                Hit::new(command.title(), &place, PageId::Shortcuts).spot(spot::row(command.title()))
-            });
+            finder.add_lazy(
+                command.title(),
+                &place,
+                &[command.id(), "сочетание клавиш"],
+                || {
+                    Hit::new(command.title(), &place, PageId::Shortcuts)
+                        .spot(spot::row(command.title()))
+                },
+            );
         }
         if let Some(snapshot) = snapshot {
             self.search_profile(snapshot, &mut finder);
@@ -661,11 +671,16 @@ fn search_client_rows(finder: &mut Finder) {
 fn search_tools(snapshot: &ConfigBuilderSnapshot, draft: &Draft, finder: &mut Finder) {
     let tools = page_title(None, &PageId::Tools);
     for tool in &snapshot.tools {
-        finder.add_lazy(&tool.name, &tools, &[&tool.description, &tool.source], || {
-            let mut hit = Hit::new(&tool.name, &tools, PageId::Tools);
-            hit.target = super::tools::tool_target(&tool.name);
-            hit
-        });
+        finder.add_lazy(
+            &tool.name,
+            &tools,
+            &[&tool.description, &tool.source],
+            || {
+                let mut hit = Hit::new(&tool.name, &tools, PageId::Tools);
+                hit.target = super::tools::tool_target(&tool.name);
+                hit
+            },
+        );
     }
     for name in missing_tools(snapshot, draft) {
         finder.add(

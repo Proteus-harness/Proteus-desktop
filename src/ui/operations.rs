@@ -132,7 +132,9 @@ impl Workspace {
                     .ok();
             }),
         };
-        self.space_views.documents.insert(TAB.into(), surface.clone());
+        self.space_views
+            .documents
+            .insert(TAB.into(), surface.clone());
         surface
     }
 }

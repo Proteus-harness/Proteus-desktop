@@ -28,7 +28,8 @@ impl Workspace {
         let theme = cx.theme();
         let id = pane.id;
         let strip = self
-            .space_views.strips
+            .space_views
+            .strips
             .get(&id)
             .map(|(strip, _)| strip.clone())
             .unwrap_or_default();

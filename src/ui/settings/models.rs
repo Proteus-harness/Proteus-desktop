@@ -378,8 +378,12 @@ impl SettingsView {
                         None,
                         cx,
                     );
-                    kit::settings_row(label, self.model_input(target, field, cx), kit::RowFit::Fill)
-                        .into_any_element()
+                    kit::settings_row(
+                        label,
+                        self.model_input(target, field, cx),
+                        kit::RowFit::Fill,
+                    )
+                    .into_any_element()
                 } else {
                     readonly_field(model, field, cx)
                 };

@@ -843,7 +843,9 @@ impl Workspace {
 
     pub(super) fn refresh_sessions_after_rebind(&mut self, cx: &mut Context<Self>) {
         if let Some(api) = self.api()
-            && self.session_catalog.pending_on_other_connection(api.connection_id())
+            && self
+                .session_catalog
+                .pending_on_other_connection(api.connection_id())
         {
             self.refresh_sessions(cx);
         }
@@ -900,17 +902,18 @@ impl Workspace {
             return false;
         }
         let current = self.current_catalog_api().map(|api| api.connection_id());
-        let stale = match self
-            .session_catalog
-            .complete(receipt, current, self.session_catalog_epoch)
-        {
-            CatalogReceipt::Ignore => return false,
-            CatalogReceipt::Retry => {
-                cx.notify();
-                return true;
-            }
-            CatalogReceipt::Apply { stale } => stale,
-        };
+        let stale =
+            match self
+                .session_catalog
+                .complete(receipt, current, self.session_catalog_epoch)
+            {
+                CatalogReceipt::Ignore => return false,
+                CatalogReceipt::Retry => {
+                    cx.notify();
+                    return true;
+                }
+                CatalogReceipt::Apply { stale } => stale,
+            };
         let Some(sessions) = self.finish_core_job(Ok((api, Ok(sessions))), cx) else {
             return false;
         };

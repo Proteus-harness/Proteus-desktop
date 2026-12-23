@@ -1,7 +1,10 @@
 //! The layout as a whole: the tree, which pane has the focus, the preview
 //! tab, and what can be read from them.
 
-use std::{collections::{HashSet, VecDeque}, sync::Arc};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 

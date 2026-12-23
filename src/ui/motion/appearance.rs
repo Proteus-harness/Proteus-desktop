@@ -265,9 +265,8 @@ mod tests {
             PopupOrigin::Anchor(Bounds::new(point(px(20.), px(0.)), size(px(80.), px(24.)))),
             PopupOrigin::Bottom,
         ] {
-            let popup = |progress| {
-                reveal_mask(origin, progress, bounds).map_or(bounds, |mask| mask.bounds)
-            };
+            let popup =
+                |progress| reveal_mask(origin, progress, bounds).map_or(bounds, |mask| mask.bounds);
             assert_eq!(popup(0.).size.height, px(0.));
             let almost = popup(0.999);
             let settled = popup(1.);

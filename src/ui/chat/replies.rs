@@ -451,10 +451,7 @@ mod tests {
     fn parking_bounds_unsorted_rows_without_counting_replies_inside_the_viewport() {
         let inner = (100..1000).rev();
         let outer = (0..100).rev().chain(1000..1200);
-        assert_eq!(
-            reply_neighborhood(100..1000, inner.chain(outer)),
-            76..1024,
-        );
+        assert_eq!(reply_neighborhood(100..1000, inner.chain(outer)), 76..1024,);
 
         let repeated = [1, 6].into_iter().cycle().take(48);
         let rows = [2, 11].into_iter().chain(repeated);

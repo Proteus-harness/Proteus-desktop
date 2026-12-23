@@ -262,9 +262,11 @@ fn start(id: PaneId, target: Rect, shown: &[Frame]) -> Start {
     // collapsed at that pane's edge; otherwise keep the target rectangle.
     let (cx, cy) = (target.x + target.w / 2., target.y + target.h / 2.);
     let mut from = target;
-    if let Some(parent) = shown.iter().map(|frame| frame.rect).find(|rect| {
-        cx >= rect.x && cx <= rect.x + rect.w && cy >= rect.y && cy <= rect.y + rect.h
-    }) {
+    if let Some(parent) = shown
+        .iter()
+        .map(|frame| frame.rect)
+        .find(|rect| cx >= rect.x && cx <= rect.x + rect.w && cy >= rect.y && cy <= rect.y + rect.h)
+    {
         let near = |a: f32, b: f32| (a - b).abs() < 2.;
         let right = target.x + target.w;
         let bottom = target.y + target.h;

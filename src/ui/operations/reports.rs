@@ -53,9 +53,7 @@ impl Reports {
         self.preview.clear();
         match outcome {
             Ok(report) => {
-                if let Some(attempted) = self
-                    .attempted
-                    .take_if(|q| q.report_id == report.report_id)
+                if let Some(attempted) = self.attempted.take_if(|q| q.report_id == report.report_id)
                     && self.selection == attempted.execution_ids
                 {
                     // Opening a recovered report acknowledges its original

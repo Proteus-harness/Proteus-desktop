@@ -82,7 +82,8 @@ impl DeclarativeView {
                         _ => part.gap_0p5(),
                     })
                     .children(
-                        children.by_ref()
+                        children
+                            .by_ref()
                             .take_while(|(_, child)| !matches!(child, Node::Spacer {}))
                             .map(|item| render(item, Fit::Shrink)),
                     ),

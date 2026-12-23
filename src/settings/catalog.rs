@@ -274,8 +274,19 @@ pub(crate) fn export_page(snapshot: &ConfigBuilderSnapshot, slot: &str) -> Optio
 }
 
 /// Changed built-in sections first, then configured slots in source-key order.
-pub fn changed_pages<'a>(draft: &'a Draft, baseline: &'a Draft) -> impl Iterator<Item = PageId> + 'a {
-    let [mut models, mut modes, mut tools, mut hooks, mut mcp, mut skills, mut packages] = [false; 7];
+pub fn changed_pages<'a>(
+    draft: &'a Draft,
+    baseline: &'a Draft,
+) -> impl Iterator<Item = PageId> + 'a {
+    let [
+        mut models,
+        mut modes,
+        mut tools,
+        mut hooks,
+        mut mcp,
+        mut skills,
+        mut packages,
+    ] = [false; 7];
     let mut slots = BTreeSet::new();
     for edit in draft.edits(baseline) {
         match edit {
@@ -482,7 +493,11 @@ pub struct ToolPlacement<'a>(
 impl<'a> ToolPlacement<'a> {
     pub fn new(snapshot: &'a ConfigBuilderSnapshot) -> Self {
         let mut entries = std::collections::HashMap::new();
-        if snapshot.plugins.iter().all(|plugin| plugin.tool_packs.is_empty()) {
+        if snapshot
+            .plugins
+            .iter()
+            .all(|plugin| plugin.tool_packs.is_empty())
+        {
             return Self(entries);
         }
         entries.reserve(snapshot.tools.len());

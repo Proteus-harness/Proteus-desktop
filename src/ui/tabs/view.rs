@@ -173,7 +173,8 @@ impl Workspace {
 
     /// Scrolls a newly active tab into view in its strip.
     fn sync_tab_strips(&mut self, panes: Vec<&Pane>) {
-        self.space_views.strips
+        self.space_views
+            .strips
             .retain(|id, _| panes.iter().any(|pane| pane.id == *id));
         let now = Instant::now();
         for pane in panes {
