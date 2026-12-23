@@ -72,6 +72,24 @@ fn first_turn_child_errors_and_tool_results_cannot_change_parent_thinking() {
         },
     ));
     assert!(session.thinking());
+    assert_eq!(session.activity().unwrap().text, "Запрос к модели №1");
+    let next = || Event::ModelRequestPrepared {
+        model: ModelRef::new("synthetic", "synthetic"),
+    };
+    assert!(!session.runtime_feedback(&envelope(child, next())));
+    assert_eq!(session.activity().unwrap().text, "Запрос к модели №1");
+    assert!(session.runtime_feedback(&envelope(root, next())));
+    assert_eq!(session.activity().unwrap().text, "Запрос к модели №2");
+    session.runtime_feedback(&envelope(
+        root,
+        Event::HistoryCompactionStarted {
+            reason: None,
+            input_messages: 100,
+            token_estimate: None,
+            trigger_tokens: None,
+        },
+    ));
+    assert_eq!(session.activity().unwrap().text, "Сжимаю историю…");
     session.stream_disconnected("synthetic offline".into());
     assert!(!session.thinking());
 }
@@ -163,11 +181,11 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
         error: None,
     });
     session.feedback.execution(&session.execution);
-    assert_eq!(session.activity().unwrap().text, "Соединение…");
+    assert_eq!(session.activity().unwrap().text, "Работаю…");
     session.feedback.runtime(&Event::ModelRequestPrepared {
         model: ModelRef::new("test", "test"),
     });
-    assert_eq!(session.activity().unwrap().text, "Соединение…");
+    assert_eq!(session.activity().unwrap().text, "Запрос к модели…");
     session.feedback.runtime(&Event::AssistantReasoningDelta {
         text: "summary".into(),
     });
@@ -215,7 +233,7 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
     session
         .transcript
         .reset(vec![tool("read_file", "done"), tool("shell", "done")]);
-    assert_eq!(session.activity().unwrap().text, "Соединение…");
+    assert_eq!(session.activity().unwrap().text, "Готовлю контекст…");
     assert!(session.can_submit(), "a running Core accepts queued drafts");
     session.execution.active.as_mut().unwrap().status = AppRunStatus::CancelRequested;
     session.feedback.execution(&session.execution);
