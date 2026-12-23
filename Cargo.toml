@@ -5,7 +5,7 @@ default-members = [".", "crates/diff", "crates/tabs"]
 exclude = ["vendor/gpui-fast", "vendor/gpui-fast-linux", "vendor/gpui-fast-wgpu", "vendor/gpui-component", "vendor/gpui-base", "vendor/gpui-kit"]
 
 [workspace.dependencies]
-proteus-contracts = { git = "https://github.com/Proteus-harness/Proteus-core.git", rev = "ff5e7a387717cb2b5a049bd44de77ab78d4f89f8" }
+proteus-contracts = { git = "https://github.com/Proteus-harness/Proteus-core.git", rev = "90d2048a9ebfd244d3dd01ddf74b3688fe3a7554" }
 
 [patch.crates-io]
 gpui-fast = { path = "vendor/gpui-fast" }
@@ -19,7 +19,7 @@ gpui-kit = { path = "vendor/gpui-kit" }
 
 [package]
 name = "proteus-native"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 publish = false
 description = "Experimental native GPUI client for the Proteus app server"
