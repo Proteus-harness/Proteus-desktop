@@ -213,31 +213,43 @@ impl Geometry {
             || self.padding != padding;
         if self.range != Some(range) {
             let old = self.range;
-            let cache = self.cache.clone();
-            cache.read(|map| {
-                let rows = range.resident();
-                let estimate = |row| map.lookup(row).map(|(height, _)| px(height as f32));
-                if old.is_some_and(|old| old.start == range.start) {
-                    // The same page can grow or shrink without moving its origin.
-                    // Keep the allocation and fill any newly resident cached facts.
-                    self.heights.resize(range.rows, None);
-                    for (row, height) in rows.zip(&mut self.heights) {
+            let overlap = old.and_then(|old| {
+                let first = old.start.max(range.start);
+                let end = (old.start + self.heights.len()).min(range.resident().end);
+                (first < end).then(|| (first - old.start..end - old.start, first - range.start))
+            });
+            if self.heights.len() < range.rows {
+                self.heights.resize(range.rows, None);
+            }
+            let retained = if let Some((source, destination)) = overlap {
+                let end = destination + source.len();
+                self.heights.copy_within(source, destination);
+                destination..end
+            } else {
+                0..0
+            };
+            self.heights.truncate(range.rows);
+            self.heights[..retained.start].fill(None);
+            self.heights[retained.end..].fill(None);
+            if old.is_none_or(|old| old.start != range.start)
+                && self.heights.len() < self.heights.capacity() / 4
+            {
+                self.heights.shrink_to_fit();
+            }
+            // Local scalars win over cold facts. Seek once for the holes
+            // only, rather than walking cached spans for retained rows at
+            // either edge of a shifted page.
+            if let Some(first) = self.heights.iter().position(Option::is_none) {
+                let last = self.heights.iter().rposition(Option::is_none).unwrap();
+                self.cache.read(|map| {
+                    let facts = map.cached_facts_from(range.start + first);
+                    for (height, fact) in self.heights[first..=last].iter_mut().zip(facts) {
                         if height.is_none() {
-                            *height = estimate(row);
+                            *height = fact.map(|value| px(value as f32));
                         }
                     }
-                } else {
-                    self.heights = rows
-                        .map(|row| {
-                            old.and_then(|old| row.checked_sub(old.start))
-                                .and_then(|ix| self.heights.get(ix))
-                                .copied()
-                                .flatten()
-                                .or_else(|| estimate(row))
-                        })
-                        .collect();
-                }
-            });
+                });
+            }
             // A remounted cached row still waits for native layout before a
             // fractional seek can use it. Scalars do not keep widgets alive.
             self.stale.clear();
@@ -475,8 +487,7 @@ impl Geometry {
             self.stale[affected.start - range.start..affected.end - range.start].fill(true);
             None
         };
-        self.cache
-            .mutate(protected, 2, |map, _| map.invalidate(rows));
+        self.cache.invalidate_document(protected, rows);
         let damage = match previous_revision {
             None => HistoryDamage::Resident,
             Some(revision) if revision != self.cache.revision() => HistoryDamage::Document,
@@ -487,10 +498,7 @@ impl Geometry {
     }
 
     pub fn rebase(&mut self, keep_prefix: Option<usize>) {
-        let total = self.cache.read(|map| map.total_rows());
-        self.cache.mutate(0..0, 2, |map, _| {
-            map.rebase(keep_prefix.unwrap_or(0), total)
-        });
+        self.cache.rebase(keep_prefix.unwrap_or(0));
         self.range = None;
         // With no previous range the next nonempty layout rebuilds both
         // buffers. A parked chat need not own their obsolete allocations.
@@ -541,47 +549,166 @@ impl Geometry {
                     fraction: fraction as f32,
                 });
         }
-        let mut pixel = self.mapping.convert(value, true).max(0.);
-        let mut step = |ix, height: Pixels| {
-            let height = f64::from(f32::from(height));
-            if pixel < height {
-                Some(super::ScrollTarget {
-                    row: range.start + ix,
-                    fraction: (pixel / height) as f32,
-                })
-            } else {
-                pixel -= height;
-                None
-            }
-        };
-        let heights = &self.heights[..range.rows];
-        for (ix, height) in heights.iter().enumerate() {
-            let Some(height) = *height else {
-                // Only a missing resident height needs the global map.
-                // Seek once and walk its estimates for the rest of this page.
-                return self.cache.read(|map| {
-                    let estimates = map
-                        .estimates_from(range.start + ix)
-                        .map(|height| px(height as f32))
-                        .chain(std::iter::repeat(UNKNOWN_ROW_HEIGHT));
-                    heights[ix..].iter().zip(estimates).enumerate().find_map(
-                        |(offset, (measured, estimate))| {
-                            step(ix + offset, measured.unwrap_or(estimate))
-                        },
-                    )
-                });
-            };
-            if let Some(target) = step(ix, height) {
-                return Some(target);
-            }
+        let pixel = self.mapping.convert(value, true).max(0.);
+        if range.at_tail()
+            && self
+                .prefix
+                .last()
+                .is_some_and(|&end| self.mapping.right.pixel > end && pixel >= end)
+        {
+            // Status and retained blank space are native list pixels, but
+            // aren't transcript rows. Match the bottom-thumb endpoint rather
+            // than making the caller guess an older row from a pixel average.
+            return Some(super::ScrollTarget {
+                row: range.total,
+                fraction: 0.,
+            });
         }
-        None
+        // Use the same geometry as forward mapping. Walking from the
+        // resident head repeats work on every thumb movement and rounds
+        // coarse estimates differently from the already-built prefix.
+        // Right bias skips folded rows with identical cumulative heights.
+        let end = self.prefix.partition_point(|&offset| offset <= pixel);
+        let from = *self.prefix.get(end.checked_sub(1)?)?;
+        let to = *self.prefix.get(end)?;
+        Some(super::ScrollTarget {
+            row: range.start + end - 1,
+            fraction: ((pixel - from) / (to - from)) as f32,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn thumb_in_a_tall_live_footer_does_not_guess_an_archived_row() {
+        let total = 50_000;
+        let mut geometry = Geometry {
+            cache: super::super::height_cache::HeightCache::new(total, 10.),
+            range: Some(HistoryRange { start: total - 100, rows: 100, total }),
+            heights: vec![None; 100],
+            viewport: px(300.),
+            tail: px(1500.),
+            max: px(501_200.),
+            ..Default::default()
+        };
+        geometry.rebuild();
+        // Scroll the last message normally, including its fractional position.
+        let row = geometry.target(px(499_995.)).unwrap();
+        assert_eq!(row.row, total - 1);
+        assert!((row.fraction - 0.5).abs() < 0.000_01);
+        for offset in [500_000., 500_250., 501_199.] {
+            let target = geometry.target(px(offset)).expect("live tail endpoint");
+            assert_eq!((target.row, target.fraction), (total, 0.));
+        }
+        // The identical physical region is a real off-page target when
+        // the resident window no longer reaches the live end.
+        geometry.range = Some(HistoryRange { start: total - 200, rows: 100, total });
+        geometry.prefix_dirty = true;
+        geometry.rebuild();
+        let row = geometry.target(px(499_655.)).unwrap();
+        assert!(row.row >= total - 100 && row.row < total);
+    }
+
+    #[::core::prelude::v1::test]
+    fn shifted_resident_page_keeps_local_heights_and_restores_only_cached_facts() {
+        let cache = super::super::height_cache::HeightCache::new(100, 54.);
+        cache.mutate(10..20, 10, |map, allowed| {
+            for (row, height) in [(11, 31.), (12, 0.), (15, 95.), (17, 80.)] {
+                map.set_limited(row, height, allowed, 10..20);
+            }
+            map.invalidate(17..18);
+        });
+        let mut geometry = Geometry {
+            cache,
+            range: Some(HistoryRange {
+                start: 13,
+                rows: 3,
+                total: 100,
+            }),
+            heights: vec![Some(px(19.)), None, Some(px(71.))],
+            ..Default::default()
+        };
+        let list = ListState::new(9, gpui_kit::ListAlignment::Top, px(400.));
+        geometry.refresh(
+            &list,
+            HistoryRange {
+                start: 11,
+                rows: 8,
+                total: 100,
+            },
+            px(1000.),
+            px(0.),
+            std::iter::empty(),
+        );
+        assert_eq!(
+            geometry.heights,
+            vec![
+                Some(px(31.)),
+                Some(px(0.)),
+                Some(px(19.)),
+                None,
+                Some(px(71.)),
+                None,
+                Some(px(80.)),
+                None,
+            ]
+        );
+        assert_eq!(geometry.stale, vec![true; 8]);
+
+        // The document can grow before the height map sees the new rows.
+        geometry.refresh(
+            &list,
+            HistoryRange {
+                start: 99,
+                rows: 4,
+                total: 103,
+            },
+            px(1000.),
+            px(0.),
+            std::iter::empty(),
+        );
+        assert_eq!(geometry.heights, vec![None; 4]);
+        assert_eq!(geometry.stale, vec![true; 4]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn thumb_target_reuses_the_resident_geometry_across_folded_boundaries() {
+        use super::super::height_cache::HeightCache;
+
+        let total = 50_000;
+        let row = 30_000;
+        // A coarse estimate can be more precise than a native Pixels value.
+        let prior = 1.000_000_04;
+        let mut geometry = Geometry {
+            cache: HeightCache::new(total, prior),
+            range: Some(HistoryRange {
+                start: 0,
+                rows: total,
+                total,
+            }),
+            heights: vec![None; total],
+            max: px((total - 2) as f32),
+            ..Default::default()
+        };
+        geometry.heights[row..row + 2].fill(Some(px(0.)));
+        geometry.rebuild();
+        let at = |track| geometry.target(px(track)).unwrap();
+        // The scroll track's inverse consumes the same prefix used to draw
+        // it. The folded rows have no pixel interval and must be skipped.
+        let before = at(row as f32 - 0.5);
+        let boundary = at(row as f32);
+        let after = at(row as f32 + 0.5);
+        assert_eq!(before.row, row - 1);
+        assert!((before.fraction - 0.5).abs() < 0.000_01);
+        assert_eq!(boundary.row, row + 2);
+        assert!(boundary.fraction.abs() < 0.000_01);
+        assert_eq!(after.row, row + 2);
+        assert!((after.fraction - 0.5).abs() < 0.000_01);
+        assert!(geometry.target(geometry.max).is_none());
+    }
 
     #[test]
     fn pixel_mapping_is_reversible_and_preserves_both_edges_and_anchor() {
@@ -679,6 +806,45 @@ mod tests {
                 >= 250
         );
         assert_eq!(geometry.heights.len(), 200);
+    }
+
+    #[::core::prelude::v1::test]
+    fn same_origin_growth_preserves_local_scalars_and_backfills_sparse_facts() {
+        let start = 40_000;
+        let rows = 4_096;
+        let total = 50_000;
+        let cache = super::super::height_cache::HeightCache::new(total, 54.);
+        cache.mutate(start..start + rows, 20, |map, allowed| {
+            for (row, height) in [(2, 51.), (7, 0.), (rows - 1, 67.)] {
+                map.set_limited(start + row, height, allowed, start..start + rows);
+            }
+            map.invalidate(start + 7..start + 8);
+        });
+        let mut geometry = Geometry {
+            cache,
+            range: Some(HistoryRange {
+                start,
+                rows: 4,
+                total,
+            }),
+            heights: vec![Some(px(30.)), None, Some(px(12.)), None],
+            ..Default::default()
+        };
+        let list = ListState::new(rows + 1, gpui_kit::ListAlignment::Top, px(400.));
+        geometry.refresh(
+            &list,
+            HistoryRange { start, rows, total },
+            px(300_000.),
+            px(0.),
+            std::iter::empty(),
+        );
+        assert_eq!(geometry.heights[0], Some(px(30.)));
+        assert_eq!(geometry.heights[1], None);
+        assert_eq!(geometry.heights[2], Some(px(12.)));
+        assert_eq!(geometry.heights[7], Some(px(0.)));
+        assert_eq!(geometry.heights[rows / 2], None);
+        assert_eq!(geometry.heights[rows - 1], Some(px(67.)));
+        assert_eq!(geometry.measured_height(start + 7), None);
     }
 
     #[test]

@@ -26,9 +26,10 @@ VALUE_OPTIONS = BUILD_OUTPUT_OPTIONS | {"--jobs", "--package", "--test"}
 # These flags take no value and do not change which packages or tests Cargo runs.
 CARGO_BUILD_FLAGS = frozenset({
     "--timings", "--future-incompat-report", "--locked", "--frozen", "--offline",
+    "--no-fail-fast",
     "-q", "--quiet", "-v", "-vv", "--verbose", "-r", "--release",
 })
-HEADLESS_FLAGS = {"--lib", "--doc", "--no-run", "--no-fail-fast"}
+HEADLESS_FLAGS = {"--lib", "--doc", "--no-run"}
 
 
 def valid_jobs(value):

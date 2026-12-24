@@ -126,6 +126,7 @@ impl Transcript {
         let mut entries = Vec::with_capacity(messages.len());
         let first_key = self.reserve_keys(messages.len());
         let mut local_rows = old;
+        let mut clock_lookups = 0;
         for (index, message) in messages.into_iter().enumerate() {
             let role = role_of(&message.role);
             let reused = match wire_identity(&message, role) {
@@ -156,7 +157,23 @@ impl Transcript {
             );
             entry.time = entry.time.or_else(|| match reused {
                 Some((_, time)) => time,
-                None => local_time_of(&mut local_rows, &entry),
+                None => {
+                    // Most snapshots need at most a few optimistic clocks.
+                    // When an import supplies many untimed rows, find the
+                    // first possible old clock once instead of rescanning a
+                    // settled history behind each missing identity.
+                    if clock_lookups < 5 {
+                        if clock_lookups == 4 {
+                            let start = local_rows
+                                .iter()
+                                .position(has_provisional_clock)
+                                .unwrap_or(local_rows.len());
+                            local_rows = &local_rows[start..];
+                        }
+                        clock_lookups += 1;
+                    }
+                    local_time_of(&mut local_rows, &entry)
+                }
             });
             entries.push(entry);
         }
@@ -808,11 +825,15 @@ fn snapshot_changes(
     (logical, display, structural)
 }
 
+fn has_provisional_clock(row: &Entry) -> bool {
+    row.message_id.is_none() && row.time.is_some()
+}
+
 fn local_time_of(old: &mut &[Entry], entry: &Entry) -> Option<i64> {
     // A suffix with no provisional timestamps cannot serve any lookup in this
     // reset. Forget it once, without indexing or hashing message bodies.
     while let Some((last, rest)) = old.split_last() {
-        if last.message_id.is_none() && last.time.is_some() {
+        if has_provisional_clock(last) {
             break;
         }
         *old = rest;
@@ -820,10 +841,9 @@ fn local_time_of(old: &mut &[Entry], entry: &Entry) -> Option<i64> {
     old.iter()
         .rev()
         .find(|before| {
-            before.message_id.is_none()
+            has_provisional_clock(before)
                 && before.role == entry.role
                 && before.text == entry.text
-                && before.time.is_some()
                 && before.images == entry.images
         })
         .and_then(|before| before.time)
@@ -916,7 +936,9 @@ fn same_row_without_metrics(before: &Entry, after: &Entry) -> bool {
         && match (&before.subagent, &after.subagent) {
             (None, None) => true,
             (Some(a), Some(b)) => {
-                a.status == b.status
+                a.role == b.role
+                    && a.description == b.description
+                    && a.status == b.status
                     && a.session == b.session
                     && a.iterations == b.iterations
                     && a.tools.len() == b.tools.len()
@@ -927,6 +949,9 @@ fn same_row_without_metrics(before: &Entry, after: &Entry) -> bool {
 }
 
 fn same_tool(a: &AppTranscriptTool, b: &AppTranscriptTool) -> bool {
+    if std::ptr::eq(a, b) {
+        return true;
+    }
     a.call_id == b.call_id
         // The name selects the header and the details renderer independently
         // of the call identity preserved across snapshots.
@@ -940,6 +965,8 @@ fn same_tool(a: &AppTranscriptTool, b: &AppTranscriptTool) -> bool {
         // or status. Compare only the compact reserved fields, not large raw
         // result metadata on every unchanged snapshot row.
         && ["tool", "child_thread_id", "subagent_session"].iter().all(|key| a.metadata.get(*key) == b.metadata.get(*key))
+        // Headers and expanded arguments read the same effective-or-raw source.
+        && tool_args(a) == tool_args(b)
 }
 
 mod cache;

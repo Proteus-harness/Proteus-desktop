@@ -115,6 +115,15 @@ pub(crate) struct Envelope {
 /// Deliberately not Clone: competing consumers would steal each other's events.
 pub struct EventReceiver(pub(crate) async_channel::Receiver<Envelope>);
 
+impl Drop for EventReceiver {
+    fn drop(&mut self) {
+        // This is the only event consumer. Closing the channel alone leaves
+        // unread events and byte permits alive while the client owns its sender.
+        self.0.close();
+        while self.0.try_recv().is_ok() {}
+    }
+}
+
 impl EventReceiver {
     pub async fn recv(&self) -> Result<Event, async_channel::RecvError> {
         self.0.recv().await.map(|envelope| envelope.event)
@@ -127,6 +136,38 @@ impl EventReceiver {
     }
     pub fn is_closed(&self) -> bool {
         self.0.is_closed()
+    }
+}
+
+#[cfg(test)]
+mod event_lifetime_tests {
+    use super::*;
+
+    #[test]
+    fn dropping_the_event_consumer_releases_queued_payloads_and_budget() {
+        let (sender, queue) = async_channel::bounded(2);
+        let events = EventReceiver(queue);
+        let budget = Budget::new();
+        let bytes = 256 * 1024;
+        let limit = bytes * 2;
+        for _ in 0..2 {
+            assert!(
+                sender
+                    .try_send(Envelope {
+                        event: Event::Notification {
+                            method: "delta".into(),
+                            params: Value::String("x".repeat(bytes)),
+                        },
+                        _permit: budget.reserve(bytes, limit).unwrap(),
+                    })
+                    .is_ok()
+            );
+        }
+        assert_eq!(sender.len(), 2);
+        drop(events);
+        assert!(sender.is_closed());
+        assert_eq!(sender.len(), 0);
+        assert!(budget.reserve(limit, limit).is_ok());
     }
 }
 

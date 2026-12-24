@@ -17,7 +17,7 @@ def portable_destination(ordinary=Path("build/Proteus"), *, forge):
 
 def desktop_compatibility(native):
     """Capture protocol and features from the same Desktop source read."""
-    source = (native / "src/declarative/protocol/advertised.rs").read_text()
+    source = (native / "src/declarative/protocol/advertised.rs").read_text(encoding="utf-8")
     protocol = re.search(r"^[ \t]*pub const PROTOCOL: u32 = (\d+);", source, re.M)
     if not protocol:
         raise SystemExit("Cannot determine Desktop extension protocol")
@@ -141,7 +141,7 @@ def require_extensions(directory, *, hint, path=None, native=None, bundled=False
     def read_manifests():
         for manifest in manifests:
             try:
-                spec = json.loads(manifest.read_text())
+                spec = json.loads(manifest.read_text(encoding="utf-8"))
                 if not isinstance(spec, dict):
                     raise ValueError("manifest must be a JSON object")
             except (OSError, ValueError) as error:
@@ -187,7 +187,7 @@ def binary_paths(stage, *, include_bin=True):
         if manifest.resolve() != manifest:
             raise SystemExit(f"Unexpected linked extension manifest: {manifest}")
         try:
-            command = json.loads(manifest.read_text())["command"]
+            command = json.loads(manifest.read_text(encoding="utf-8"))["command"]
             validate_command(command, manifest)
             relative = Path(command[0])
             if not relative.parts or relative.is_absolute() or ".." in relative.parts:
@@ -209,7 +209,7 @@ def require_modules(base, *, path=None):
         raise SystemExit(f"No ready module metadata in {base / 'share/modules'}. {hint}")
     for manifest in manifests:
         try:
-            command = json.loads(manifest.read_text())["command"]
+            command = json.loads(manifest.read_text(encoding="utf-8"))["command"]
             validate_command(command, manifest)
             if find_executable(command[0], cwd=base, path=path) is None:
                 raise ValueError(f"missing executable {command[0]}")

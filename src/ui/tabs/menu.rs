@@ -65,40 +65,30 @@ impl TabMenu {
         workspace: &WeakEntity<Workspace>,
         cx: &App,
     ) -> PopupMenu {
-        let item = |label: &'static str,
-                    enabled: bool,
-                    run: fn(&mut Workspace, &str, PaneId, &mut Window, &mut Context<Workspace>)| {
-            let (workspace, id, pane) = (workspace.clone(), self.id.clone(), self.pane);
-            PopupMenuItem::new(label)
-                .disabled(!enabled)
-                .on_click(move |_, window, cx| {
-                    workspace
-                        .update(cx, |this, cx| run(this, &id, pane, window, cx))
-                        .ok();
-                })
-        };
         let space = workspace
             .read_with(cx, |this, _| {
                 this.spaces.active_root().map(SharedString::from)
             })
             .ok()
             .flatten();
-        let close_group = |label: &'static str, enabled: bool, close: fn(&mut TabLayout, &str)| {
+        let item = |label: &'static str,
+                    enabled: bool,
+                    run: fn(&mut Workspace, &str, PaneId, &mut Window, &mut Context<Workspace>)| {
             let (workspace, id, pane, space) =
                 (workspace.clone(), self.id.clone(), self.pane, space.clone());
             PopupMenuItem::new(label)
                 .disabled(!enabled)
                 .on_click(move |_, window, cx| {
                     let _ = workspace.update(cx, |this, cx| {
-                        // The strip can outlive a move or a switch of saved area.
-                        // A bulk action must not follow the anchor into that area.
+                        // A menu is attached to the strip it was opened
+                        // from. The same saved ID and pane number may appear
+                        // after switching areas; don't act on that copy.
                         if this.spaces.active_root() != space.as_ref().map(SharedString::as_str)
                             || this.layout.pane_of(&id) != Some(pane)
                         {
                             return;
                         }
-                        this.update_tabs(cx, |tabs| close(tabs, &id));
-                        this.focus_active(window, cx);
+                        run(this, &id, pane, window, cx);
                     });
                 })
         };
@@ -116,16 +106,14 @@ impl TabMenu {
         .item(item("Закрыть", true, |this, id, _, window, cx| {
             this.close_tab(id, window, cx)
         }))
-        .item(close_group(
-            "Закрыть другие",
-            self.has_others,
-            TabLayout::close_others,
-        ))
-        .item(close_group(
-            "Закрыть справа",
-            self.has_right,
-            TabLayout::close_right,
-        ))
+        .item(item("Закрыть другие", self.has_others, |this, id, _, window, cx| {
+            this.update_tabs(cx, |tabs| tabs.close_others(id));
+            this.focus_active(window, cx);
+        }))
+        .item(item("Закрыть справа", self.has_right, |this, id, _, window, cx| {
+            this.update_tabs(cx, |tabs| tabs.close_right(id));
+            this.focus_active(window, cx);
+        }))
         .separator()
         .item(item(
             "Переместить в новое окно",

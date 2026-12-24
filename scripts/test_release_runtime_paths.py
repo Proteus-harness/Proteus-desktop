@@ -36,6 +36,32 @@ class ReadyTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+    def test_ready_manifests_use_utf8_independent_of_packager_locale(self):
+        extension = package(self.root)
+        module = package(self.root, "share/modules", "module.json")
+        for folder, name, command in (
+            (extension, "extension.json", "bin/sample"),
+            (module, "module.json", "bin/sample"),
+        ):
+            worker_root = folder if folder == extension else self.root
+            binary(worker_root / command)
+            (folder / name).write_text(json.dumps({"command": [command], "description": "échantillon"}, ensure_ascii=False), encoding="utf-8")
+
+        program = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import runtime_paths
+root = Path(sys.argv[2])
+runtime_paths.require_extensions(root / "share/extensions", hint="fixture")
+runtime_paths.require_modules(root)
+assert [path.name for path in runtime_paths.binary_paths(root, include_bin=False)] == ["sample"]
+"""
+        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        run = subprocess.run([sys.executable, "-c", program, str(HERE.resolve()), str(self.root)],
+                             env=env, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr.decode("ascii", errors="replace"))
+
     def test_missing_extensions_fail_with_actionable_hint(self):
         with self.assertRaisesRegex(SystemExit, "explicit build"):
             runtime.require_extensions(self.root, hint="explicit build")

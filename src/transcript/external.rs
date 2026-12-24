@@ -3,25 +3,59 @@ use super::{Change, Entry, Role, Transcript};
 use crate::agents::codex::{Item, ItemKind};
 use proteus_contracts::app_protocol::AppTranscriptTool;
 use serde_json::Value;
-use std::{borrow::Cow, collections::HashSet, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 const MAX_DELTA_TEXT: usize = 128 * 1024;
+
+struct OlderPage<'a> {
+    start: usize,
+    remaining: usize,
+    key_cutoff: Option<u64>,
+    resident: &'a mut Option<HashSet<u64>>,
+}
 
 impl Transcript {
     pub(crate) fn external_upsert(&mut self, item: Item) -> Change {
         self.upsert_item(item, None)
     }
 
-    fn upsert_item(&mut self, item: Item, older: Option<(usize, usize)>) -> Change {
+    fn upsert_item(&mut self, item: Item, mut older: Option<OlderPage<'_>>) -> Change {
         let identity = (item.turn_id, item.id);
-        let existing = self.external_index(&identity.0, &identity.1);
-        if let Some((start, remaining)) = older {
-            if existing.is_some_and(|index| index < start) {
+        let existing = if let Some(key) = self.external_key(&identity.0, &identity.1) {
+            if let Some(index) = self.guess_external_index(key) {
+                Some(index)
+            } else if let Some(page) = older.as_mut()
+                && page.key_cutoff.is_some_and(|cutoff| key <= cutoff)
+            {
+                // A large archive can have newer keys at the front. A
+                // replay only needs membership in the already-resident rows.
+                let resident = page.resident.get_or_insert_with(|| {
+                    self.entries[..page.start].iter().map(|row| row.key).collect()
+                });
+                if resident.contains(&key) {
+                    return Change::None;
+                }
+                self.entries[page.start..]
+                    .iter()
+                    .rposition(|row| row.key == key)
+                    .map(|row| page.start + row)
+            } else {
+                self.entries.iter().rposition(|row| row.key == key)
+            }
+        } else {
+            None
+        };
+        if let Some(page) = older {
+            if existing.is_some_and(|index| index < page.start) {
                 return Change::None;
             }
             // Only reserve on the first new row. Full overlap stays a no-op.
-            if self.entries.len() == start {
-                self.entries.reserve_exact(remaining);
+            if self.entries.len() == page.start {
+                self.entries.reserve_exact(page.remaining);
             }
         }
         let streaming = matches!(item.status.as_str(), "inProgress" | "running");
@@ -110,12 +144,16 @@ impl Transcript {
         &mut self,
         turn: impl Into<String>,
         id: impl Into<String>,
-        delta: String,
+        mut delta: String,
         reasoning: bool,
         tool: bool,
     ) -> Change {
         let identity = (turn.into(), id.into());
         let Some(index) = self.external_index(&identity.0, &identity.1) else {
+            // A delta can be the first event after opening or resuming.
+            // Its provisional row has the same limit as an existing row;
+            // a later canonical item can still supply the complete text.
+            delta.truncate(delta.floor_char_boundary(MAX_DELTA_TEXT));
             let (turn_id, id) = identity;
             return self.external_upsert(Item {
                 id,
@@ -150,10 +188,7 @@ impl Transcript {
         } else {
             entry.text.len()
         };
-        let mut end = delta.len().min(MAX_DELTA_TEXT.saturating_sub(current));
-        while !delta.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = delta.floor_char_boundary(MAX_DELTA_TEXT.saturating_sub(current));
         if end == 0 {
             return Change::None;
         }
@@ -235,6 +270,33 @@ impl Transcript {
             .iter()
             .find(|(_, entry)| **entry == key)
             .map(|((turn, item), _)| (turn.as_ref(), item.as_ref()))
+    }
+
+    /// Lazy reverse index for a click-time walk of the displayed Codex transcript.
+    pub(crate) fn external_identity_reader<'a>(
+        &'a self,
+    ) -> impl FnMut(u64) -> Option<(&'a str, &'a str)> + 'a {
+        let mut direct = 32;
+        let mut indexed = None;
+        move |key| {
+            // Most turns end after a few resident entries; do not allocate
+            // a map just to copy those. A long turn scans the borrowed IDs
+            // once instead of reverse-searching the map for every row.
+            if direct > 0 {
+                direct -= 1;
+                return self.external_identity(key);
+            }
+            indexed
+                .get_or_insert_with(|| {
+                    let mut by_key = HashMap::with_capacity(self.external_ids.len());
+                    for ((turn, item), &key) in &self.external_ids {
+                        by_key.entry(key).or_insert((turn.as_ref(), item.as_ref()));
+                    }
+                    by_key
+                })
+                .get(&key)
+                .copied()
+        }
     }
 
     /// Items already represented through this row, excluding newer resident rows.
@@ -330,24 +392,27 @@ impl Transcript {
         }
     }
 
-    fn external_index(&self, turn: &str, item: &str) -> Option<usize> {
+    fn external_key(&self, turn: &str, item: &str) -> Option<u64> {
         // The map owns its keys. Immutable lookup can borrow the event IDs.
-        let key = self
-            .external_ids
-            .get(&(Cow::Borrowed(turn), Cow::Borrowed(item)))?;
-        // Codex items own unique keys. The live tail usually has consecutive
-        // keys, but archive prepends, removals and shared allocation leave gaps
-        // or move newer keys to the front. Verify the row before using the guess.
+        self.external_ids
+            .get(&(Cow::Borrowed(turn), Cow::Borrowed(item)))
+            .copied()
+    }
+
+    fn external_index(&self, turn: &str, item: &str) -> Option<usize> {
+        let key = self.external_key(turn, item)?;
+        self.guess_external_index(key)
+            .or_else(|| self.entries.iter().rposition(|row| row.key == key))
+    }
+
+    fn guess_external_index(&self, key: u64) -> Option<usize> {
+        // The live tail usually has consecutive keys. Verify the slot before
+        // using the guess: archive prepends and removals change positions.
         let rows = self.entries.len();
         let newest = self.entries.last()?.key;
-        if let Some(distance) = newest.checked_sub(*key)
-            && let Ok(distance) = usize::try_from(distance)
-            && let Some(index) = (rows - 1).checked_sub(distance)
-            && self.entries[index].key == *key
-        {
-            return Some(index);
-        }
-        self.entries.iter().rposition(|row| row.key == *key)
+        let distance = usize::try_from(newest.checked_sub(key)?).ok()?;
+        let index = (rows - 1).checked_sub(distance)?;
+        (self.entries[index].key == key).then_some(index)
     }
 
     pub(crate) fn external_prepend(&mut self, items: Vec<Item>) -> Change {
@@ -355,17 +420,33 @@ impl Transcript {
         // Fold into a suffix in the existing window. A stale page cannot
         // update resident rows, but duplicates within the page still reconcile.
         let count = items.len();
+        // Keys allocated during this prepend belong to the new suffix, not
+        // to the resident set. The set is only built on a failed direct guess.
+        let key_cutoff = (old_count >= 128 && count >= 8)
+            .then(|| self.next_key.load(std::sync::atomic::Ordering::Relaxed));
+        let mut resident = None;
         for (index, item) in items.into_iter().enumerate() {
-            self.upsert_item(item, Some((old_count, count - index)));
+            self.upsert_item(
+                item,
+                Some(OlderPage {
+                    start: old_count,
+                    remaining: count - index,
+                    key_cutoff,
+                    resident: &mut resident,
+                }),
+            );
         }
         let inserted = self.entries.len() - old_count;
         if inserted == 0 {
             return Change::None;
         }
-        // Identities map to stable keys, not positions. Move the page once
-        // and release any excess reservation for duplicate rows.
+        // Identities map to stable keys, not positions. Move the page once.
+        // Keep up to one incoming page of spare room: the reader will trim
+        // the far edge next, and a short page must not undo the reservation
+        // that normally serves the next full page.
         self.entries.rotate_right(inserted);
-        self.entries.shrink_to_fit();
+        self.entries
+            .shrink_to(self.entries.len().saturating_add(count));
         Change::Spliced {
             start: 0,
             removed: 0,
@@ -424,6 +505,71 @@ mod tests {
         assert_eq!(transcript.external_index("t", "d"), Some(3));
         assert_eq!(transcript.external_index("t", "c"), None);
     }
+    #[test]
+    fn codex_short_older_pages_keep_room_for_the_next_full_page() {
+        let mut transcript = Transcript::default();
+        let add = |start: usize, count: usize| {
+            (start..start + count)
+                .map(|n| item(&n.to_string(), "long-session", &n.to_string(), true))
+                .collect::<Vec<_>>()
+        };
+        transcript.external_prepend(add(48_000, 200));
+        let mut start = 48_000;
+        let mut warm_capacity = None;
+        let mut capacity_changes = 0;
+        for count in [100, 50].into_iter().cycle().take(120) {
+            start -= count;
+            assert_eq!(
+                transcript.external_prepend(add(start, count)),
+                Change::Spliced {
+                    start: 0,
+                    removed: 0,
+                    inserted: count,
+                }
+            );
+            transcript.remove(200..200 + count);
+            transcript.external_prune();
+            let capacity = transcript.entries.capacity();
+            if warm_capacity
+                .replace(capacity)
+                .is_some_and(|previous| previous != capacity)
+            {
+                capacity_changes += 1;
+            }
+            assert!(capacity <= 300, "only one full page of spare rows");
+            assert_eq!(transcript.entries().len(), 200);
+            assert_eq!(transcript.entries()[0].text.as_ref(), start.to_string());
+            assert_eq!(
+                transcript.entries()[199].text.as_ref(),
+                (start + 199).to_string()
+            );
+            assert_eq!(transcript.external_ids.len(), 200);
+        }
+        assert_eq!(capacity_changes, 0);
+    }
+
+    #[test]
+    fn copied_long_codex_turn_resolves_borrowed_identities_in_display_order() {
+        let mut transcript = Transcript::default();
+        for n in 0..512 {
+            transcript.external_upsert(item(&format!("item:{n}"), "opaque:turn", "answer", true));
+        }
+        transcript.external_prepend(vec![item("older", "earlier:turn", "older answer", true)]);
+        transcript.external_remove("opaque:turn", "item:11");
+        let mut lookup = transcript.external_identity_reader();
+        let found: Vec<_> = transcript
+            .entries()
+            .iter()
+            .rev()
+            .map(|row| lookup(row.key))
+            .collect();
+        assert_eq!(found[0], Some(("opaque:turn", "item:511")));
+        assert_eq!(found[found.len() - 1], Some(("earlier:turn", "older")));
+        assert_eq!(found.iter().filter(|entry| entry.is_none()).count(), 0);
+        assert!(!found.contains(&Some(("opaque:turn", "item:11"))));
+        assert_eq!(lookup(u64::MAX), None);
+    }
+
     #[::core::prelude::v1::test]
     fn external_item_set_follows_the_display_slice_not_key_or_map_order() {
         let mut transcript = Transcript::default();
@@ -455,6 +601,73 @@ mod tests {
             &transcript.entries()[0].text
         ));
     }
+    #[::core::prelude::v1::test]
+    fn oversized_first_delta_uses_same_utf8_budget_as_an_existing_row() {
+        let mut source = "x".repeat(MAX_DELTA_TEXT - 1);
+        source.push_str("я");
+        source.push_str(&"more".repeat(MAX_DELTA_TEXT));
+        for (reasoning, tool, role) in [
+            (false, false, Role::Assistant),
+            (true, false, Role::Reasoning),
+            (false, true, Role::System),
+        ] {
+            let mut transcript = Transcript::default();
+            assert_eq!(
+                transcript.external_delta("turn", "item", source.clone(), reasoning, tool),
+                Change::Pushed
+            );
+            let entry = &transcript.entries()[0];
+            let key = entry.key;
+            assert_eq!(entry.role, role);
+            assert!(entry.streaming);
+            let provisional = entry
+                .tool
+                .as_ref()
+                .and_then(|tool| tool.result.as_deref())
+                .unwrap_or(&entry.text);
+            assert_eq!(provisional.len(), MAX_DELTA_TEXT - 1);
+            assert_eq!(provisional, &source[..MAX_DELTA_TEXT - 1]);
+            assert_eq!(
+                transcript.external_delta("turn", "item", "я".into(), reasoning, tool),
+                Change::None
+            );
+            let kind = if tool {
+                ItemKind::Tool {
+                    name: "Canonical".into(),
+                    input: Value::Null,
+                    output: source.clone(),
+                }
+            } else if reasoning {
+                ItemKind::Reasoning {
+                    text: source.clone(),
+                }
+            } else {
+                ItemKind::Assistant {
+                    text: source.clone(),
+                }
+            };
+            assert_eq!(
+                transcript.external_upsert(Item {
+                    id: "item".into(),
+                    turn_id: "turn".into(),
+                    status: "completed".into(),
+                    timestamp_ms: None,
+                    kind,
+                }),
+                Change::Updated(0)
+            );
+            let entry = &transcript.entries()[0];
+            assert_eq!(entry.key, key);
+            assert!(!entry.streaming);
+            let completed = entry
+                .tool
+                .as_ref()
+                .and_then(|tool| tool.result.as_deref())
+                .unwrap_or(&entry.text);
+            assert_eq!(completed, source);
+        }
+    }
+
     #[::core::prelude::v1::test]
     fn first_tool_fragment_reuses_only_the_kept_bytes() {
         for placeholder in [false, true] {

@@ -21,6 +21,15 @@ pub(crate) fn saved_then_rest<'a, T: Copy, U>(
     // Avoid a fresh catalog scan for every preference and every remaining
     // ID. Tiny lists are cheaper to scan than to hash.
     if known.size_hint().1.is_none_or(|n| n > 32) || saved.len() > 32 {
+        if saved.is_empty() {
+            // With no overrides, only first discovery matters. Project it
+            // immediately instead of building a row index and scanning again.
+            let mut seen = std::collections::HashSet::with_capacity(known.size_hint().0);
+            return known
+                .filter(|row| seen.insert(id(*row)))
+                .filter_map(project)
+                .collect();
+        }
         let mut first = std::collections::HashMap::with_capacity(known.size_hint().0);
         for row in known.clone() {
             first.entry(id(row)).or_insert((row, false));
@@ -125,6 +134,29 @@ mod tests {
                 .filter(|i| i % 2 == 0)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn unpinned_catalog_projects_first_discoveries_without_a_second_identity_pass() {
+        use std::cell::Cell;
+
+        // No saved order, and the second identity falls out of sorted order.
+        let known: Vec<_> = (0..8_192)
+            .map(|row| (format!("id-{:04}", 4_095 - row % 4_096), row))
+            .collect();
+        let identity_reads = Cell::new(0);
+        let result = saved_then_rest(
+            &[],
+            known.iter(),
+            |row| {
+                identity_reads.set(identity_reads.get() + 1);
+                row.0.as_str()
+            },
+            // A filtered first row must not expose a later duplicate.
+            |row| (row.1 % 2 == 0).then_some(row.1),
+        );
+        assert_eq!(result, (0..4_096).step_by(2).collect::<Vec<_>>());
+        assert_eq!(identity_reads.get(), known.len() + 2);
     }
 
     #[test]

@@ -199,13 +199,15 @@ fn scan(walk: &mut CatalogWalk<'_>, directory: &Path, depth: usize) {
         walk.visited_entries += 1;
         match entry {
             Ok(entry) => {
-                let path = entry.path();
-                if path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| !ignored(name))
+                let name = entry.file_name();
+                let name = Path::new(&name);
+                // Profile-only leaves never recurse. Ignore unrelated names
+                // before collecting paths, sorting and inspecting symlink targets.
+                // The traversal still counts every directory entry above.
+                if name.to_str().is_some_and(|name| !ignored(name))
+                    && (children || config_format(name).is_some())
                 {
-                    paths.push(path);
+                    paths.push(directory.join(name));
                 }
             }
             Err(error) => {

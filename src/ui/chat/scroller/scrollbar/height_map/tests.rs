@@ -357,3 +357,307 @@ fn cold_import_coalesces_equal_slices_without_changing_native_or_unknown_rows() 
         }
     );
 }
+
+#[::core::prelude::v1::test]
+fn importing_a_short_proven_prefix_retains_the_large_native_suffix() {
+    let total = 10_000;
+    let mut map = HeightMap::with_limit(total, 40., total + 2);
+    for row in 100..total {
+        assert!(map.set(row, if row % 2 == 0 { 24. } else { 36. }));
+    }
+    let anchor = 6001;
+    let resident_span = |map: &HeightMap| {
+        let (_, _, span) = map.tree.find((), &Row(anchor), Bias::Right);
+        std::ptr::from_ref(span.unwrap())
+    };
+    let before = resident_span(&map);
+    let span_count = map.span_count();
+    let old_prefix = map.prefix(anchor);
+    let old_height = map.total_height();
+    let cached = [ColdSpan {
+        rows: 50,
+        pixels: 50. * 52.,
+        kind: 1,
+    }];
+    map.merge_cold_protected(&cached, 8, total + 2, 5900..6100);
+    assert_eq!(map.total_rows(), total);
+    assert_eq!(map.lookup(7), Some((52., false)));
+    assert_eq!(map.lookup(8), None, "unproven cache rows must stay unknown");
+    assert_eq!(map.estimate(8), Some(40.));
+    assert_eq!(map.lookup(anchor), Some((36., true)));
+    assert_eq!(map.prefix(anchor), old_prefix + 96.);
+    assert_eq!(map.total_height(), old_height + 96.);
+    assert_eq!(map.span_count(), span_count + 1);
+    assert_eq!(resident_span(&map), before, "share the untouched suffix");
+}
+
+#[::core::prelude::v1::test]
+fn invalidating_an_unmeasured_interval_at_capacity_keeps_native_facts_fresh() {
+    let mut map = HeightMap::with_limit(20, 100., 5);
+    assert!(map.set(3, 40.));
+    assert!(map.set(4, 40.));
+    assert!(map.set(10, 60.));
+    assert_eq!(map.span_count(), 5);
+    assert_eq!(map.invalidation_growth(&(6..9)), None);
+    assert_eq!(map.invalidation_growth(&(3..5)), Some(0));
+    assert_eq!(map.invalidation_growth(&(4..5)), Some(1));
+    let before = map.revision();
+    map.invalidate(6..9);
+    assert_eq!(map.revision(), before);
+    assert_eq!(map.lookup(3), Some((40., true)));
+    assert_eq!(map.lookup(10), Some((60., true)));
+}
+
+#[::core::prelude::v1::test]
+fn an_aligned_invalidation_at_capacity_keeps_unrelated_facts_and_the_span_cap() {
+    for (rows, other_fresh) in [(3..5, true), (4..5, false)] {
+        let mut map = HeightMap::with_limit(20, 100., 5);
+        assert!(map.set(3, 40.));
+        assert!(map.set(4, 40.));
+        assert!(map.set(10, 60.));
+        let total = map.total_height();
+        map.invalidate(rows);
+        assert_eq!(map.total_height(), total);
+        assert!(map.span_count() <= 5);
+        assert_eq!(map.lookup(4), Some((40., false)));
+        assert_eq!(map.lookup(10), Some((60., other_fresh)));
+    }
+}
+
+#[::core::prelude::v1::test]
+fn cold_export_does_not_reserve_layout_storage_outside_its_prefix() {
+    const ROWS: usize = 4096;
+    let mut map = HeightMap::with_limit(ROWS, 20., ROWS + 2);
+    map.set(0, 0.);
+    map.set(2, 14.);
+    for row in 16..ROWS {
+        map.set(row, if row % 2 == 0 { 22. } else { 31. });
+    }
+    let prefix = map.cold_spans(6);
+    assert_eq!(
+        prefix,
+        [
+            ColdSpan {
+                rows: 1,
+                pixels: 0.,
+                kind: 1
+            },
+            ColdSpan {
+                rows: 1,
+                pixels: 20.,
+                kind: 0
+            },
+            ColdSpan {
+                rows: 1,
+                pixels: 14.,
+                kind: 1
+            },
+            ColdSpan {
+                rows: 3,
+                pixels: 60.,
+                kind: 0
+            }
+        ]
+    );
+    assert!(map.span_count() > 4000);
+    assert!(
+        prefix.capacity() <= 6,
+        "retained capacity {}",
+        prefix.capacity()
+    );
+    assert_eq!(map.cold_spans(0).capacity(), 0);
+    let complete = map.cold_spans(ROWS + 90);
+    assert_eq!(complete.iter().map(|span| span.rows).sum::<usize>(), ROWS);
+}
+
+#[::core::prelude::v1::test]
+fn fresh_measurement_queries_match_a_row_oracle_at_partial_spans_and_edges() {
+    let mut map = HeightMap::new(80, 10.);
+    for row in 1..78 {
+        map.set(row, 18. + (row / 4 % 3) as f64);
+    }
+    map.invalidate(9..65);
+    map.invalidate(69..76);
+    for start in 0..=82 {
+        for end in start..=82 {
+            let expected = (start..end).any(|row| map.lookup(row).is_some_and(|(_, fresh)| fresh));
+            assert_eq!(map.has_measured(&(start..end)), expected, "{start}..{end}");
+        }
+    }
+    let measured = map.measured_rows();
+    map.invalidate_all();
+    assert!(!map.has_measured(&(0..80)));
+    assert_eq!(map.measured_rows(), measured);
+}
+
+#[::core::prelude::v1::test]
+fn late_cold_cache_leaves_native_and_excluded_rows_and_consumes_their_input() {
+    let mut map = HeightMap::with_limit(50_000, 54., 16 * 1024);
+    for row in 0..1024 {
+        map.set(row, 45.);
+    }
+    map.exclude_disk(760..900);
+    map.invalidate(921..960);
+    let mut spans = (0..1023)
+        .map(|row| ColdSpan {
+            rows: 1,
+            pixels: f64::from((row % 37) + 10),
+            kind: 1,
+        })
+        .collect::<Vec<_>>();
+    // Break inside the last cold span: its tail must still land behind the
+    // native prefix, before the next imported scalar.
+    spans.extend([
+        ColdSpan {
+            rows: 3,
+            pixels: 108.,
+            kind: 1,
+        },
+        ColdSpan {
+            rows: 1,
+            pixels: 71.,
+            kind: 1,
+        },
+    ]);
+    map.merge_cold_protected(&spans, 1027, 16 * 1024, 0..1024);
+    for row in 0..1024 {
+        assert_eq!(map.lookup(row), Some((45., !(921..960).contains(&row))));
+    }
+    assert!(!map.has_disk_eligible_rows(&(760..900)));
+    assert_eq!(map.lookup(1024), Some((36., false)));
+    assert_eq!(map.lookup(1025), Some((36., false)));
+    assert_eq!(map.lookup(1026), Some((71., false)));
+    assert_eq!(map.lookup(1027), None);
+}
+
+#[::core::prelude::v1::test]
+fn sparse_reinvalidation_preserves_stale_scales_and_only_expires_live_facts() {
+    let mut map = HeightMap::with_limit(50_000, 54., 16 * 1024);
+    for row in 0..4096 {
+        map.set(row, (row % 47) as f64);
+    }
+    map.invalidate_all();
+    for row in [33, 2077, 3000] {
+        let value = map.estimate(row).unwrap();
+        assert!(map.set(row, value));
+    }
+    let old_extent = map.total_height();
+    let old_spans = map.span_count();
+    let revision = map.revision();
+    map.invalidate(11..2500);
+    assert_eq!(map.span_count(), old_spans);
+    assert_eq!(map.total_height(), old_extent);
+    assert_eq!(map.revision(), revision + 1);
+    for row in 0..4096 {
+        assert_eq!(map.lookup(row), Some(((row % 47) as f64, row == 3000)));
+    }
+    map.invalidate_all();
+    assert_eq!(map.lookup(3000), Some(((3000 % 47) as f64, false)));
+    assert_eq!(map.total_height(), old_extent);
+}
+
+#[::core::prelude::v1::test]
+fn a_layout_reset_preserves_disclosure_boundaries_but_not_old_measurements() {
+    let mut map = HeightMap::with_limit(50_000, 54., 16 * 1024);
+    for row in 0..4096 {
+        map.set(row, (row % 47) as f64);
+    }
+    for rows in [10..17, 2020..2050, 8192..8320] {
+        map.exclude_disk(rows);
+    }
+    map.invalidate(400..1000);
+    map.reset(50_017, 32.);
+    assert_eq!(map.span_count(), 7);
+    assert_eq!(map.total_height(), 50_017. * 32.);
+    for row in [0, 10, 800, 2049, 4095, 8192, 8320, 50_016] {
+        assert_eq!(map.lookup(row), None);
+        assert_eq!(map.estimate(row), Some(32.));
+    }
+    assert!(!map.has_disk_eligible_rows(&(10..17)));
+    assert!(!map.has_disk_eligible_rows(&(2020..2050)));
+    assert!(!map.has_disk_eligible_rows(&(8192..8320)));
+    assert!(map.has_disk_eligible_rows(&(8191..8193)));
+    assert!(map.has_disk_eligible_rows(&(50_000..50_017)));
+}
+
+#[::core::prelude::v1::test]
+fn pressure_compaction_keeps_disk_policy_and_extent_without_losing_protected_facts() {
+    for excluded in [false, true] {
+        let mut map = HeightMap::with_limit(50_000, 54., 16 * 1024);
+        for row in 0..4096 {
+            map.set(row, (row % 47) as f64);
+        }
+        if excluded {
+            map.exclude_disk(1009..1017);
+        }
+        let original_height = map.total_height();
+        let before = map.prefix(2048);
+        assert!(map.compact(2048..2050, 4));
+        assert_eq!(map.total_height(), original_height);
+        assert_eq!(map.prefix(2048), before);
+        assert_eq!(map.lookup(2048), Some(((2048 % 47) as f64, true)));
+        assert_eq!(map.has_disk_eligible_rows(&(0..2048)), !excluded);
+        assert!(map.has_disk_eligible_rows(&(2047..2049)));
+        assert!(!map.has_disk_eligible_rows(&(50_000..50_001)));
+        if excluded {
+            assert!(!map.has_disk_eligible_rows(&(2047..2048)));
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn cold_merge_preflight_respects_exclusive_prefix_and_disclosures() {
+    let protected = 4_096;
+    let mut map = HeightMap::new(0, 54.);
+    let spans = (0..protected).map(|i| Span {
+        rows: 1,
+        pixels: 20. + i as f64,
+        kind: if i % 2 == 0 {
+            Kind::Measured
+        } else {
+            Kind::Stale
+        },
+        persistent: true,
+    });
+    let excluded = Span {
+        rows: 3,
+        pixels: 162.,
+        kind: Kind::Unknown,
+        persistent: false,
+    };
+    let eligible = Span {
+        rows: 7,
+        pixels: 378.,
+        kind: Kind::Unknown,
+        persistent: true,
+    };
+    map.tree = SumTree::from_iter(spans.chain([excluded, eligible]), ());
+    assert!(!map.can_merge_cold_prefix(0));
+    assert!(!map.can_merge_cold_prefix(protected + 3));
+    assert!(map.can_merge_cold_prefix(protected + 4));
+    assert!(map.can_merge_cold_prefix(usize::MAX));
+
+    map.exclude_disk(protected + 3..protected + 10);
+    assert!(!map.can_merge_cold_prefix(usize::MAX));
+}
+
+#[::core::prelude::v1::test]
+fn cold_export_prefix_matches_persistent_non_unknown_wire_spans() {
+    let mut map = HeightMap::new(100, 54.);
+    map.set(10, 40.);
+    map.set(19, 0.);
+    map.invalidate(19..20);
+    map.exclude_disk(10..11);
+    for prefix in [0, 10, 11, 19, 20, 100, usize::MAX] {
+        assert_eq!(
+            map.has_cold_export(prefix),
+            map.cold_spans(prefix).iter().any(|span| span.kind != 0),
+        );
+    }
+    assert!(!map.has_cold_export(19));
+    assert!(map.has_cold_export(20));
+    let mut coarse = HeightMap::new(100, 54.);
+    coarse.set(30, 65.);
+    coarse.compact(0..0, 1);
+    assert!(coarse.has_cold_export(100));
+}

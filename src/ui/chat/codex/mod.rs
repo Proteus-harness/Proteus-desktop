@@ -29,7 +29,7 @@ pub(super) struct Binding {
     pub page_rows: std::collections::VecDeque<usize>,
     pub oldest_page: usize,
     pub newest_page: usize,
-    pub history_loading: bool,
+    history_flight: history::PageFlight,
     pub history_exhausted: bool,
     pub history_epoch: u64,
     pub history_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -42,6 +42,85 @@ pub(super) struct Send {
     local: String,
     // Keep the exact composer contents only until the canonical echo.
     draft: Option<SharedString>,
+}
+
+impl Send {
+    fn reconcile_user_echo(&mut self, transcript: &mut Transcript, item: &Item) {
+        // Resume can replay an already identified user row with the same
+        // text. It is not an echo of this send and must keep its old row key.
+        if let ItemKind::User { text } = &item.kind
+            && self
+                .draft
+                .take_if(|draft| {
+                    draft.trim() == text.trim()
+                        && !transcript.external_contains(&item.turn_id, &item.id)
+                })
+                .is_some()
+        {
+            transcript.external_reidentify("", &self.local, &item.turn_id, &item.id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod send_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn duplicate_user_text_in_retained_codex_history_does_not_claim_an_optimistic_send() {
+        fn user(turn: &str, id: &str) -> Item {
+            Item {
+                turn_id: turn.into(),
+                id: id.into(),
+                kind: ItemKind::User {
+                    text: "same prompt".into(),
+                },
+                status: "completed".into(),
+                timestamp_ms: None,
+            }
+        }
+
+        let mut transcript = Transcript::default();
+        transcript.external_upsert(user("old-turn", "old-item"));
+        transcript.external_upsert(user("", "local-send:7"));
+        let mut send = Send {
+            generation: 7,
+            local: "local-send:7".into(),
+            draft: Some("same prompt  ".into()),
+        };
+        let old_key = transcript.entries()[0].key;
+        let optimistic_key = transcript.entries()[1].key;
+
+        // Resync passes the same history item through the live reducer.
+        let replay = user("old-turn", "old-item");
+        send.reconcile_user_echo(&mut transcript, &replay);
+        transcript.external_upsert(replay);
+        assert!(send.draft.is_some());
+        assert_eq!(
+            transcript.external_identity(old_key),
+            Some(("old-turn", "old-item"))
+        );
+        assert_eq!(
+            transcript.external_identity(optimistic_key),
+            Some(("", "local-send:7"))
+        );
+
+        // A fresh canonical echo still reuses the optimistic row and clears
+        // the exact retained draft, even when its text equals an old prompt.
+        let accepted = user("current-turn", "new-item");
+        send.reconcile_user_echo(&mut transcript, &accepted);
+        transcript.external_upsert(accepted);
+        assert!(send.draft.is_none());
+        assert_eq!(transcript.entries().len(), 2);
+        assert_eq!(
+            transcript.external_identity(old_key),
+            Some(("old-turn", "old-item"))
+        );
+        assert_eq!(
+            transcript.external_identity(optimistic_key),
+            Some(("current-turn", "new-item"))
+        );
+    }
 }
 
 impl Drop for Binding {
@@ -120,7 +199,7 @@ impl Chat {
             page_rows: Default::default(),
             oldest_page: 0,
             newest_page: 0,
-            history_loading: false,
+            history_flight: Default::default(),
             history_exhausted: false,
             history_epoch: 0,
             history_cancel: Default::default(),
@@ -225,21 +304,8 @@ impl Chat {
             }
             Event::Resynced { .. } => unreachable!(),
             Event::ItemUpsert(item) => {
-                if let ItemKind::User { text } = &item.kind {
-                    if let Some(send) = &mut binding.sending {
-                        if send
-                            .draft
-                            .take_if(|draft| draft.trim() == text.trim())
-                            .is_some()
-                        {
-                            self.session.transcript.external_reidentify(
-                                "",
-                                &send.local,
-                                &item.turn_id,
-                                &item.id,
-                            );
-                        }
-                    }
+                if let Some(send) = &mut binding.sending {
+                    send.reconcile_user_echo(&mut self.session.transcript, &item);
                 }
                 self.session.transcript.external_upsert(item)
             }
@@ -328,7 +394,7 @@ impl Chat {
                 binding
                     .history_cancel
                     .store(true, std::sync::atomic::Ordering::Release);
-                binding.history_loading = false;
+                binding.history_flight = Default::default();
                 binding.history_epoch = binding.history_epoch.wrapping_add(1);
                 binding.pending.clear();
                 binding.answers.clear();

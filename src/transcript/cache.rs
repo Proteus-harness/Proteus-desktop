@@ -6,7 +6,27 @@ use proteus_contracts::app_protocol::{
 use proteus_contracts::domain::ImageRef;
 use serde_json::Value;
 
+// Keep the historical inline charge even when windows share frozen payloads.
+const ENTRY_BYTES: usize = std::mem::size_of::<Entry<AppTranscriptTool, AppTranscriptSubagent>>();
+
 impl Entry {
+    /// Reject a resident row whose mandatory bytes already exhaust the
+    /// budget, without walking its recursive tool arguments or metadata.
+    pub(crate) fn remaining_after(&self, budget: usize) -> Option<usize> {
+        if minimum_row_bytes(self.text.len(), self.tool.as_deref()) >= budget {
+            return None;
+        }
+        remaining_row_bytes(
+            budget,
+            self.text.len(),
+            &self.images,
+            self.tool.as_deref(),
+            self.subagent.as_deref(),
+            self.turn_metrics.as_deref(),
+        )
+        .filter(|&left| left != 0)
+    }
+
     pub fn retained_bytes(&self) -> usize {
         retained_bytes(
             self.text.len(),
@@ -32,9 +52,7 @@ impl Transcript {
     pub(crate) fn remaining_bytes(&self, budget: usize) -> usize {
         self.entries
             .iter()
-            .try_fold(budget, |left, row| {
-                left.checked_sub(row.retained_bytes()).filter(|&n| n > 0)
-            })
+            .try_fold(budget, |left, row| row.remaining_after(left))
             .unwrap_or(0)
     }
 
@@ -49,7 +67,17 @@ impl Transcript {
         let mut left = self.remaining_bytes(budget);
         let mut start = messages.len();
         for row in messages.iter().rev().take(room) {
-            let Some(rest) = left.checked_sub(incoming_bytes(row)) else {
+            if near_budget_and_too_large(left, row.text.len(), row.tool.as_ref()) {
+                break;
+            }
+            let Some(rest) = remaining_row_bytes(
+                left,
+                row.text.len(),
+                &row.images,
+                row.tool.as_ref(),
+                row.subagent.as_ref(),
+                row.turn_metrics.as_deref(),
+            ) else {
                 break;
             };
             left = rest;
@@ -64,6 +92,32 @@ impl Transcript {
     }
 }
 
+#[inline]
+fn near_budget_and_too_large(
+    budget: usize,
+    text_len: usize,
+    tool: Option<&AppTranscriptTool>,
+) -> bool {
+    // Limit the extra admission work to the nearly full window. This is
+    // only a fast rejection hint, not an additional storage limit.
+    budget <= 64 * 1024 && minimum_row_bytes(text_len, tool) > budget
+}
+
+fn minimum_row_bytes(text_len: usize, tool: Option<&AppTranscriptTool>) -> usize {
+    let tool = tool.map_or(0, |tool| {
+        // The exact charge includes a Value for each immediate child.
+        // Count their inline storage but do not inspect their content.
+        let shallow = match &tool.args {
+            Value::Array(items) => std::mem::size_of_val(items.as_slice()),
+            Value::Object(items) => items.len() * std::mem::size_of::<Value>(),
+            Value::String(text) => text.len(),
+            _ => 0,
+        };
+        tool.result.as_ref().map_or(0, String::len) + shallow
+    });
+    ENTRY_BYTES + text_len + tool
+}
+
 fn retained_bytes(
     text_len: usize,
     images: &[ImageRef],
@@ -71,8 +125,7 @@ fn retained_bytes(
     subagent: Option<&AppTranscriptSubagent>,
     turn_metrics: Option<&AppTurnMetrics>,
 ) -> usize {
-    // Keep the historical inline charge even when display windows share frozen payloads.
-    std::mem::size_of::<Entry<AppTranscriptTool, AppTranscriptSubagent>>()
+    ENTRY_BYTES
         + text_len
         + images
             .iter()
@@ -106,28 +159,73 @@ fn retained_bytes(
         })
 }
 
-fn tool_bytes(tool: &proteus_contracts::app_protocol::AppTranscriptTool) -> usize {
+fn remaining_row_bytes(
+    budget: usize,
+    text_len: usize,
+    images: &[ImageRef],
+    tool: Option<&AppTranscriptTool>,
+    subagent: Option<&AppTranscriptSubagent>,
+    turn_metrics: Option<&AppTurnMetrics>,
+) -> Option<usize> {
+    let mut left = budget.checked_sub(retained_bytes(
+        text_len, images, None, subagent, turn_metrics,
+    ))?;
+    if let Some(tool) = tool {
+        left = left.checked_sub(tool_scalar_bytes(tool))?;
+        for value in tool_values(tool) {
+            charge_value(value, &mut |bytes| {
+                left = left.checked_sub(bytes)?;
+                Some(())
+            })?;
+        }
+    }
+    Some(left)
+}
+
+fn tool_scalar_bytes(tool: &AppTranscriptTool) -> usize {
     std::mem::size_of_val(tool)
         + tool.call_id.len()
         + tool.name.len()
         + tool.status.len()
         + tool.result.as_ref().map_or(0, String::len)
-        + value_bytes(&tool.args)
-        + tool.effective_args.as_ref().map_or(0, value_bytes)
-        + value_bytes(&tool.metadata)
 }
 
-fn value_bytes(value: &Value) -> usize {
-    std::mem::size_of_val(value)
-        + match value {
-            Value::String(s) => s.len(),
-            Value::Array(items) => items.iter().map(value_bytes).sum(),
-            Value::Object(items) => items
-                .iter()
-                .map(|(key, value)| key.len() + value_bytes(value))
-                .sum(),
-            _ => 0,
+fn tool_values(tool: &AppTranscriptTool) -> impl Iterator<Item = &Value> {
+    std::iter::once(&tool.args)
+        .chain(tool.effective_args.as_ref())
+        .chain(std::iter::once(&tool.metadata))
+}
+
+fn tool_bytes(tool: &AppTranscriptTool) -> usize {
+    let mut bytes = tool_scalar_bytes(tool);
+    for value in tool_values(tool) {
+        let _ = charge_value(value, &mut |part| {
+            bytes += part;
+            Some(())
+        });
+    }
+    bytes
+}
+
+/// Exact accounting and bounded admission use the same byte charges.
+fn charge_value(value: &Value, charge: &mut impl FnMut(usize) -> Option<()>) -> Option<()> {
+    charge(std::mem::size_of_val(value))?;
+    match value {
+        Value::String(text) => charge(text.len())?,
+        Value::Array(items) => {
+            for item in items {
+                charge_value(item, charge)?;
+            }
         }
+        Value::Object(items) => {
+            for (key, value) in items {
+                charge(key.len())?;
+                charge_value(value, charge)?;
+            }
+        }
+        _ => {}
+    }
+    Some(())
 }
 
 /// Keep the first matching old row and its first occurrence in the new view.
@@ -147,7 +245,9 @@ fn first_overlap(old: &[Entry], new: &[Entry]) -> Option<(usize, usize)> {
     const MIN_ORDERED_ROWS: usize = 16;
     let rest = &old[1..];
     let direct = if new.len() >= MIN_ORDERED_ROWS {
-        (DIRECT_CHECKS / new.len()).max(4).min(rest.len())
+        // The failed first probe already scanned the whole new window.
+        // Do not force several more full scans when one exhausted the budget.
+        (DIRECT_CHECKS.saturating_sub(new.len()) / new.len()).min(rest.len())
     } else {
         rest.len()
     };
@@ -395,5 +495,52 @@ mod tests {
         let old = rows(0..200);
         let new = rows([65, 65, 66].into_iter().chain(1000..1197));
         assert_eq!(first_overlap(&old, &new), Some((65, 0)));
+    }
+}
+
+#[cfg(test)]
+mod archive_budget_tests {
+    use super::*;
+
+    fn recorded_tool(items: usize, body: usize) -> AppTranscriptMessage {
+        let mut row: AppTranscriptMessage = serde_json::from_value(serde_json::json!({
+            "role":"system", "text":"Search results", "images":[], "streaming":false,
+        }))
+        .unwrap();
+        row.tool = Some(AppTranscriptTool {
+            parent_call_id: None,
+            terminal: None,
+            call_id: "synthetic-search".into(),
+            name: "search".into(),
+            status: "done".into(),
+            result: Some("x".repeat(body)),
+            args: Value::Array(
+                (0..items)
+                    .map(|index| serde_json::json!({"row":index, "text":"found"}))
+                    .collect(),
+            ),
+            effective_args: Some(serde_json::json!({"path":"synthetic", "depth":3})),
+            metadata: serde_json::json!({"format":"example"}),
+        });
+        row
+    }
+
+    #[test]
+    fn archived_tools_keep_the_exact_row_cutoff_and_the_adjacent_suffix() {
+        for (items, body) in [(4, 0), (200, 0), (4, 16384)] {
+            let row = recorded_tool(items, body);
+            let newest = recorded_tool(1, 2);
+            let cost = incoming_bytes(&row);
+            let suffix_cost = incoming_bytes(&newest);
+            let mut transcript = Transcript::default();
+            let (_, inserted) = transcript
+                .prepend_within_budget(vec![row.clone(), newest], 2, cost + suffix_cost - 1)
+                .unwrap();
+            assert_eq!(inserted, 1);
+            let budget = cost + suffix_cost;
+            assert!(transcript.prepend_within_budget(vec![row], 1, budget).is_some());
+            assert_eq!(transcript.remaining_bytes(budget), 0);
+            assert_eq!(transcript.remaining_bytes(budget + 1), 1);
+        }
     }
 }

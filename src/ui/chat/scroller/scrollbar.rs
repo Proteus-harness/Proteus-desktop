@@ -386,7 +386,18 @@ impl HistoryScrollbar {
         };
         let Some(index) = range.local(target.row) else {
             state.local = None;
+            let retired_display = state.pending.is_none()
+                && !state.waiting
+                && state.displayed.is_some_and(|(requested, _)| requested == target);
+            if retired_display {
+                state.displayed = None;
+            }
             self.state.set(state);
+            if retired_display {
+                // The remounted page no longer contains this target. Do not
+                // leave its thumb position and provisional extent pinned.
+                self.begin_browsing();
+            }
             return false;
         };
         let height = if target.fraction == 0. {
@@ -418,7 +429,9 @@ impl HistoryScrollbar {
 
     fn native_height(&self, row: usize) -> Option<Pixels> {
         let range = self.state.get().range?;
-        let index = row.checked_sub(range.start)?;
+        // The observer also has a slot for the synthetic footer; that
+        // height never proves a resident message's fractional position.
+        let index = range.local(row)?;
         // A held placeholder is laid out natively but still contains only a
         // compatible old scalar. It cannot settle a fractional seek.
         if !self.measurements.borrow().fraction_ready(index) {

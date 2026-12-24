@@ -6,22 +6,49 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::{Context, Font, Pixels, ScrollHandle, Task, TextRun, Window, WindowTextSystem, px};
 use std::sync::Arc;
 
-/// Filter the same first-path matches already used by scroll/focus handles.
-/// In particular, a later duplicate old path must not supply an earlier match.
+/// Keep exact files, allow metadata-only replacements to reuse finished
+/// syntax, and return a separate remap for already measured widths. Width shaping does not see Git metadata
+/// or line numbers, only the rendered text and the missing-newline suffix.
 pub(super) fn retain_unchanged_files(
     previous: &[Arc<File>],
     files: &mut [Arc<File>],
     indices: &mut [Option<usize>],
-) {
+    width_known: impl Fn(usize) -> bool,
+    syntax_ready: impl Fn(usize) -> bool,
+) -> Vec<Option<usize>> {
     debug_assert_eq!(files.len(), indices.len());
-    for (file, index) in files.iter_mut().zip(indices) {
-        *index = index.filter(|&index| &previous[index] == file);
-        if let Some(i) = *index {
-            // A retained row or Copy button may still own this parsed file.
-            // Keep one copy of its lines, source block and row maps.
-            *file = Arc::clone(&previous[i]);
-        }
-    }
+    files
+        .iter_mut()
+        .zip(indices)
+        .map(|(file, index)| {
+            let i = (*index)?;
+            let old = &previous[i];
+            if old == file {
+                // A retained row or Copy button may still own this parsed file.
+                *file = Arc::clone(old);
+                return Some(i);
+            }
+            // An in-flight syntax task holds a weak reference to the old
+            // file, so only a completed result can outlive a replacement.
+            // Equal raw blocks preserve line kinds and hunk separators;
+            // the syntax sides also depend on the old and new paths.
+            if !(syntax_ready(i)
+                && old.path == file.path
+                && old.old_path == file.old_path
+                && old.lines.len() == file.lines.len()
+                && !old.patch.is_empty()
+                && old.patch == file.patch)
+            {
+                *index = None;
+            }
+            (width_known(i)
+                && old.lines.len() == file.lines.len()
+                && old.lines.iter().zip(&file.lines).all(|(before, after)| {
+                    before.no_newline == after.no_newline && before.text == after.text
+                }))
+            .then_some(i)
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -86,6 +113,10 @@ impl Measurements {
         true
     }
 
+    pub(super) fn has_width(&self, index: usize) -> bool {
+        self.widths.get(index).is_some_and(Option::is_some)
+    }
+
     pub(super) fn get(&self, index: usize) -> Pixels {
         self.widths.get(index).copied().flatten().unwrap_or(px(0.))
     }
@@ -112,8 +143,15 @@ fn max_width(
     run: &mut TextRun,
     size: Pixels,
 ) -> Pixels {
+    let mut previous = None;
     lines
         .iter()
+        .filter(|line| {
+            // Repeated generated or blank rows contribute the same width.
+            // Skip tab expansion and shaping, not just a second max().
+            let source = (line.text.as_str(), line.no_newline);
+            previous.replace(source) != Some(source)
+        })
         .map(|line| {
             let mut text = super::syntax::expand_tabs(&line.text);
             if line.no_newline {
@@ -240,13 +278,13 @@ mod tests {
             .map(|file| previous.iter().position(|old| old.path == file.path))
             .collect();
         let mut files = files.to_vec();
-        retain_unchanged_files(previous, &mut files, &mut paths);
+        let remap = retain_unchanged_files(previous, &mut files, &mut paths, |_| true, |_| false);
         for (file, i) in files.iter().zip(&paths) {
             if let Some(i) = i {
                 assert!(Arc::ptr_eq(file, &previous[*i]));
             }
         }
-        paths
+        remap
     }
 
     /// A deterministic metric, not a native font benchmark. The production
@@ -355,6 +393,32 @@ mod tests {
             }
         }
         assert_eq!(cases, 576);
+    }
+
+    #[::core::prelude::v1::test]
+    fn metadata_refresh_keeps_widths_but_newline_notices_do_not() {
+        let before = parsed("a.txt", "same text", false);
+        let mut refreshed = (*before).clone();
+        refreshed.status = "conflict".into();
+        refreshed.lines[1].new = Some(200);
+        let refreshed = Arc::new(refreshed);
+        let next = [Arc::clone(&refreshed)];
+        let previous = [before];
+        let font = Font::default();
+        let size = px(12.);
+        let mut cache = Measurements::default();
+        cache.measure(&font, size, &previous, |file| width(file, &font, size));
+
+        cache.reuse(&matches(&previous, &next));
+        assert!(!cache.measure(&font, size, &next, |_| {
+            panic!("metadata-only update reshaped otherwise identical lines")
+        }));
+        assert_eq!(cache.get(0), width(&refreshed, &font, size));
+
+        let modified = [parsed("a.txt", "same text", true)];
+        cache.reuse(&matches(&next, &modified));
+        assert!(cache.measure(&font, size, &modified, |file| width(file, &font, size)));
+        assert_eq!(cache.get(0), width(&modified[0], &font, size));
     }
 
     #[test]

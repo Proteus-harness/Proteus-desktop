@@ -160,3 +160,21 @@ fn keyboard_close_prefers_the_focused_pane_then_uses_reading_order() {
     assert_eq!(layout.active(PaneId(0)), Some("a"));
     assert!(layout.is_pinned("e"));
 }
+
+#[test]
+fn reordering_the_active_restored_tab_does_not_visit_its_former_neighbor() {
+    let mut layout = five();
+    layout.activate(PaneId(0), "b");
+    let mut layout: TabLayout =
+        serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+    assert!(layout.pane(PaneId(0)).unwrap().history.is_empty());
+
+    layout.move_tab("b", PaneId(0), Some("e"));
+    assert_eq!(shape(&layout), "0[a, c, d, b*, e]");
+    assert_eq!(layout.pane(PaneId(0)).unwrap().history, ["b"]);
+    assert_eq!(layout.closed_ids().count(), 0);
+
+    layout.close("b");
+    assert_eq!(layout.active(PaneId(0)), Some("d"));
+    assert_eq!(layout.validate(), Ok(()));
+}

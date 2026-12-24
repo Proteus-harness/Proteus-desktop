@@ -4,14 +4,14 @@
 use crate::ui::kit::Frame as _;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gpui_kit::component::*;
 use gpui_kit::*;
 use proteus_contracts::domain::{ImageAttachment, MAX_IMAGE_BYTES, MAX_INPUT_IMAGES};
 
 use super::Chat;
-use super::attachment_io::{self, Batch, Budget, Prepared, Source};
+use super::attachment_io::{self, Batch, Budget, ClipboardReject, Prepared, Source};
 use crate::ui::kit::Hint as _;
 use crate::ui::tip::Tip as _;
 use crate::ui::{kit, prefs};
@@ -205,19 +205,22 @@ impl Chat {
         // Bound clipboard byte clones too. File paths themselves are cheap;
         // the background reader charges them against the same final budget.
         let mut copied = self.attachments.budget();
+        let mut reported_budget = false;
         for entry in item.entries() {
             match entry {
                 ClipboardEntry::Image(image) => {
                     let name = format!("clipboard.{}", image.format.extension());
-                    if copied.slots == 0 || image.bytes.len() > copied.bytes {
-                        if errors.is_empty() {
-                            errors.push("Изображения из буфера не помещаются в лимит сообщения (4 изображения, 5 МиБ)".into());
+                    match copied.copy_clipboard(name, &image.bytes) {
+                        Ok(source) => sources.push(source),
+                        Err(ClipboardReject::Unsupported(name)) if errors.len() < 4 => {
+                            errors.push(format!("{name}: unsupported image format"));
                         }
-                        continue;
+                        Err(ClipboardReject::Budget) if !reported_budget => {
+                            errors.push("Изображения из буфера не помещаются в лимит сообщения (4 изображения, 5 МиБ)".into());
+                            reported_budget = true;
+                        }
+                        Err(_) => {}
                     }
-                    copied.slots -= 1;
-                    copied.bytes -= image.bytes.len();
-                    sources.push(Source::Bytes(name, image.bytes.clone()));
                 }
                 ClipboardEntry::ExternalPaths(paths) => {
                     sources.extend(paths.paths().iter().cloned().map(Source::File));
@@ -289,15 +292,25 @@ impl Chat {
         let generation = self.attachment_generation;
         self.attachments_loading = true;
         cx.notify();
+        let canceled = Arc::new(AtomicBool::new(false));
+        let release = cx.on_release({
+            let canceled = canceled.clone();
+            move |_, _| canceled.store(true, Ordering::Release)
+        });
         cx.spawn(async move |this, cx| {
-            let mut batch = cx
+            let batch = cx
                 .background_executor()
-                .spawn(async move { attachment_io::read_batch(sources, budget) })
+                .spawn(async move {
+                    attachment_io::read_batch(sources, budget, || canceled.load(Ordering::Acquire))
+                })
                 .await;
-            batch.errors.extend(errors);
+            drop(release);
             this.update(cx, |this, cx| {
                 this.attachments_loading = false;
-                if generation == this.attachment_generation {
+                if generation == this.attachment_generation
+                    && let Some(mut batch) = batch
+                {
+                    batch.errors.extend(errors);
                     this.finish_attachments(batch, cx);
                 }
                 cx.notify();

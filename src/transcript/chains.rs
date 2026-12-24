@@ -36,24 +36,50 @@ pub(crate) enum ToolGroup {
 }
 
 pub(crate) fn tool_group(entries: &[Entry], ix: usize) -> Option<ToolGroup> {
-    let span = tool_run(entries, ix)?;
-    let start = span.start;
-    let mut end = span.end;
-    for (offset, entry) in entries[span.clone()].iter().enumerate().rev() {
-        // Candidate spans contain only reasoning and foldable calls.
-        if entry.role != Role::Reasoning {
-            let run = start..end;
-            return Some(if run.contains(&ix) {
-                ToolGroup::Folded(run)
-            } else {
-                ToolGroup::Tail(end..span.end, start)
-            });
+    let mut saw_tool = false;
+    let mut live_tail = None;
+    let mut end = ix;
+    // The earliest streaming reasoning after the last call starts the
+    // unfolded tail. Track it while discovering the span, not in a new walk.
+    for entry in entries.get(ix..)? {
+        if entry.role == Role::Reasoning {
+            if entry.streaming && live_tail.is_none() {
+                live_tail = Some(end);
+            }
+        } else if is_tool(entry) {
+            saw_tool = true;
+            live_tail = None;
+        } else {
+            break;
         }
-        if entry.streaming {
-            end = start + offset;
-        }
+        end += 1;
     }
-    Some(ToolGroup::Unfolded(span))
+    if end == ix {
+        return None;
+    }
+
+    let mut start = ix;
+    for entry in entries[..ix].iter().rev() {
+        if entry.role == Role::Reasoning {
+            if !saw_tool && entry.streaming {
+                live_tail = Some(start - 1);
+            }
+        } else if is_tool(entry) {
+            saw_tool = true;
+        } else {
+            break;
+        }
+        start -= 1;
+    }
+    if !saw_tool {
+        return Some(ToolGroup::Unfolded(start..end));
+    }
+    let fold_end = live_tail.unwrap_or(end);
+    Some(if ix < fold_end {
+        ToolGroup::Folded(start..fold_end)
+    } else {
+        ToolGroup::Tail(fold_end..end, start)
+    })
 }
 
 /// Opening a chain is tied to its first call, even if an older page adds

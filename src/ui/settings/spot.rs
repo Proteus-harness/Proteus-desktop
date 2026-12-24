@@ -62,6 +62,7 @@ pub(super) struct Spot {
     key: String,
     since: Instant,
     settle: Rc<Cell<u8>>,
+    _wake: Task<()>,
 }
 
 pub(super) fn field(path: &FieldPath) -> String {
@@ -168,6 +169,10 @@ fn strength(elapsed: Duration, animate: bool) -> f32 {
     PEAK * (1. - motion::ease_exit(t))
 }
 
+fn fading(elapsed: Duration, animate: bool) -> bool {
+    animate && (HOLD..HOLD + FADE).contains(&elapsed)
+}
+
 impl SettingsView {
     pub(super) fn go_to(&mut self, hit: &Destination, window: &mut Window, cx: &mut Context<Self>) {
         if hit
@@ -194,10 +199,36 @@ impl SettingsView {
             self.select_provider(id);
         }
         self.select_page(hit.page.clone(), window, cx);
-        self.spot = hit.spot.clone().map(|key| Spot {
-            key,
-            since: Instant::now(),
-            settle: Rc::new(Cell::new(SETTLE_FRAMES)),
+        self.spot = hit.spot.clone().map(|key| {
+            let since = Instant::now();
+            // Wake at the two visibility boundaries instead of repainting
+            // the static hold (or the entire marker with motion disabled).
+            let wake = cx.spawn(async move |view, cx| {
+                for offset in [HOLD, HOLD + FADE] {
+                    cx.background_executor()
+                        .timer((since + offset).saturating_duration_since(Instant::now()))
+                        .await;
+                    let current = view
+                        .update(cx, |view, cx| {
+                            let current =
+                                view.spot.as_ref().is_some_and(|spot| spot.since == since);
+                            if current {
+                                cx.notify();
+                            }
+                            current
+                        })
+                        .unwrap_or(false);
+                    if !current {
+                        break;
+                    }
+                }
+            });
+            Spot {
+                key,
+                since,
+                settle: Rc::new(Cell::new(SETTLE_FRAMES)),
+                _wake: wake,
+            }
         });
     }
 
@@ -212,8 +243,12 @@ impl SettingsView {
             return element.into_any_element();
         };
         let elapsed = spot.since.elapsed();
-        let strength = strength(elapsed, motion::plays(cx));
-        let running = elapsed < HOLD + FADE;
+        let animate = motion::plays(cx);
+        let strength = strength(elapsed, animate);
+        let running = fading(elapsed, animate);
+        if strength == 0. && spot.settle.get() == 0 {
+            return element.into_any_element();
+        }
         let (scroll, settle) = (self.page_scroll(), spot.settle.clone());
         let follow = canvas(
             move |bounds, window, _| {
@@ -268,5 +303,22 @@ fn bring_into_view(scroll: &ScrollHandle, target: Bounds<Pixels>, settle: &Cell<
     let y = (offset.y + shift).clamp(lowest, px(0.));
     if y != offset.y {
         scroll.set_offset(point(offset.x, y));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn the_static_marker_does_not_run_an_animation_loop() {
+        assert_eq!(strength(HOLD / 2, true), PEAK);
+        assert!(!fading(HOLD / 2, true));
+        assert!(fading(HOLD, true));
+        assert!(fading(HOLD + FADE / 2, true));
+        assert!(!fading(HOLD + FADE, true));
+        assert_eq!(strength(HOLD + FADE / 2, false), PEAK);
+        assert!(!fading(HOLD + FADE / 2, false));
+        assert_eq!(strength(HOLD + FADE, false), 0.);
     }
 }

@@ -67,6 +67,18 @@ impl Snapshot {
     }
 }
 
+#[cfg(test)]
+pub(super) fn fixture_snapshot(key: Key, spans: Vec<ColdSpan>) -> Snapshot {
+    let pool = Arc::new(AtomicUsize::new(0));
+    Snapshot::new(key, spans, reserve(&pool).expect("fixture has one permit"))
+}
+
+enum Work {
+    Read(Key, async_channel::Sender<Option<Snapshot>>),
+    Write(Snapshot),
+    Invalidate,
+}
+
 #[derive(Default)]
 struct Pending {
     writes: BTreeMap<Hash, (Instant, Snapshot)>,
@@ -77,6 +89,33 @@ struct Pending {
 }
 
 impl Pending {
+    fn prioritize_read(&mut self) -> Option<Work> {
+        while self.reads.front().is_some_and(|(_, reply)| reply.is_closed()) {
+            self.reads.pop_front();
+        }
+        let (requested, _) = self.reads.front()?;
+        let id = requested.identity;
+        let can_help = self.writes.get(&id).is_some_and(|(_, snapshot)| {
+            let saved = &snapshot.key;
+            saved.layout == requested.layout
+                && saved.prefix > 0
+                && requested.prefix > 0
+                && (saved.revision == requested.revision
+                    || requested.base.is_some_and(|(base, prefix)| {
+                        base == saved.revision && prefix > 0
+                    }))
+        });
+        // Reopening should see queued compatible geometry before debounce.
+        // An incompatible write would instead replace a usable on-disk
+        // layout or revision before this reader got a chance to load it.
+        if can_help && let Some((_, snapshot)) = self.writes.remove(&id) {
+            return Some(Work::Write(snapshot));
+        }
+        self.reads
+            .pop_front()
+            .map(|(key, reply)| Work::Read(key, reply))
+    }
+
     fn queue_read(&mut self, key: Key) -> Option<async_channel::Receiver<Option<Snapshot>>> {
         if self.reads.len() >= MAX_READS {
             // Closing or rebinding a view drops its receiver. Only waiting
@@ -242,11 +281,6 @@ fn reserve(pool: &Arc<AtomicUsize>) -> Option<Permit> {
 }
 
 fn worker_loop(root: PathBuf, preferences: Option<PathBuf>, shared: Arc<Shared>) {
-    enum Work {
-        Read(Key, async_channel::Sender<Option<Snapshot>>),
-        Write(Snapshot),
-        Invalidate,
-    }
     let mut settings = None;
     loop {
         let work = {
@@ -255,16 +289,8 @@ fn worker_loop(root: PathBuf, preferences: Option<PathBuf>, shared: Arc<Shared>)
                 if std::mem::take(&mut state.invalidate) {
                     break Some(Work::Invalidate);
                 }
-                if let Some((key, _)) = state.reads.front() {
-                    let id = key.identity;
-                    // Closing and immediately reopening a tab must see its
-                    // queued latest geometry even before debounce expires.
-                    if let Some((_, snapshot)) = state.writes.remove(&id) {
-                        break Some(Work::Write(snapshot));
-                    }
-                }
-                if let Some((key, reply)) = state.reads.pop_front() {
-                    break Some(Work::Read(key, reply));
+                if let Some(work) = state.prioritize_read() {
+                    break Some(work);
                 }
                 if let Some((&id, (submitted, _))) =
                     state.writes.iter().min_by_key(|(_, (time, _))| *time)
@@ -310,7 +336,10 @@ fn worker_loop(root: PathBuf, preferences: Option<PathBuf>, shared: Arc<Shared>)
                         let original = key.layout;
                         let mut key = key;
                         key.layout = disk_layout(key.layout, settings);
-                        let mut snapshot = disk::load(&root, key, permit).ok().flatten()?;
+                        let mut snapshot =
+                            disk::load_while(&root, key, permit, || !reply.is_closed())
+                                .ok()
+                                .flatten()?;
                         snapshot.key.layout = original;
                         Some(snapshot)
                     })

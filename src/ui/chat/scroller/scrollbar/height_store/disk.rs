@@ -128,7 +128,20 @@ fn valid_body(read: &mut impl Read, expected: Hash) -> bool {
     }
 }
 
+#[cfg(test)]
 pub(super) fn load(root: &Path, requested: Key, permit: Permit) -> io::Result<Option<Snapshot>> {
+    load_while(root, requested, permit, || true)
+}
+
+pub(super) fn load_while(
+    root: &Path,
+    requested: Key,
+    permit: Permit,
+    mut keep_reading: impl FnMut() -> bool,
+) -> io::Result<Option<Snapshot>> {
+    if !keep_reading() {
+        return Ok(None);
+    }
     let file = match File::open(root.join(name(&requested.identity))) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -172,6 +185,11 @@ pub(super) fn load(root: &Path, requested: Key, permit: Permit) -> io::Result<Op
     // straddling two buffer fills needs to be copied into a temporary array.
     let mut left = count;
     while left != 0 {
+        // A resize or tab close can drop the receiver between buffer fills.
+        // An abandoned load has no result; a live one still validates all records.
+        if !keep_reading() {
+            return Ok(None);
+        }
         let available = match file.fill_buf() {
             // Preserve read_exact's retry behavior at buffer boundaries.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -215,6 +233,9 @@ pub(super) fn load(root: &Path, requested: Key, permit: Permit) -> io::Result<Op
     }
     if total != rows || Hash::from(hash.finalize()) != expected {
         return Err(invalid());
+    }
+    if !keep_reading() {
+        return Ok(None);
     }
     let mut key = requested;
     key.prefix = keep;

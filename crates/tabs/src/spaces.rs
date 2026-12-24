@@ -1,7 +1,8 @@
 //! Independent working areas of root conversations within a native window.
 //! A root owns its pane tree; a focused child chat never changes that owner.
 
-use std::collections::{BTreeMap, HashSet};
+use std::cell::{Cell, OnceCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,45 @@ pub struct ChatSpaces {
     // without copying its pane tree or reopen history.
     roots: BTreeMap<String, Arc<TabLayout>>,
     loose: Arc<TabLayout>,
+}
+
+/// Read-only membership for reconciling a batch of mounted or opening views.
+pub struct TabMembership<'a> {
+    spaces: &'a ChatSpaces,
+    // An indexed entry may be an open tab, or a detached root still needed
+    // by documents and children. Only open tabs count for queued openings.
+    tabs: Option<OnceCell<HashMap<&'a str, bool>>>,
+    scans: Cell<usize>,
+}
+
+impl TabMembership<'_> {
+    pub fn contains(&self, id: &str) -> bool {
+        if let Some(tabs) = self.tabs.as_ref().and_then(OnceCell::get) {
+            return tabs.get(id) == Some(&true);
+        }
+        if self.spaces.contains_in_root(id, id) {
+            return true;
+        }
+        if let Some(tabs) = &self.tabs {
+            let scans = self.scans.get();
+            if scans >= 4 {
+                return tabs.get_or_init(|| self.spaces.index_tabs()).get(id) == Some(&true);
+            }
+            self.scans.set(scans + 1);
+        }
+        self.spaces.contains(id)
+    }
+
+    pub fn needs_chat(&self, id: &str) -> bool {
+        if let Some(tabs) = self.tabs.as_ref().and_then(OnceCell::get) {
+            return tabs.contains_key(id);
+        }
+        self.spaces.populated_root(id) || self.contains(id)
+    }
+
+    pub fn owns_root(&self, id: &str) -> bool {
+        is_chat(id) && self.spaces.roots.contains_key(id)
+    }
 }
 
 impl ChatSpaces {
@@ -111,14 +151,45 @@ impl ChatSpaces {
     /// A document or child tab can still use its area's root chat as context.
     /// Empty areas retain their layout and reopen history without a live chat.
     pub fn needs_chat(&self, id: &str) -> bool {
-        // A populated root is needed even when its own tab is detached. Answer
-        // that from the keyed area before searching the other areas.
+        self.populated_root(id) || self.contains(id)
+    }
+
+    fn populated_root(&self, id: &str) -> bool {
         self.roots.get(id).is_some_and(|layout| {
             layout
                 .root
                 .find_pane(&|pane| !pane.tabs.is_empty())
                 .is_some()
-        }) || self.contains(id)
+        })
+    }
+
+    pub fn membership(&self, queries: usize) -> TabMembership<'_> {
+        // Cheap root checks and small batches should not build an index at
+        // all. Larger batches only switch after several cross-area scans.
+        TabMembership {
+            spaces: self,
+            tabs: (queries >= 16).then(OnceCell::new),
+            scans: Cell::new(0),
+        }
+    }
+
+    fn index_tabs(&self) -> HashMap<&str, bool> {
+        let mut tabs = HashMap::new();
+        let roots = self.root_layouts().map(|(root, layout)| (Some(root), layout));
+        let layouts = std::iter::once((None, self.loose.as_ref())).chain(roots);
+        for (root, layout) in layouts {
+            let mut populated = false;
+            layout.root.for_each_pane(&mut |pane| {
+                for id in &pane.tabs {
+                    populated = true;
+                    tabs.insert(id.as_str(), true);
+                }
+            });
+            if populated && let Some(root) = root {
+                tabs.entry(root).or_insert(false);
+            }
+        }
+        tabs
     }
 
     pub fn roots(&self) -> impl Iterator<Item = &str> {
@@ -182,10 +253,25 @@ impl ChatSpaces {
             // a reopen record does not detach that area's pane tree.
             let layout = Arc::make_mut(shared);
             if open {
-                for id in &ids {
-                    if layout.contains(id) {
-                        layout.extract(id);
-                    }
+                // Cascading deletions can name many chats not in this area.
+                // Scan panes once for a large batch. Each extraction can settle
+                // a split, so apply matches in a stable order, not hash order.
+                let mut matches = Vec::new();
+                if ids.len() >= 32 {
+                    layout.root.for_each_pane(&mut |pane| {
+                        matches.extend(
+                            pane.tabs
+                                .iter()
+                                .filter_map(|tab| ids.get(tab.as_str()).copied()),
+                        );
+                    });
+                } else {
+                    matches.extend(ids.iter().copied().filter(|id| layout.contains(id)));
+                }
+                matches.sort_unstable();
+                matches.dedup();
+                for id in matches {
+                    layout.extract(id);
                 }
             }
             layout.closed.retain(|tab| !ids.contains(tab.id.as_str()));
@@ -213,17 +299,21 @@ impl ChatSpaces {
                 Arc::make_mut(&mut self.loose).include_window(&layout);
             }
         }
-        let omit = |layout: &mut TabLayout| {
-            layout.retain(|id| !drafts.contains(id));
-            layout.closed.retain(|tab| !drafts.contains(&tab.id));
-        };
-        omit(Arc::make_mut(&mut self.loose));
-        for layout in self.roots.values_mut() {
-            if drafts.iter().any(|id| layout.contains(id))
-                || layout.closed.iter().any(|tab| drafts.contains(&tab.id))
-            {
-                omit(Arc::make_mut(layout));
+        for shared in self.shared_layouts_mut() {
+            let open = shared
+                .root
+                .find_pane(&|pane| pane.tabs.iter().any(|id| drafts.contains(id)))
+                .is_some();
+            if !open && !shared.closed.iter().any(|tab| drafts.contains(&tab.id)) {
+                continue;
             }
+            // Do not normalize (and copy) a split tree to remove only a
+            // reopen record. Unrelated areas can keep their entire snapshot.
+            let layout = Arc::make_mut(shared);
+            if open {
+                layout.retain(|id| !drafts.contains(id));
+            }
+            layout.closed.retain(|tab| !drafts.contains(&tab.id));
         }
     }
 
@@ -254,10 +344,10 @@ impl ChatSpaces {
     /// Merge corresponding areas across native windows, keeping this window's
     /// focus and active root. Distinct roots retain independent pane trees.
     pub fn include_window(&mut self, other: &Self) {
-        Arc::make_mut(&mut self.loose).include_window(&other.loose);
+        TabLayout::include_shared_window(&mut self.loose, &other.loose);
         for (root, layout) in &other.roots {
             match self.roots.get_mut(root) {
-                Some(existing) => Arc::make_mut(existing).include_window(layout),
+                Some(existing) => TabLayout::include_shared_window(existing, layout),
                 None => {
                     self.roots.insert(root.clone(), layout.clone());
                 }
@@ -284,11 +374,35 @@ impl ChatSpaces {
     /// Remove invalid documents from every retained area, including its closed
     /// tab history. Root ownership is unaffected by document cleanup.
     pub fn retain_documents(&mut self, keep: impl Fn(&str) -> bool) {
-        for layout in self.shared_layouts_mut().map(Arc::make_mut) {
-            layout.retain(|id| is_chat(id) || keep(id));
-            layout
+        for shared in self.shared_layouts_mut() {
+            let keep = |id: &str| is_chat(id) || keep(id);
+            let open = shared.plan_retain(keep);
+            let mut closed = shared
                 .closed
-                .retain(|tab| is_chat(&tab.id) || keep(&tab.id));
+                .iter()
+                .enumerate()
+                .filter_map(|(index, tab)| (!keep(&tab.id)).then_some(index))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .peekable();
+            let open_changed = open.has_removals();
+            let closed_changed = closed.peek().is_some();
+            if !open_changed && !closed_changed {
+                continue;
+            }
+            let layout = Arc::make_mut(shared);
+            if open_changed {
+                layout.apply_retain(open);
+            }
+            // Closed-only cleanup does not need to touch the pane tree.
+            if closed_changed {
+                let mut index = 0;
+                layout.closed.retain(|_| {
+                    let retain = closed.next_if_eq(&index).is_none();
+                    index += 1;
+                    retain
+                });
+            }
         }
     }
 
@@ -296,8 +410,31 @@ impl ChatSpaces {
         std::iter::once(&mut self.loose).chain(self.roots.values_mut())
     }
 
-    pub(super) fn root_layout_mut(&mut self, root: &str) -> Option<&mut TabLayout> {
-        self.roots.get_mut(root).map(Arc::make_mut)
+    pub fn retarget_document_to_existing(&mut self, root: &str, from: &str, to: &str) -> bool {
+        self.retarget_in_root(root, from, to, true)
+    }
+
+    /// Exact retained session area only; another session with identical
+    /// document arguments is independent.
+    pub fn retarget_document(&mut self, root: &str, from: &str, to: &str) -> bool {
+        self.retarget_in_root(root, from, to, false)
+    }
+
+    fn retarget_in_root(&mut self, root: &str, from: &str, to: &str, elsewhere: bool) -> bool {
+        let Some(shared) = self.roots.get_mut(root) else {
+            return false;
+        };
+        // The return value reports ownership of this area; its parked views
+        // can reference the old address even when the layout no longer does.
+        if shared.references_for_retarget(from, to, elsewhere) {
+            let layout = Arc::make_mut(shared);
+            if elsewhere {
+                layout.retarget_document_to_existing(from, to);
+            } else {
+                layout.retarget_document(from, to);
+            }
+        }
+        true
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -333,3 +470,46 @@ fn valid_root(id: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod removal_order_tests {
+    use super::*;
+    use crate::Edge;
+
+    #[test]
+    fn batch_deletion_keeps_the_same_nested_pane_geometry_for_any_input_order() {
+        let mut spaces = ChatSpaces::default();
+        spaces.select("chat:/root");
+        let mut layout = spaces.active_layout().clone();
+        for n in 0..8 {
+            let id = format!("chat:/child-{n}");
+            layout.open(&id, |_| false);
+            let panes = layout.pane_ids();
+            layout.split(
+                &id,
+                panes[(n * 3) % panes.len()],
+                [Edge::Right, Edge::Bottom, Edge::Left, Edge::Top][(n * 3) % 4],
+            );
+        }
+        spaces.save_active(layout);
+
+        let first = "chat:/child-3";
+        let second = "chat:/child-5";
+        let mut expected = spaces.clone();
+        expected.remove_chats([first]);
+        expected.remove_chats([second]);
+
+        let absent: Vec<_> = (0..40).map(|n| format!("chat:/absent-{n}")).collect();
+        for extra in [&[][..], absent.as_slice()] {
+            for ids in [[first, second], [second, first]] {
+                let mut batch = spaces.clone();
+                batch.remove_chats(ids.into_iter().chain(extra.iter().map(String::as_str)));
+                assert_eq!(
+                    batch.active_layout().rects_spaced(1600., 1000., 5.),
+                    expected.active_layout().rects_spaced(1600., 1000., 5.),
+                );
+                assert_eq!(batch, expected);
+            }
+        }
+    }
+}

@@ -102,7 +102,9 @@ impl SentImages {
         }
     }
 
-    pub(super) fn retain(&mut self, entries: &[crate::transcript::Entry]) {
+    /// Returns whether a visible view may now retry a previously full queue.
+    pub(super) fn retain(&mut self, entries: &[crate::transcript::Entry]) -> bool {
+        let mut dropped_owners = false;
         // A cold chat has no local thumbnail slots until its first layout.
         // Shared cache pruning must still run for other, already opened chats.
         if !self.by_id.is_empty() {
@@ -118,9 +120,21 @@ impl SentImages {
             }
             if live.len() != self.by_id.len() {
                 self.by_id.retain(|id, _| live.contains(id.as_str()));
+                dropped_owners = true;
             }
         }
-        SHARED.with(|shared| shared.borrow_mut().cache.prune());
+        SHARED.with(|shared| {
+            let mut shared = shared.borrow_mut();
+            shared.cache.prune();
+            if dropped_owners {
+                // A history splice can retire rows without closing the chat.
+                // Leave running reservations alone, but release waiting work.
+                shared.queue.release_closed();
+                shared.queue.take_capacity_wakeup()
+            } else {
+                false
+            }
+        })
     }
 
     pub(super) fn missing(
@@ -135,7 +149,19 @@ impl SentImages {
             return Vec::new();
         }
         let mut missing = Vec::new();
-        for image in images {
+        let mut dropped_owner = false;
+        // A row may display the same image more than once. It still has one
+        // slot and owner: replacing a queued duplicate would cancel the
+        // already admitted fetch and consume another queue position.
+        let mut seen = (images.len() > 8).then(std::collections::HashSet::new);
+        for (index, image) in images.iter().enumerate() {
+            let first = seen.as_mut().map_or_else(
+                || !images[..index].iter().any(|previous| previous.id == image.id),
+                |seen| seen.insert(image.id.as_str()),
+            );
+            if !first {
+                continue;
+            }
             let slot = match self.by_id.get_mut(&image.id) {
                 Some(slot)
                     if slot.key.connection == connection
@@ -147,6 +173,7 @@ impl SentImages {
                 }
                 Some(_) => {
                     self.by_id.remove(&image.id);
+                    dropped_owner = true;
                     None
                 }
                 None => None,
@@ -176,7 +203,16 @@ impl SentImages {
             }
             missing.push(image.id.clone());
         }
-        SHARED.with(|shared| shared.borrow_mut().cache.prune());
+        // A stable key cannot retire an owner. When scale or connection
+        // replaces one, release its obsolete waiting key before admitting
+        // the new request. Active HTTP/decode reservations still finish.
+        if dropped_owner {
+            SHARED.with(|shared| {
+                let mut shared = shared.borrow_mut();
+                shared.cache.prune();
+                shared.queue.release_closed();
+            });
+        }
         missing
     }
 }
@@ -227,8 +263,11 @@ impl Chat {
                 },
             );
         }
-        // Defer: the current Chat is borrowed while a row is rendering.
-        cx.defer(schedule::drain);
+        // The current Chat is borrowed during rendering. One deferred
+        // application-wide drain covers all image rows drawn in this pass.
+        if SHARED.with(|shared| shared.borrow_mut().queue.defer_drain()) {
+            cx.defer(schedule::after_render);
+        }
     }
 }
 

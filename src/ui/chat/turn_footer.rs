@@ -7,7 +7,10 @@ use crate::ui::{fade, prefs};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::time::Duration;
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 pub(super) const GROUP: &str = "turn-footer-owner";
 
@@ -38,7 +41,13 @@ pub(super) fn user_footer(entry: &Entry, copyable: bool, cx: &App) -> Option<Any
                         "copy-user-message".into(),
                         entry.key,
                     ))
-                    .value(SharedString::from(entry.text.clone()))
+                    .value_fn({
+                        let text = entry.text.clone();
+                        move |_, cx| {
+                            TurnCopyIntent::retire(cx);
+                            SharedString::from(text.clone())
+                        }
+                    })
                     .hint("Копировать сообщение", cx)
                     .xsmall(),
                 )
@@ -99,22 +108,22 @@ pub(super) struct CopyState {
 }
 
 /// The clipboard is shared by all windows. Per-chat generations still
-/// own pending indicators, but only the latest whole-answer click may copy.
+/// own pending indicators, but a later answer or prompt copy wins.
 #[derive(Default)]
-struct TurnCopyIntent(u64);
+struct TurnCopyIntent(Option<Arc<()>>);
 
 impl Global for TurnCopyIntent {}
 
 impl TurnCopyIntent {
-    fn begin(cx: &mut App) -> u64 {
-        let serial = &mut cx.default_global::<Self>().0;
-        *serial = serial.wrapping_add(1);
-        *serial
+    fn begin(cx: &mut App) -> Weak<()> {
+        let intent = &mut cx.default_global::<Self>().0;
+        // Only the app owns the marker. Either copy action can retire it
+        // while workers still own their weak references.
+        Arc::downgrade(intent.insert(Arc::new(())))
     }
 
-    fn is_current(cx: &App, serial: u64) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|intent| intent.0 == serial)
+    fn retire(cx: &mut App) {
+        cx.default_global::<Self>().0 = None;
     }
 }
 
@@ -174,9 +183,10 @@ impl Chat {
             .upgrade()
             .map(|workspace| workspace.read(cx).navigation_generation);
         self.turn_copy.task = Some(cx.spawn(async move |this, cx| {
+            let worker_intent = intent.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { plan.read() })
+                .spawn(async move { plan.read(&worker_intent) })
                 .await;
             let copied = this
                 .update(cx, |chat, cx| {
@@ -184,7 +194,7 @@ impl Chat {
                         return false;
                     }
                     chat.turn_copy.phase = CopyPhase::Idle;
-                    if !TurnCopyIntent::is_current(cx, intent)
+                    if intent.strong_count() == 0
                         || chat.session.key != session
                         || chat.api.as_ref().map(|api| api.connection_id()) != connection
                         || chat
@@ -237,10 +247,10 @@ mod tests {
         app.update(|cx| {
             use super::TurnCopyIntent;
             let older = TurnCopyIntent::begin(cx);
-            assert!(TurnCopyIntent::is_current(cx, older));
+            assert_eq!(older.strong_count(), 1);
             let newer = TurnCopyIntent::begin(cx);
-            assert!(!TurnCopyIntent::is_current(cx, older));
-            assert!(TurnCopyIntent::is_current(cx, newer));
+            assert_eq!(older.strong_count(), 0);
+            assert_eq!(newer.strong_count(), 1);
         });
     }
 

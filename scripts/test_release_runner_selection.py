@@ -242,6 +242,20 @@ class RunnerTests(unittest.TestCase):
     def test_short_release_flag_preserves_extension_conformance(self):
         self.assert_wire_failure(self.runner, "--extensions", ["-r"], status=102)
 
+    def test_continue_after_failure_keeps_unfiltered_extension_conformance(self):
+        flags = ["--no-fail-fast", "--release"]
+        for extension in ("--extensions", "--build-extensions"):
+            with self.subTest(extension=extension):
+                self.assert_wire_failure(load_runner(), extension, flags, status=102)
+
+        # Cargo's compile-only mode, an explicit package, and a test filter
+        # still do not request the extra wire run.
+        for scoped in (["--no-run"], ["-p", "proteus-diff"], ["tests::history"]):
+            with self.subTest(scoped=scoped):
+                runner = load_runner()
+                self.assertEqual(runner.main(["--extensions", *flags, *scoped]), 0)
+                runner.subprocess.call.assert_called_once()
+
     def test_explicit_lock_is_not_inserted_twice(self):
         args = ["-p", "proteus-tabs", "--locked", "--lib"]
         self.runner.main(args)

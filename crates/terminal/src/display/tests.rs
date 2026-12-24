@@ -52,6 +52,204 @@ fn input(receiver: &async_channel::Receiver<Vec<u8>>) -> Vec<u8> {
     bytes.unwrap()
 }
 
+fn display_with_paused_consumer() -> (Display, mpsc::Receiver<Command>) {
+    let grid = Grid::new(20, 3);
+    let (commands, incoming) = mpsc::sync_channel(COMMANDS);
+    let (signals, _) = async_channel::bounded(16);
+    let display = Display {
+        shared: Arc::new(Shared {
+            view: Mutex::new(View {
+                screen: Arc::new(Screen {
+                    columns: grid.columns,
+                    rows: vec![vec![]; grid.rows],
+                    cursor: None,
+                    scrolled: 0,
+                    history: 0,
+                }),
+                base: Base::DEFAULT,
+                grid,
+                scroll: 0,
+                seek: None,
+            }),
+            output_bytes: AtomicUsize::new(0),
+            input_bytes: AtomicUsize::new(0),
+            frame_credit: AtomicBool::new(true),
+            wake_pending: Mutex::new(false),
+            shutdown: AtomicBool::new(false),
+        }),
+        commands,
+        signals,
+    };
+    (display, incoming)
+}
+
+#[test]
+fn repaint_and_scroll_burst_does_not_fill_the_command_queue() {
+    // Pause the consumer to make the order deterministic. These are the same
+    // producer entry points used while the VT worker is handling a large frame.
+    let (display, incoming) = display_with_paused_consumer();
+    for _ in 0..500 {
+        display.snapshot(Base::DEFAULT);
+        display.scroll(1);
+    }
+    assert!(display.try_feed(b"normal terminal output".to_vec()).is_ok());
+    assert!(display.key(key("enter", None)));
+    assert!(matches!(incoming.try_recv(), Ok(Command::Wake)));
+    assert!(matches!(incoming.try_recv(), Ok(Command::Feed(bytes))
+        if bytes == b"normal terminal output"));
+    assert!(matches!(incoming.try_recv(), Ok(Command::Key(_))));
+    assert!(incoming.try_recv().is_err());
+    assert_eq!(display.shared.view.lock().unwrap().scroll, 500);
+}
+
+#[test]
+fn clean_snapshot_reads_use_one_wake_per_new_credit_or_theme() {
+    let (display, incoming) = display_with_paused_consumer();
+    // The real worker can consume a Wake without using credit if its frame
+    // was already clean. Mimic that idle transition between read requests.
+    let mut redundant_wakes = 0;
+    let first = display.shared.view.lock().unwrap().screen.clone();
+    for _ in 0..1000 {
+        assert!(Arc::ptr_eq(&display.snapshot(Base::DEFAULT), &first));
+        if let Ok(Command::Wake) = incoming.try_recv() {
+            redundant_wakes += 1;
+            *display.shared.wake_pending.lock().unwrap() = false;
+        }
+    }
+    assert_eq!(redundant_wakes, 0);
+    assert!(display.shared.frame_credit.swap(false, Ordering::AcqRel));
+    display.snapshot(Base::DEFAULT);
+    assert!(matches!(incoming.try_recv(), Ok(Command::Wake)));
+    *display.shared.wake_pending.lock().unwrap() = false;
+
+    let theme = Base {
+        background: [255; 3],
+        ..Base::DEFAULT
+    };
+    display.snapshot(theme);
+    assert_eq!(display.shared.view.lock().unwrap().base, theme);
+    assert!(matches!(incoming.try_recv(), Ok(Command::Wake)));
+}
+
+#[test]
+fn full_queue_does_not_claim_to_hold_a_wake() {
+    let (display, incoming) = display_with_paused_consumer();
+    for _ in 0..COMMANDS {
+        assert!(display.reset());
+    }
+    display.scroll(1);
+    assert!(!*display.shared.wake_pending.lock().unwrap());
+    for _ in 0..COMMANDS {
+        assert!(matches!(incoming.try_recv(), Ok(Command::Reset)));
+    }
+    assert!(incoming.try_recv().is_err());
+
+    display.scroll(2);
+    assert!(*display.shared.wake_pending.lock().unwrap());
+    assert!(matches!(incoming.try_recv(), Ok(Command::Wake)));
+    assert_eq!(display.shared.view.lock().unwrap().scroll, 3);
+}
+
+#[test]
+fn empty_terminal_input_preserves_display_scrollback_but_real_typing_resumes_it() {
+    for engine in engines() {
+        let spawned = Display::with_engine(Grid::new(30, 3), Base::DEFAULT, engine).unwrap();
+        let display = &spawned.display;
+        assert!(display.feed("older line\r\n".repeat(40).into_bytes()));
+        screen(display, |screen| screen.history > 25);
+        display.scroll_to(8);
+        let previous = screen(display, |screen| screen.scrolled == 8);
+        while spawned.redraw.try_recv().is_ok() {}
+        display.paste("");
+        assert!(display.key(key("ime", Some(""))));
+        // A later feed is FIFO with both input events and forces a redraw
+        // even when the empty input itself did not dirty the display.
+        assert!(display.feed(b"\x1b]0;input queue drained\x07".to_vec()));
+        wait(|| matches!(
+            spawned.signals.try_recv(),
+            Ok(Signal::Title(Some(title))) if title == "input queue drained"
+        ));
+        wait(|| {
+            display.snapshot(Base::DEFAULT);
+            spawned.redraw.try_recv().is_ok()
+        });
+        let actual = display.snapshot(Base::DEFAULT);
+        assert_eq!(actual.scrolled, previous.scrolled, "{engine}");
+        assert!(spawned.input.try_recv().is_err());
+
+        assert!(display.key(key("a", Some("a"))));
+        assert_eq!(input(&spawned.input), b"a");
+        screen(display, |screen| screen.scrolled == 0);
+    }
+}
+
+#[test]
+fn rejected_terminal_input_keeps_scrollback_until_a_key_is_accepted() {
+    for engine in engines() {
+        let spawned = Display::with_engine(Grid::new(30, 3), Base::DEFAULT, engine).unwrap();
+        let display = &spawned.display;
+        assert!(display.feed("older line\r\n".repeat(40).into_bytes()));
+        screen(display, |screen| screen.history > 25);
+        // Keep the input receiver alive but stop draining its bounded queue.
+        for occupied in 1..=COMMANDS {
+            assert!(display.key(key("a", Some("a"))));
+            wait(|| spawned.input.len() == occupied);
+        }
+        display.scroll_to(8);
+        let previous = screen(display, |screen| screen.scrolled == 8);
+
+        assert!(display.key(key("b", Some("b"))));
+        wait(|| matches!(spawned.signals.try_recv(), Ok(Signal::InputRejected(_))));
+        assert!(display.feed(b"\x1b]0;rejected input settled\x07".to_vec()));
+        wait(|| matches!(
+            spawned.signals.try_recv(),
+            Ok(Signal::Title(Some(title))) if title == "rejected input settled"
+        ));
+        let redraw = screen(display, |view| !std::ptr::eq(view, previous.as_ref()));
+        assert_eq!(redraw.scrolled, 8, "{engine}");
+        assert_eq!(spawned.input.len(), COMMANDS, "{engine}");
+
+        assert_eq!(input(&spawned.input), b"a");
+        assert!(display.key(key("b", Some("b"))));
+        wait(|| spawned.input.len() == COMMANDS);
+        screen(display, |screen| screen.scrolled == 0);
+        for _ in 1..COMMANDS {
+            assert_eq!(input(&spawned.input), b"a");
+        }
+        assert_eq!(input(&spawned.input), b"b");
+    }
+}
+
+#[test]
+fn clipboard_empty_text_is_not_a_bracketed_paste_event() {
+    for engine in engines() {
+        let spawned = Display::with_engine(Grid::new(30, 3), Base::DEFAULT, engine).unwrap();
+        let display = &spawned.display;
+        assert!(display.feed("older line\r\n".repeat(40).into_bytes()));
+        assert!(display.feed(b"\x1b[?2004h".to_vec()));
+        screen(display, |screen| screen.history > 25);
+        display.scroll_to(8);
+        screen(display, |screen| screen.scrolled == 8);
+
+        display.paste("");
+        assert!(display.feed(b"\x1b]0;empty paste settled\x07".to_vec()));
+        wait(|| matches!(
+            spawned.signals.try_recv(),
+            Ok(Signal::Title(Some(title))) if title == "empty paste settled"
+        ));
+        assert!(spawned.input.try_recv().is_err(), "{engine}");
+        assert_eq!(display.snapshot(Base::DEFAULT).scrolled, 8, "{engine}");
+
+        display.paste("line\nnext");
+        assert_eq!(
+            input(&spawned.input),
+            b"\x1b[200~line\rnext\x1b[201~",
+            "{engine}"
+        );
+        screen(display, |screen| screen.scrolled == 0);
+    }
+}
+
 #[test]
 fn split_binary_utf8_and_ansi_preserve_parser_state() {
     for engine in engines() {
@@ -206,13 +404,15 @@ fn resize_scroll_and_title_bell_are_display_only() {
         assert_eq!(painted.history, 2);
         spawned.display.scroll_to(0);
         spawned.display.scroll_to(2);
-        screen(&spawned.display, |s| {
+        let archived = screen(&spawned.display, |s| {
             s.scrolled == 2 && s.text().contains('a')
         });
+        assert_eq!(archived.cursor, None);
         spawned.display.scroll_to(0);
-        screen(&spawned.display, |s| {
+        let live = screen(&spawned.display, |s| {
             s.scrolled == 0 && s.history == 2 && s.text().contains('d')
         });
+        assert_eq!(live.cursor, Some((1, 1)));
         assert!(spawned.input.try_recv().is_err());
         spawned.display.resize(Grid::new(30, 4));
         screen(&spawned.display, |screen| {
@@ -229,6 +429,46 @@ fn resize_scroll_and_title_bell_are_display_only() {
         assert!(signals.contains(&Signal::Bell));
         assert!(spawned.input.is_empty());
     }
+}
+
+#[test]
+fn queued_keys_preserve_utf8_optional_text_and_input_credit() {
+    let (display, incoming) = display_with_paused_consumer();
+    let typed = Key {
+        alt: true,
+        shift: true,
+        ..key("ж", Some("ёж"))
+    };
+    let cases = [typed, key("up", None), key("x", Some(""))];
+    let mut total = 0;
+    for original in cases {
+        assert!(display.key(original));
+        let Command::Key(queued) = incoming.try_recv().unwrap() else {
+            panic!("expected a queued key");
+        };
+        let queued = queued.borrowed();
+        assert_eq!(queued.key, original.key);
+        assert_eq!(queued.text, original.text);
+        assert_eq!(
+            (queued.ctrl, queued.alt, queued.shift),
+            (original.ctrl, original.alt, original.shift)
+        );
+        total += 128 + original.text.map_or(0, str::len);
+    }
+    assert_eq!(display.shared.input_bytes.load(Ordering::Relaxed), total);
+
+    let oversized = "x".repeat(4097);
+    assert!(!display.key(key("x", Some(&oversized))));
+    assert!(!display.key(key("shift", None)));
+    assert_eq!(display.shared.input_bytes.load(Ordering::Relaxed), total);
+    assert!(incoming.try_recv().is_err());
+
+    // A known terminal key is still consumed by the focus handler when its
+    // bounded queue cannot accept the input; it must not reach unrelated UI.
+    display.shared.input_bytes.store(QUEUE_BYTES, Ordering::Relaxed);
+    assert!(display.key(typed));
+    assert_eq!(display.shared.input_bytes.load(Ordering::Relaxed), QUEUE_BYTES);
+    assert!(incoming.try_recv().is_err());
 }
 
 #[test]

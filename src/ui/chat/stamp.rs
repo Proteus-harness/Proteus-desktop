@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::transcript::{Entry, Role};
 
+#[cfg(test)]
 pub(super) fn hidden(entries: &[Entry], entry: &Entry) -> bool {
     entry
         .tool
@@ -23,15 +24,11 @@ pub(super) fn last_visible_except(
     entries: &[Entry],
     mut folded: impl FnMut(usize) -> bool,
 ) -> Option<usize> {
-    let mut rows = (0..entries.len()).rev();
-    let tail = rows.next()?;
-    if !hidden(entries, &entries[tail]) && !folded(tail) {
-        return Some(tail);
-    }
-    // The usual visible tail needs no index. When walking past it, discover
-    // live progress positions once instead of rescanning for each saved alias.
+    // Start the same lazy lookup at the tail. Ordinary prose and non-task
+    // tools need no progress index; a saved alias must not rediscover the
+    // entire resident history again on the next row.
     let mut progress = crate::transcript::subagent::ProgressRows::default();
-    rows.find(|&row| {
+    (0..entries.len()).rev().find(|&row| {
         !entries[row]
             .tool
             .as_ref()
@@ -69,20 +66,24 @@ pub(super) fn turn_end(
     if entry.role == Role::User || entry.streaming {
         return None;
     }
-    let next = entries[end..]
-        .iter()
-        .enumerate()
-        .find(|(offset, entry)| !is_hidden(end + offset, entry));
-    if !next.map_or(complete_tail, |(_, entry)| entry.role == Role::User) {
+    // A hidden progress alias can be the last physical row and carry
+    // persisted metrics. Keep the latest one while finding the boundary,
+    // without walking that raw suffix again or reading the next visible turn.
+    let mut metrics = entry.turn_metrics.as_ref();
+    let mut ended = complete_tail;
+    for (offset, row) in entries[end..].iter().enumerate() {
+        if !is_hidden(end + offset, row) {
+            ended = row.role == Role::User;
+            break;
+        }
+        if let Some(summary) = row.turn_metrics.as_ref() {
+            metrics = Some(summary);
+        }
+    }
+    if !ended {
         return None;
     }
-    // A hidden child progress alias may be the last physical row. Only
-    // consider this ending and its hidden suffix, never an adjacent turn.
-    let boundary = next.map_or(entries.len(), |(offset, _)| end + offset);
-    let metrics = entries[end - 1..boundary]
-        .iter()
-        .rev()
-        .find_map(|row| row.turn_metrics.clone());
+    let metrics = metrics.cloned();
     // The nearest time and the last nonblank answer may belong to different rows.
     let mut footer = TurnEnd {
         metrics,
@@ -100,7 +101,9 @@ pub(super) fn turn_end(
         }
         footer.time = footer.time.or(row.time);
         if !footer.copyable && row.role == Role::Assistant {
-            footer.copyable = !row.text.trim().is_empty();
+            // The copy affordance only needs to find the first nonblank
+            // scalar; avoid scanning the suffix of a large padded answer.
+            footer.copyable = !row.text.trim_start().is_empty();
         }
         if footer.copyable && footer.time.is_some() && footer.metrics.is_some() {
             return Some(footer);
@@ -314,6 +317,16 @@ mod tests {
         let full = turn_end(&rows, rows.len(), true).unwrap();
         assert_eq!(full.time, Some(102));
         assert!(full.copyable);
+    }
+
+    #[::core::prelude::v1::test]
+    fn copy_affordance_recognizes_text_before_a_large_whitespace_suffix() {
+        let mut rows = transcript(&["user", "assistant"]).entries().to_vec();
+        let spaces = " \u{202f}\n".repeat(128 * 1024);
+        rows[1].text = format!("\t\u{3000}ответ{spaces}").into();
+        assert!(turn_end(&rows, 2, true).unwrap().copyable);
+        rows[1].text = spaces.into();
+        assert!(!turn_end(&rows, 2, true).unwrap().copyable);
     }
 
     #[test]

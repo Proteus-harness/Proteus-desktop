@@ -78,17 +78,27 @@ fn archived(
             revision: revision.to_owned(),
             base: None,
         };
-        let page = read(&cursor, before - first)?;
-        (super::super::history::page_matches(&cursor, &page)
-            && page.start == first
-            && before <= page.total)
-            .then_some(page.messages)
+        let mut page = read(&cursor, before - first)?;
+        if !super::super::history::page_matches(&cursor, &page) {
+            return None;
+        }
+        // A legacy Core can ignore the shorter limit. Its page ending at
+        // the same cursor still contains the requested suffix.
+        let skip = first.checked_sub(page.start)?;
+        page.messages.drain(..skip);
+        Some(page.messages)
     };
     if row >= end {
         return None;
     }
     let before = row.saturating_add(HISTORY_PAGE_ROWS).min(end);
-    let first = page(row, before).or_else(|| page(row, row + 1))?;
+    let first = page(row, before).or_else(|| {
+        if before == row + 1 {
+            None
+        } else {
+            page(row, row + 1)
+        }
+    })?;
     let user = first.first().filter(|m| m.role == "user")?;
     let mut result = Preview::new(user.message_id, &user.text, !user.images.is_empty());
     let next = row + first.len();
@@ -115,6 +125,31 @@ fn archived(
     Some(result)
 }
 
+fn prefer_resident(
+    displayed: &[Entry],
+    live_entries: Option<&[Entry]>,
+    row: usize,
+    range: Option<HistoryRange>,
+) -> Option<ResidentPreview> {
+    let local = resident(displayed, row, range);
+    if local.as_ref().is_some_and(|preview| preview.complete) {
+        return local;
+    }
+    let fallback = live_entries.zip(range).and_then(|(entries, mut live)| {
+        live.start = live.total.checked_sub(entries.len())?;
+        live.rows = entries.len();
+        resident(entries, row, Some(live))
+    });
+    match (local, fallback) {
+        (Some(old), Some(new))
+            if new.complete && old.content.id.is_some() && old.content.id == new.content.id =>
+        {
+            Some(new)
+        }
+        (local, fallback) => local.or(fallback),
+    }
+}
+
 pub(super) fn card(
     chat: &WeakEntity<Chat>,
     row: usize,
@@ -126,12 +161,14 @@ pub(super) fn card(
     let value = chat
         .read_with(cx, |chat, cx| {
             let range = document_range(chat);
-            let local = resident(chat.display_transcript().entries(), row, range).or_else(|| {
-                let mut live = range.filter(|_| chat.history.archived())?;
-                let entries = chat.session.transcript.entries();
-                live.start = live.total.checked_sub(entries.len())?;
-                resident(entries, row, Some(live))
-            });
+            let local = prefer_resident(
+                chat.display_transcript().entries(),
+                chat.history
+                    .archived()
+                    .then(|| chat.session.transcript.entries()),
+                row,
+                range,
+            );
             let source = if local.as_ref().is_some_and(|preview| preview.complete) {
                 None
             } else {
@@ -298,4 +335,107 @@ fn resident_tool_only_preview_needs_no_archive_after_its_next_user() {
     let answered = resident(entries, 103, Some(range)).unwrap();
     assert!(answered.complete);
     assert_eq!(answered.content.reply.as_deref(), Some("following answer"));
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn a_partial_archive_preview_uses_the_complete_already_loaded_live_turn() {
+    use proteus_contracts::app_protocol::AppTranscriptMessage;
+
+    let rows = |items: &[(&str, &str)]| {
+        items
+            .iter()
+            .map(|&(role, text)| AppTranscriptMessage {
+                message_id: Some(uuid::Uuid::from_u128(match text {
+                    "question" => 1,
+                    "live answer" => 2,
+                    _ => 3,
+                })),
+                role: role.into(),
+                text: text.into(),
+                timestamp_ms: None,
+                phase: None,
+                images: vec![],
+                subagent: None,
+                tool: None,
+                turn_metrics: None,
+                streaming: false,
+            })
+            .collect()
+    };
+    let mut archive = crate::transcript::Transcript::default();
+    archive.reset(rows(&[("assistant", "previous"), ("user", "question")]));
+    let mut live = crate::transcript::Transcript::default();
+    live.reset(rows(&[("user", "question"), ("assistant", "live answer")]));
+    let range = Some(HistoryRange {
+        start: 98,
+        rows: 2,
+        total: 101,
+    });
+
+    let preview = prefer_resident(archive.entries(), Some(live.entries()), 99, range).unwrap();
+    assert!(
+        preview.complete,
+        "already-loaded answer should suppress the history RPC"
+    );
+    assert_eq!(preview.content.prompt, "question");
+    assert_eq!(preview.content.reply.as_deref(), Some("live answer"));
+
+    live.reset(rows(&[
+        ("user", "rewritten question"),
+        ("assistant", "live answer"),
+    ]));
+    let rewritten = prefer_resident(archive.entries(), Some(live.entries()), 99, range).unwrap();
+    assert!(
+        !rewritten.complete,
+        "a prompt at the same ordinal can be a different turn"
+    );
+    assert_eq!(rewritten.content.prompt, "question");
+
+    let archive_only = prefer_resident(archive.entries(), None, 99, range).unwrap();
+    assert!(!archive_only.complete);
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn short_archived_preview_accepts_the_requested_suffix_of_a_legacy_page() {
+    let mut reads = Vec::new();
+    let preview = archived(90, 91, "saved", |cursor, limit| {
+        reads.push((cursor.before, limit));
+        let start = cursor.before - HISTORY_PAGE_ROWS;
+        Some(AppTranscriptPage {
+            revision: cursor.revision.clone(),
+            start,
+            total: 125,
+            base: None,
+            messages: (start..cursor.before)
+                .map(|row| proteus_contracts::app_protocol::AppTranscriptMessage {
+                    message_id: None,
+                    role: if row == 90 { "user" } else { "assistant" }.into(),
+                    text: format!("row {row}"),
+                    timestamp_ms: None,
+                    phase: None,
+                    images: vec![],
+                    subagent: None,
+                    tool: None,
+                    turn_metrics: None,
+                    streaming: false,
+                })
+                .collect(),
+        })
+    });
+    let preview = preview.expect("the legacy page contains the requested prompt");
+    assert_eq!(preview.prompt, "row 90");
+    assert_eq!(preview.reply, None);
+    assert_eq!(reads, [(91, 1)]);
+
+    reads.clear();
+    assert!(
+        archived(90, 91, "saved", |cursor, limit| {
+            reads.push((cursor.before, limit));
+            None
+        })
+        .is_none()
+    );
+    assert_eq!(reads, [(91, 1)], "no identical one-row fallback");
 }

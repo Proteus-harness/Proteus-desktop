@@ -7,7 +7,8 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
     let mut offset = 0;
     let (mut old, mut new) = (None, None);
     let (mut hunk, mut envelope) = (false, false);
-    let mut keep_git_path = false;
+    let mut keep_literal_path = false;
+    let (mut explicit_source, mut explicit_target) = (false, false);
     let mut remaining = None;
     let mut binary = BinaryPart::Outside;
     let mut input = patch.split_inclusive('\n').peekable();
@@ -20,10 +21,10 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
         // A plain unified patch has no `diff --git` envelope. Count the
         // current hunk before interpreting ---/+++ as a new file: source
         // lines beginning with --/++ are valid changed content too.
+        let at_file_boundary = !envelope && (!hunk || remaining == Some((0, 0)));
         let plain_header = line.starts_with("--- ")
             && input.peek().is_some_and(|next| next.starts_with("+++ "))
-            && !envelope
-            && (!hunk || remaining == Some((0, 0)))
+            && at_file_boundary
             && (files.is_empty()
                 || matches!(binary, BinaryPart::Header)
                 || hunk
@@ -33,9 +34,26 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
                         .lines()
                         .any(|line| line.starts_with("+++ "))));
         let git_header = line.strip_prefix("diff --git ");
+        // GNU recursive output includes a command before each pair of
+        // timestamped file headers. Keep it with that file's clipboard bytes,
+        // but don't render it as a source row or a note on the previous file.
+        let gnu_preamble =
+            at_file_boundary && git_header.is_none() && line.starts_with("diff -") && {
+                let mut headers = input.clone();
+                headers
+                    .next()
+                    .is_some_and(|old| old.starts_with("--- ") && timestamped_header(old))
+                    && headers
+                        .next()
+                        .is_some_and(|new| new.starts_with("+++ ") && timestamped_header(new))
+            };
         let same_path = git_header.and_then(literal_git_directory);
-        let literal_git_path = same_path.is_some();
-        let start = if plain_header {
+        let literal_path = gnu_preamble
+            || same_path.is_some()
+            || (plain_header
+                && timestamped_header(line)
+                && input.peek().is_some_and(|next| timestamped_header(next)));
+        let start = if plain_header || gnu_preamble {
             Some(File::default())
         } else if let Some(header) = git_header {
             envelope = false;
@@ -67,7 +85,8 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
         if let Some(file) = start {
             finish_block(&mut files, patch, &clipboard, None);
             clipboard = ClipboardBlock::new(line_start);
-            keep_git_path = literal_git_path;
+            keep_literal_path = literal_path;
+            (explicit_source, explicit_target) = (false, false);
             new = (file.status == "added").then_some(1);
             old = None;
             hunk = envelope;
@@ -96,14 +115,20 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
             hunk = true;
             file.hunks.push(file.lines.len());
         } else if !hunk && line.starts_with("--- ") {
-            let path = file_header_path(&line[4..], keep_git_path);
+            if explicit_source {
+                continue;
+            }
+            let path = file_header_path(&line[4..], keep_literal_path);
             if path != "/dev/null" {
                 file.old_path = Some(path);
             } else {
                 file.status = "added".into();
             }
         } else if !hunk && line.starts_with("+++ ") {
-            let path = file_header_path(&line[4..], keep_git_path);
+            if explicit_target {
+                continue;
+            }
+            let path = file_header_path(&line[4..], keep_literal_path);
             if path != "/dev/null" {
                 file.path = path;
             } else {
@@ -111,15 +136,26 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
                 file.path = file.old_path.clone().unwrap_or_default();
             }
         } else if !hunk && line.starts_with("rename from ") {
+            // Rename metadata is already repository-relative. The later
+            // ---/+++ headers may have no artificial a/ and b/ prefixes.
+            explicit_source = true;
             file.old_path = Some(unquote(&line[12..]));
             file.status = "renamed".into();
         } else if !hunk && line.starts_with("rename to ") {
+            explicit_target = true;
             file.path = unquote(&line[10..]);
             file.status = "renamed".into();
+        } else if !hunk && let Some(source) = line.strip_prefix("copy from ") {
+            // Copy metadata is repository-relative too. A later unified
+            // header may have been emitted without artificial prefixes.
+            explicit_source = true;
+            file.old_path = Some(unquote(source));
+            file.status = "copied".into();
+            file.lines.push(Line::new(Kind::Note, line));
         } else if !hunk && let Some(target) = line.strip_prefix("copy to ") {
-            // Like rename metadata, this is a repository-relative path,
-            // not a space-separated pair. Keep the existing copy note.
+            explicit_target = true;
             file.path = unquote(target);
+            file.status = "copied".into();
             file.lines.push(Line::new(Kind::Note, line));
         } else if !hunk && line.starts_with("new file mode ") {
             file.status = "added".into();
@@ -187,6 +223,25 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
         .filter(|source| files.len() == 1 && std::ptr::eq(clipboard.text(patch), source.as_str()));
     finish_block(&mut files, patch, &clipboard, shared);
     files
+}
+
+/// GNU unified headers append a tab and an ISO date to the real path.
+/// Without that evidence keep recognizing the conventional a/ and b/ labels.
+fn timestamped_header(header: &str) -> bool {
+    let Some((_, stamp)) = header.split_once('\t') else {
+        return false;
+    };
+    let Some(date) = stamp.as_bytes().get(..11) else {
+        return false;
+    };
+    date[4] == b'-'
+        && date[7] == b'-'
+        && date[10] == b' '
+        && date[..4]
+            .iter()
+            .chain(&date[5..7])
+            .chain(&date[8..10])
+            .all(u8::is_ascii_digit)
 }
 
 /// With no prefix, Git repeats the exact same path for same-file changes
@@ -344,9 +399,9 @@ fn path(header: &str) -> String {
     file_header_path(header, false)
 }
 
-fn file_header_path(header: &str, keep_git_path: bool) -> String {
+fn file_header_path(header: &str, keep_literal_path: bool) -> String {
     let value = unquote(header.split('\t').next().unwrap_or(header));
-    if keep_git_path {
+    if keep_literal_path {
         return value;
     }
     let value = value

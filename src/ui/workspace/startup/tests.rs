@@ -80,6 +80,29 @@ fn owned_restore_prefers_a_required_address_not_an_unrelated_hidden_chat() {
     assert_eq!(boot.resumed, paths(&["/sessions/visible"]));
 }
 
+#[::core::prelude::v1::test]
+fn startup_preloads_the_focused_split_without_reordering_restoration() {
+    let server = Server::start(&["/sessions/left", "/sessions/right"]);
+    let mut saved = TabLayout::default();
+    saved.open("chat:/sessions/left", |_| false);
+    saved.open("chat:/sessions/right", |_| false);
+    saved.split("chat:/sessions/right", PaneId(0), Edge::Right);
+    let right = saved.pane_of("chat:/sessions/right").unwrap();
+    saved.activate(right, "chat:/sessions/right");
+
+    let boot = boot_with(
+        &codex_options(),
+        saved,
+        |_, preferred| {
+            assert_eq!(preferred, Some(Path::new("/sessions/right")));
+            Ok((server.api(), None))
+        },
+        |_| panic!("no Codex chat is required"),
+    )
+    .unwrap();
+    assert_eq!(boot.resumed, paths(&["/sessions/left", "/sessions/right"]));
+}
+
 #[test]
 fn stale_saved_chat_resumes_the_bootstrap_fallback() {
     let server = Server::start(&["/sessions/latest"]);

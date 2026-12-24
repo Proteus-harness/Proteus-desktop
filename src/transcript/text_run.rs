@@ -266,10 +266,19 @@ impl Transcript {
             return unchanged();
         };
         let changes = Changes::Run { row, len, start };
-        // A resident streaming row can finish the batch exactly where it
-        // started. Keep its source allocation and the original event effects.
-        if index.is_some_and(|index| self.entries[index].streaming && edit.matches_base()) {
-            return TextRunOutcome::new(changes, Change::None);
+        // The batch may finish with the same bytes even when the row resumes
+        // streaming. Invalidate layout for that state change, not its text.
+        if let Some(index) = index
+            && edit.matches_base()
+        {
+            let entry = &mut self.entries[index];
+            let layout = if entry.streaming {
+                Change::None
+            } else {
+                entry.streaming = true;
+                Change::Updated(index)
+            };
+            return TextRunOutcome::new(changes, layout);
         }
         #[cfg(test)]
         {
@@ -322,6 +331,18 @@ impl<'a> DeltaEdit<'a> {
             offset <= length && self.tail.is_char_boundary(offset - self.keep)
         };
         let keep = if valid { offset } else { length };
+        if keep <= self.keep && &self.base[keep..] == text {
+            // A replay can also undo an earlier overwrite in this batch.
+            // Borrow the restored original instead of copying its suffix.
+            self.keep = self.base.len();
+            self.tail.clear();
+            return;
+        }
+        if keep >= self.keep && &self.tail[keep - self.keep..] == text {
+            // A repeated correction to the already composed tail does not
+            // need another write. Its envelope is still delivered in order.
+            return;
+        }
         if keep <= self.keep {
             self.keep = keep;
             self.tail.clear();

@@ -125,6 +125,40 @@ fn git_header_keeps_spaces_in_same_file_binary_and_mode_paths() {
 }
 
 #[test]
+fn edited_git_rename_keeps_literal_source_and_destination_from_metadata() {
+    // The same Git rename with regular and --no-prefix hunk headers.
+    for (old_header, new_header) in [
+        ("a/a/old.rs", "b/b/renamed.rs"),
+        ("a/old.rs", "b/renamed.rs"),
+    ] {
+        let patch = format!(
+            "diff --git {old_header} {new_header}\n\
+             similarity index 63%\n\
+             rename from a/old.rs\n\
+             rename to b/renamed.rs\n\
+             index 1111111..2222222 100644\n\
+             --- {old_header}\n\
+             +++ {new_header}\n\
+             @@ -2,3 +2,3 @@\n line 2\n-line 3\n+updated middle line\n line 4\n"
+        );
+        let info = FileInfo {
+            path: "b/renamed.rs".into(),
+            status: "renamed".into(),
+            ..FileInfo::default()
+        };
+        let files = parse(&patch, &[info]);
+        let [file] = files.as_slice() else {
+            panic!("expected one rename card: {files:?}");
+        };
+        assert_eq!(file.old_path.as_deref(), Some("a/old.rs"));
+        assert_eq!(file.path, "b/renamed.rs");
+        assert_eq!((file.added, file.removed), (1, 1));
+        assert_eq!((file.lines[1].old, file.lines[2].new), (Some(3), Some(3)));
+        assert_eq!(file.patch.as_str(), patch);
+    }
+}
+
+#[test]
 fn copy_metadata_supplies_the_exact_destination_in_the_git_header() {
     let patch = concat!(
         "diff --git a/vendor b/original.txt b/vendor b/copy.txt\n",
@@ -150,6 +184,64 @@ fn copy_metadata_supplies_the_exact_destination_in_the_git_header() {
 }
 
 #[test]
+fn edited_copies_keep_both_literal_paths_and_one_file_card() {
+    let source = "a/old file.rs";
+    let destination = "b/copied file.rs";
+    // From git diff --cached -C --find-copies-harder, with/without --no-prefix.
+    for (old_header, new_header) in [
+        (source, destination),
+        ("a/a/old file.rs", "b/b/copied file.rs"),
+    ] {
+        let patch = format!(
+            concat!(
+                "diff --git {old_header} {new_header}\n",
+                "similarity index 96%\n",
+                "copy from {source}\n",
+                "copy to {destination}\n",
+                "index e152aac..d17aaa4 100644\n",
+                "--- {old_header}\t\n",
+                "+++ {new_header}\t\n",
+                "@@ -14,3 +14,3 @@ ordinary older line 13\n",
+                " ordinary older line 14\n",
+                "-ordinary older line 15\n",
+                "+updated middle line\n",
+                " ordinary older line 16\n"
+            ),
+            old_header = old_header,
+            new_header = new_header,
+            source = source,
+            destination = destination,
+        );
+        for info in [
+            vec![],
+            vec![FileInfo {
+                path: destination.into(),
+                status: "copied".into(),
+                ..FileInfo::default()
+            }],
+        ] {
+            let files = parse(&patch, &info);
+            let [file] = files.as_slice() else {
+                panic!("expected one copy card, got {}", files.len());
+            };
+            assert_eq!(file.path, destination);
+            assert_eq!(file.old_path.as_deref(), Some(source));
+            assert_eq!(file.status, "copied");
+            assert_eq!((file.added, file.removed), (1, 1));
+            assert!(file
+                .lines
+                .iter()
+                .any(|row| row.kind == Kind::Removed && row.old == Some(15)));
+            assert!(file
+                .lines
+                .iter()
+                .any(|row| row.kind == Kind::Added && row.new == Some(15)));
+            assert_eq!(file.patch.as_str(), patch);
+        }
+    }
+}
+
+#[test]
 fn header_only_diffs_keep_the_destination_without_inventing_a_rename() {
     for (header, expected) in [
         (r#"diff --git "a/old\"name" "b/\320\260.txt""#, "а.txt"),
@@ -167,6 +259,30 @@ fn plain_headers_keep_distinct_paths_without_an_envelope() {
     let files = parse("--- a/old name\n+++ b/new name\n", &[]);
     assert_eq!(files[0].path, "new name");
     assert_eq!(files[0].old_path.as_deref(), Some("old name"));
+}
+
+#[test]
+fn timestamped_unified_headers_preserve_literal_directories_and_file_cards() {
+    // GNU diff -u emits an actual path followed by a tab and timestamp.
+    // These a/ and b/ directories are not Git's synthetic side prefixes.
+    let patch = concat!(
+        "--- a/main file.rs\t2026-12-23 09:30:00.000000000 +0300\n",
+        "+++ b/main file.rs\t2026-12-23 09:31:00.000000000 +0300\n",
+        "@@ -1 +1 @@\n-old\n+new\n",
+    );
+    let files = parse(
+        patch,
+        &[FileInfo {
+            path: "b/main file.rs".into(),
+            status: "modified".into(),
+            ..FileInfo::default()
+        }],
+    );
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "b/main file.rs");
+    assert_eq!(files[0].old_path.as_deref(), Some("a/main file.rs"));
+    assert_eq!((files[0].added, files[0].removed), (1, 1));
+    assert_eq!(files[0].patch.as_str(), patch);
 }
 
 #[test]
@@ -563,4 +679,30 @@ fn apply_patch_with_unknown_counts_keeps_delimiter_like_source() {
         (Kind::Removed, None)
     );
     assert_eq!(file.lines[0].text, "- ");
+}
+
+#[test]
+fn recursive_gnu_diff_keeps_each_command_with_its_own_clipboard_block() {
+    // GNU diff -ru emits a command line before *each* unified file block.
+    let first = concat!(
+        "diff -ru a/a.txt b/a.txt\n",
+        "--- a/a.txt\t2026-12-23 08:20:00.000000000 +0000\n",
+        "+++ b/a.txt\t2026-12-23 08:20:00.000000000 +0000\n",
+        "@@ -1 +1 @@\n-first\n+second\n",
+    );
+    let second = concat!(
+        "diff -ru a/b.txt b/b.txt\n",
+        "--- a/b.txt\t2026-12-23 08:20:00.000000000 +0000\n",
+        "+++ b/b.txt\t2026-12-23 08:20:00.000000000 +0000\n",
+        "@@ -1 +1 @@\n-third\n+fourth\n",
+    );
+    let files = parse(&[first, second].concat(), &[]);
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].patch.as_str(), first);
+    assert_eq!(files[1].patch.as_str(), second);
+    for (file, name) in files.iter().zip(["a.txt", "b.txt"]) {
+        assert_eq!(file.old_path.as_deref(), Some(format!("a/{name}").as_str()));
+        assert_eq!(file.path, format!("b/{name}"));
+        assert_eq!((file.added, file.removed, file.lines.len()), (1, 1, 2));
+    }
 }

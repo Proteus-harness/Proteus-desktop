@@ -57,6 +57,7 @@ pub(super) fn collect() -> Option<Snapshot> {
 struct Tree<'a> {
     root: &'a Path,
     seen: HashSet<u32>,
+    claims: Vec<u32>,
     buffer: Vec<u8>,
     partial: bool,
     rows: Vec<Row>,
@@ -70,6 +71,7 @@ impl<'a> Tree<'a> {
         let mut tree = Self {
             root,
             seen: HashSet::new(),
+            claims: Vec::new(),
             buffer: Vec::with_capacity(1024),
             partial: false,
             rows: Vec::new(),
@@ -103,7 +105,7 @@ impl<'a> Tree<'a> {
         depth: u8,
     ) -> Option<()> {
         // Bound both the stack and the number of open ancestor directories.
-        if depth > 64 || !self.seen.insert(pid) {
+        if depth > 64 {
             return None;
         }
         let path = if parent.is_none() {
@@ -121,8 +123,20 @@ impl<'a> Tree<'a> {
             // The parent could itself have been replaced since listing its children.
             self.parent_pid(parent_dir, expected)?;
         }
-        let exe = fs::readlinkat(&dir, "exe", Vec::new()).ok()?;
-        let (name, mut group) = Self::label(exe.to_bytes(), parent.is_none(), inside_core)?;
+        // Claim the PID only under a verified parent. A stale thread listing
+        // may otherwise hide the process when we reach its current owner.
+        if !self.seen.insert(pid) {
+            return Some(());
+        }
+        let label = fs::readlinkat(&dir, "exe", Vec::new())
+            .ok()
+            .and_then(|exe| Self::label(exe.to_bytes(), parent.is_none(), inside_core));
+        let Some((name, mut group)) = label else {
+            self.seen.remove(&pid);
+            return None;
+        };
+        let claim_start = self.claims.len();
+        self.claims.push(pid);
         // Attribute an entire job to its launcher. Neither process lifetime
         // nor a compiler allowlist can distinguish a build from a service.
         // The native terminal starts its shell directly under Desktop.
@@ -167,6 +181,11 @@ impl<'a> Tree<'a> {
         // Discard the whole branch if its link to Desktop no longer holds.
         if parent.is_some() && self.parent_pid(&dir, pid) != Some(ppid) {
             self.rows.truncate(checkpoint);
+            // Rows alone cannot enumerate the claims: a missing rollup
+            // still reserves its PID so that its children are visited once.
+            for claimed in self.claims.drain(claim_start..) {
+                self.seen.remove(&claimed);
+            }
             return None;
         }
         Some(())

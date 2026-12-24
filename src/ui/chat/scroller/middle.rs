@@ -16,6 +16,7 @@ impl ChatScroller {
     ) {
         self.startup_fill = StartupFill::Done;
         self.wheel.clear();
+        self.history_edges = (false, false);
         self.hold = None;
         self.start_hold(origin, window, cx);
     }
@@ -38,7 +39,7 @@ impl ChatScroller {
         // after crossing the origin or returning to the neutral zone.
         self.wheel.discard_pending();
         if distance != px(0.)
-            && let Some(true) = self.user_scroll(point(px(0.), -distance))
+            && let Some(true) = self.held_scroll(point(px(0.), -distance))
         {
             cx.emit(super::HistorySeekCanceled);
         }

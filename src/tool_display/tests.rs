@@ -383,3 +383,19 @@ fn expanded_known_path_list_is_bounded_and_keeps_filename_boundaries() {
         assert!(path_list_preview("read_many_files", &args).is_none());
     }
 }
+
+#[test]
+fn array_subjects_keep_blank_and_delayed_unicode_semantics() {
+    use serde_json::json;
+    let long_prefix = "\u{2002}".repeat(65);
+    for (items, expected) in [
+        (json!(["shown", 42, null, false]), true),
+        (json!([" ", 42, null, "\t"]), true),
+        (json!([format!("{long_prefix}файл"), 42, null]), true),
+        (json!([long_prefix, 42, null]), false),
+        (json!([42, null, false]), false),
+    ] {
+        let args = json!({"paths": items});
+        assert_eq!(subject("read_many_files", &args).is_some(), expected);
+    }
+}

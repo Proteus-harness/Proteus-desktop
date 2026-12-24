@@ -1,17 +1,19 @@
 //! Per-session bookmark persistence and position validation.
 
+use std::ops::Range;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
-use proteus_contracts::app_protocol::AppTranscriptCursor;
+use proteus_contracts::app_protocol::{AppTranscriptCursor, AppTranscriptPage};
 use proteus_tabs::ChatKey;
 
 use crate::sessions::TurnBookmark;
 use crate::transcript::{Entry, Role};
 use crate::ui::{format, prefs};
 
-use super::{Chat, document_range, jump, loaded_user_row};
+use super::{Chat, HistoryRange, document_range, jump, loaded_user_row, offset_rows};
 
 pub(super) fn next_bookmark_request(chat: &Chat, cx: &mut App) -> u64 {
     let timeline = chat.thread_view.read(cx).timeline.clone();
@@ -42,6 +44,26 @@ fn message_row(entries: &[Entry], offset: usize, id: uuid::Uuid) -> Option<usize
         .iter()
         .position(|entry| entry.role == Role::User && entry.message_id == Some(id))
         .map(|local| offset + local)
+}
+
+fn bookmark_viewport(range: Option<HistoryRange>, rows: Range<usize>) -> Range<usize> {
+    // Each resident window starts its native row indices at zero. Compare
+    // document coordinates so a new page at the same local offset wins.
+    offset_rows(rows, range)
+}
+
+fn confirms_bookmark(
+    requested: &AppTranscriptCursor,
+    page: &AppTranscriptPage,
+    message: uuid::Uuid,
+) -> bool {
+    // The requested end is one past the saved prompt. An older server may
+    // return extra rows before it, but the verified prompt is still last.
+    super::super::history::page_matches(requested, page)
+        && page
+            .messages
+            .last()
+            .is_some_and(|entry| entry.role == "user" && entry.message_id == Some(message))
 }
 
 fn jump_to_bookmark(chat: &mut Chat, row: usize, bookmark: &TurnBookmark, cx: &mut Context<Chat>) {
@@ -112,22 +134,14 @@ fn jump_to_bookmark(chat: &mut Chat, row: usize, bookmark: &TurnBookmark, cx: &m
         base: None,
     };
     let timeline = chat.thread_view.read(cx).timeline.downgrade();
-    let visible = chat.scroller.read(cx).timeline_rows();
+    let visible = bookmark_viewport(range, chat.scroller.read(cx).timeline_rows());
     cx.spawn(async move |chat, cx| {
         // Only this row's identity is needed. Older servers may still return a page.
         let matched = cx
             .background_executor()
             .spawn(async move {
                 let page = api.history_page_with_limit(&dir, &requested, 1);
-                page.is_ok_and(|page| {
-                    page.revision == requested.revision
-                        && row
-                            .checked_sub(page.start)
-                            .and_then(|index| page.messages.get(index))
-                            .is_some_and(|entry| {
-                                entry.role == "user" && entry.message_id == Some(message)
-                            })
-                })
+                page.is_ok_and(|page| confirms_bookmark(&requested, &page, message))
             })
             .await;
         chat.update(cx, |chat, cx| {
@@ -140,7 +154,8 @@ fn jump_to_bookmark(chat: &mut Chat, row: usize, bookmark: &TurnBookmark, cx: &m
                     .history
                     .turn_cursor()
                     .is_none_or(|cursor| cursor.revision != revision)
-                || chat.scroller.read(cx).timeline_rows() != visible
+                || bookmark_viewport(document_range(chat), chat.scroller.read(cx).timeline_rows())
+                    != visible
                 || !timeline
                     .read_with(cx, |timeline, _| timeline.bookmark_request == request)
                     .unwrap_or(false)
@@ -360,6 +375,85 @@ pub(super) fn bookmark_menu(
 mod tests {
     use super::*;
     use ::gpui::TestAppContext;
+
+    #[::core::prelude::v1::test]
+    fn bookmarked_prompt_requires_the_exact_page_end_even_with_legacy_page_sizes() {
+        let message = uuid::Uuid::from_u128(15);
+        let requested = AppTranscriptCursor {
+            revision: "current".to_owned(),
+            before: 10_001,
+            base: None,
+        };
+        let prompt = |id| {
+            serde_json::from_value(serde_json::json!({
+                "message_id": id,
+                "role": "user",
+                "text": "saved prompt",
+                "images": [],
+                "streaming": false,
+            }))
+            .unwrap()
+        };
+        let mut page = AppTranscriptPage {
+            revision: requested.revision.clone(),
+            start: 10_000,
+            total: 50_000,
+            messages: vec![prompt(message)],
+            base: None,
+        };
+        assert!(confirms_bookmark(&requested, &page, message));
+
+        // Legacy endpoints return an entire contiguous suffix even with the
+        // one-row limit. The last row is still the position we requested.
+        page.start -= 49;
+        page.messages = (100..149)
+            .map(|id| prompt(uuid::Uuid::from_u128(id)))
+            .chain(std::iter::once(prompt(message)))
+            .collect();
+        assert!(confirms_bookmark(&requested, &page, message));
+
+        // A neighboring cached page could overlap the correct identity but
+        // doesn't prove the requested exclusive boundary.
+        page.messages.push(prompt(uuid::Uuid::from_u128(900)));
+        let accepted_overlap = confirms_bookmark(&requested, &page, message);
+        page.messages.pop();
+
+        page.total = 10_000;
+        let accepted_beyond_document = confirms_bookmark(&requested, &page, message);
+        assert_eq!((accepted_overlap, accepted_beyond_document), (false, false));
+        page.total = 50_000;
+        page.revision = "old".into();
+        assert!(!confirms_bookmark(&requested, &page, message));
+        page.revision = requested.revision.clone();
+        page.messages.last_mut().unwrap().message_id = Some(uuid::Uuid::from_u128(16));
+        assert!(!confirms_bookmark(&requested, &page, message));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_late_bookmark_cannot_override_a_new_page_with_the_same_local_rows() {
+        let second = HistoryRange {
+            start: 40_000,
+            rows: 200,
+            total: 50_000,
+        };
+        let first = HistoryRange {
+            start: 200,
+            ..second
+        };
+        let visible = bookmark_viewport(Some(first), 20..30);
+
+        // A different resident page exposes the same local viewport slots.
+        // Completing the old bookmark verification must not move it again.
+        assert_ne!(visible, bookmark_viewport(Some(second), 20..30));
+        // Adjacent paging may change local indices while preserving the
+        // reader's actual anchor. It need not invalidate the pending jump.
+        let expanded = HistoryRange {
+            start: 100,
+            rows: 300,
+            ..first
+        };
+        assert_eq!(visible, bookmark_viewport(Some(expanded), 120..130));
+    }
 
     #[::core::prelude::v1::test]
     fn retained_add_and_remove_items_keep_their_labelled_intent() {

@@ -43,7 +43,7 @@ pub(super) struct Timeline {
     #[cfg(test)]
     rendered_active: RefCell<Range<usize>>,
     hovered: Option<usize>,
-    held_center: Option<usize>,
+    held_row: Option<usize>,
     wheel_remainder: f32,
     session: Option<ChatKey>,
     bookmark_request: u64,
@@ -101,6 +101,16 @@ struct SavedTurns {
     turns: AppTranscriptTurns,
 }
 
+// A complete shape check belongs to the reader, not to the layout callback.
+struct VerifiedTurns(AppTranscriptTurns);
+
+impl VerifiedTurns {
+    fn new(turns: AppTranscriptTurns, revision: &str) -> anyhow::Result<Self> {
+        anyhow::ensure!(valid_index(&turns, revision, 0), "invalid history turn index");
+        Ok(Self(turns))
+    }
+}
+
 impl IndexRequest {
     fn matches(&self, chat: &Chat, api: &Api, revision: &str) -> bool {
         self.connection == api.connection_id()
@@ -123,7 +133,7 @@ impl Timeline {
             #[cfg(test)]
             rendered_active: RefCell::new(0..0),
             hovered: None,
-            held_center: None,
+            held_row: None,
             wheel_remainder: 0.,
             session: None,
             bookmark_request: 0,
@@ -211,7 +221,10 @@ impl Timeline {
         };
         let mut active = self.active.borrow_mut();
         if *active != next {
-            let center = self.held_center.unwrap_or_else(|| active_center(&next));
+            let center = self
+                .held_row
+                .and_then(|row| marks.center_at(row))
+                .unwrap_or_else(|| active_center(&next));
             if !self.strokes.covers(marks.len(), center) {
                 // The current source and viewport already supplied this
                 // range. Recenter the buttons without reading either again.
@@ -240,7 +253,7 @@ impl Timeline {
         if self.session.as_ref() != Some(&chat.session.key) {
             self.session = Some(chat.session.key.clone());
             self.hovered = None;
-            self.held_center = None;
+            self.held_row = None;
             self.wheel_remainder = 0.;
         }
         self.height = height;
@@ -301,7 +314,9 @@ impl Timeline {
             let (request, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = api.history_turns(&request.session, &request.revision);
+                    let result = api
+                        .history_turns(&request.session, &request.revision)
+                        .and_then(|turns| VerifiedTurns::new(turns, &request.revision));
                     (request, result)
                 })
                 .await;
@@ -315,7 +330,7 @@ impl Timeline {
     fn finish_index(
         &mut self,
         request: IndexRequest,
-        result: anyhow::Result<AppTranscriptTurns>,
+        result: anyhow::Result<VerifiedTurns>,
         cx: &mut Context<Self>,
     ) {
         let Some(IndexAttempt::Loading {
@@ -334,9 +349,10 @@ impl Timeline {
             let chat = chat.read(cx);
             let api = chat.api.as_ref()?;
             let cursor = chat.history.turn_cursor()?;
-            let turns = result.ok()?;
-            (request.matches(chat, api, &cursor.revision)
-                && valid_index(&turns, &request.revision, cursor.before))
+            let turns = result.ok()?.0;
+            // The worker checked the index shape. The live cursor can still
+            // move before this callback, even on the same connection.
+            (request.matches(chat, api, &cursor.revision) && turns.total >= cursor.before)
             .then_some(turns)
         });
         self.built_for = None;
@@ -403,11 +419,9 @@ impl Timeline {
                 .extend(user_rows_in(entries, start, end..live_start));
             self.resident
                 .extend(user_rows_in(live, live_start, end..range.total));
-        } else if !matches!(self.attempt, Some(IndexAttempt::Loading { .. }))
-            || chat.history.turn_cursor().is_none()
-        {
-            // Older Core versions have no turn index. Preserve navigation
-            // through the rows they did provide.
+        } else {
+            // Keep resident navigation usable during slow index reads and
+            // on older Core versions which cannot return a full index.
             self.resident.extend(user_rows(entries, start));
         }
     }
@@ -446,7 +460,8 @@ impl Render for Timeline {
             return Empty.into_any_element();
         }
         let center = self
-            .held_center
+            .held_row
+            .and_then(|row| marks.center_at(row))
             .unwrap_or_else(|| active_center(&self.active.borrow()));
         let hovered = self.hovered_turn();
 
@@ -462,10 +477,12 @@ impl Render for Timeline {
             .id("chat-timeline")
             .size_full()
             .on_hover(cx.listener(|this, entered: &bool, _, cx| {
-                let held = entered.then(|| active_center(&this.active.borrow()));
-                if this.held_center.is_some() != held.is_some() {
+                let held = entered
+                    .then(|| this.marks().held_row(active_center(&this.active.borrow())))
+                    .flatten();
+                if this.held_row.is_some() != held.is_some() {
                     this.wheel_remainder = 0.;
-                    this.held_center = held;
+                    this.held_row = held;
                     if !entered {
                         this.hovered = None;
                     }
@@ -476,23 +493,22 @@ impl Render for Timeline {
                 let delta = event.delta.pixel_delta(window.line_height());
                 let total = this.marks().len();
                 let slots = this.strokes.bounds.len();
-                if total <= slots || delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
+                if slots == 0 || total <= slots || delta.y == px(0.) || delta.x.abs() > delta.y.abs()
+                {
                     return;
                 }
                 cx.stop_propagation();
                 this.wheel_remainder -= prefs::unscaled(delta.y, window) / MARK_HEIGHT;
                 let steps = this.wheel_remainder.trunc() as isize;
                 this.wheel_remainder -= steps as f32;
-                let start = this
-                    .strokes
-                    .first
-                    .saturating_add_signed(steps)
-                    .min(total - slots);
-                if start != this.strokes.first {
-                    this.held_center = Some(start + slots / 2);
+                let held_center = this.held_row.and_then(|row| this.marks().center_at(row));
+                let (first, start) =
+                    scroll_mark_window(total, slots, this.strokes.first, held_center, steps);
+                if start != first {
+                    this.held_row = this.marks().held_row(start + slots / 2);
                     this.hovered = this.hovered_turn().map(|old| {
                         this.marks()
-                            .at(start + old.saturating_sub(this.strokes.first).min(slots - 1))
+                            .at(start + old.saturating_sub(first).min(slots - 1))
                     });
                     cx.notify();
                 }
@@ -589,6 +605,18 @@ impl TurnRows<'_> {
             .unwrap_or_else(|| self.resident[index - self.saved.len()])
     }
 
+    // The saved index can insert thousands of earlier marks during a
+    // hover. Keep the document row instead of an ordinal in the old index.
+    fn held_row(self, center: usize) -> Option<usize> {
+        let last = self.len().checked_sub(1)?;
+        Some(self.at(center.min(last)))
+    }
+
+    fn center_at(self, row: usize) -> Option<usize> {
+        let last = self.len().checked_sub(1)?;
+        Some(self.partition_point(|&position| position < row).min(last))
+    }
+
     fn partition_point(self, before: impl Fn(&usize) -> bool) -> usize {
         // A viewport in the live tail is past every saved turn. Route by
         // the boundary instead of searching the saved index and then the tail.
@@ -624,6 +652,20 @@ fn visible_marks(marks: TurnRows<'_>, rows: Range<usize>) -> Range<usize> {
 
 fn active_center(active: &Range<usize>) -> usize {
     active.start + active.len() / 2
+}
+
+fn scroll_mark_window(
+    total: usize,
+    slots: usize,
+    painted: usize,
+    held_center: Option<usize>,
+    steps: isize,
+) -> (usize, usize) {
+    // The next event can arrive before render updates Strokes::first.
+    let first = held_center
+        .map(|center| display_marks(total, slots, center).start)
+        .unwrap_or_else(|| painted.min(total - slots));
+    (first, first.saturating_add_signed(steps).min(total - slots))
 }
 
 fn display_marks(count: usize, capacity: usize, center: usize) -> Range<usize> {
@@ -1055,11 +1097,14 @@ mod tests {
         timeline.update(&mut app, |this, cx| {
             this.finish_index(
                 fourth,
-                Ok(AppTranscriptTurns {
-                    revision: "saved".into(),
-                    total: 2,
-                    user_rows: vec![0],
-                }),
+                super::VerifiedTurns::new(
+                    AppTranscriptTurns {
+                        revision: "saved".into(),
+                        total: 2,
+                        user_rows: vec![0],
+                    },
+                    "saved",
+                ),
                 cx,
             );
             assert_eq!(this.index.as_ref().unwrap().turns.user_rows, [0]);
@@ -1068,6 +1113,39 @@ mod tests {
         assert!(
             begin(&mut app).is_none(),
             "successful in-flight result needs no retry"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn index_arrival_retains_the_held_marker_in_a_long_open_chat() {
+        let local = TurnRows {
+            saved: &[],
+            resident: &[49_863, 49_884, 49_917, 49_960],
+        };
+        let held_row = local.held_row(2).unwrap();
+        let saved: Vec<_> = (0..49_850).step_by(3).collect();
+        let indexed = TurnRows {
+            saved: &saved,
+            resident: local.resident,
+        };
+        let center = indexed.center_at(held_row).unwrap();
+        assert_eq!(center, saved.len() + 2);
+        assert_eq!(indexed.at(center), 49_917);
+
+        // If eviction removed the center, retain the nearest following marker.
+        let trimmed = TurnRows {
+            saved: &[],
+            resident: &[49_863, 49_960],
+        };
+        assert_eq!(trimmed.center_at(held_row), Some(1));
+        assert_eq!(trimmed.center_at(99_999), Some(1));
+        assert_eq!(
+            TurnRows {
+                saved: &[],
+                resident: &[],
+            }
+            .center_at(held_row),
+            None,
         );
     }
 
@@ -1173,4 +1251,17 @@ mod tests {
             &cursor, None, 3
         ));
     }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn timeline_wheel_steps_accumulate_before_a_new_paint() {
+    let (first, next) = scroll_mark_window(100, 8, 10, None, 3);
+    assert_eq!((first, next), (10, 13));
+    // The second wheel event arrives before Strokes::first is redrawn.
+    let (first, next) = scroll_mark_window(100, 8, 10, Some(next + 4), 3);
+    assert_eq!((first, next), (13, 16));
+    let (first, next) = scroll_mark_window(100, 8, 10, Some(next + 4), -4);
+    assert_eq!((first, next), (16, 12));
+    assert_eq!(scroll_mark_window(100, 8, 10, Some(96), 5), (92, 92));
 }

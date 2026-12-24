@@ -223,9 +223,16 @@ fn has_subject(value: &Value) -> bool {
         Value::String(text) => !text.trim_start().is_empty(),
         Value::Array(items) => {
             let mut strings = items.iter().filter_map(Value::as_str);
-            strings
-                .next()
-                .is_some_and(|first| strings.next().is_some() || !first.trim_start().is_empty())
+            strings.next().is_some_and(|first| {
+                // One visibly nonblank string is sufficient, without walking
+                // a large tail of other JSON values to find a second one.
+                // Keep the probe bounded so a huge whitespace prefix can
+                // still take the existing quick path via a second string.
+                let prefix = &first[..first.floor_char_boundary(64)];
+                !prefix.trim_start().is_empty()
+                    || strings.next().is_some()
+                    || !first.trim_start().is_empty()
+            })
         }
         Value::Number(_) => true,
         _ => false,

@@ -495,3 +495,67 @@ fn dropped_height_readers_release_slots_without_displacing_live_ones() {
     assert!(pending.reads.iter().map(|(k, _)| k).eq(&expected));
     assert_eq!(receivers.len(), MAX_READS - 1);
 }
+
+#[::core::prelude::v1::test]
+fn a_pending_snapshot_only_overtakes_a_live_compatible_reader() {
+    let pool = pool();
+    let requested = key("same-session");
+    let mut pending = Pending::default();
+    let abandoned = pending.queue_read(requested.clone()).unwrap();
+    drop(abandoned);
+    pending.writes.insert(
+        requested.identity,
+        (Instant::now(), snapshot(requested.clone(), &pool)),
+    );
+    assert!(pending.prioritize_read().is_none());
+    assert_eq!(pending.writes.len(), 1);
+    assert_eq!(pool.load(Ordering::Relaxed), 1);
+
+    let mut other_layout = requested.clone();
+    other_layout.layout = [23; 32];
+    let _reader = pending.queue_read(other_layout.clone()).unwrap();
+    assert!(matches!(pending.prioritize_read(), Some(Work::Read(key, _)) if key == other_layout));
+    assert_eq!(pending.writes.len(), 1);
+
+    let mut incompatible_revision = requested.clone();
+    incompatible_revision.revision = [42; 32];
+    let _reader = pending.queue_read(incompatible_revision.clone()).unwrap();
+    assert!(matches!(pending.prioritize_read(), Some(Work::Read(key, _)) if key == incompatible_revision));
+    assert_eq!(pending.writes.len(), 1);
+
+    let mut compatible_revision = incompatible_revision;
+    compatible_revision.base = Some((requested.revision, 6));
+    let _reader = pending.queue_read(compatible_revision.clone()).unwrap();
+    assert!(matches!(pending.prioritize_read(), Some(Work::Write(snapshot)) if snapshot.key == requested));
+    assert!(matches!(pending.prioritize_read(), Some(Work::Read(key, _)) if key == compatible_revision));
+    assert!(pending.writes.is_empty());
+    assert_eq!(pool.load(Ordering::Relaxed), 0);
+}
+
+#[::core::prelude::v1::test]
+fn reopening_a_saved_layout_reads_it_before_an_incompatible_queued_write() {
+    let fixture = Fixture::new();
+    let requested = key("same-session");
+    let first = Store::start(fixture.0.clone(), None).unwrap();
+    first.submit(snapshot(requested.clone(), &first.shared.snapshots));
+    first.shutdown(Duration::from_secs(3));
+
+    let store = Store::start(fixture.0.clone(), None).unwrap();
+    let receive = {
+        // Both operations are visible together; do not rely on the worker
+        // happening to pick up two separately submitted operations in order.
+        let mut state = store.shared.state.lock().unwrap();
+        let mut another = requested.clone();
+        another.layout = [23; 32];
+        state.writes.insert(
+            another.identity,
+            (Instant::now(), snapshot(another, &store.shared.snapshots)),
+        );
+        let receive = state.queue_read(requested).unwrap();
+        store.shared.changed.notify_one();
+        receive
+    };
+    let loaded = receive.recv_blocking().unwrap();
+    store.shutdown(Duration::from_secs(3));
+    assert_eq!(loaded.unwrap().spans[9].pixels, 170.);
+}

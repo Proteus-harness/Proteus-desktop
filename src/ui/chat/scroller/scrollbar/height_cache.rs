@@ -75,17 +75,22 @@ impl Owner {
         let Some(store) = height_store::global() else {
             return;
         };
+        let prefix = state.key.prefix.min(map.total_rows());
+        // Empty snapshots should not reserve one of the shared disk-worker
+        // slots or allocate and walk the old document's height spans.
+        if !map.has_cold_export(prefix) {
+            state.exported = map.revision();
+            state.last_export = Instant::now();
+            return;
+        }
         let Some(permit) = store.reserve() else {
             return;
         };
         let mut key = state.key.clone();
-        key.prefix = key.prefix.min(map.total_rows());
-        let spans = map.cold_spans(key.prefix);
+        key.prefix = prefix;
+        let spans = map.cold_spans(prefix);
         state.exported = map.revision();
         state.last_export = Instant::now();
-        if spans.iter().all(|span| span.kind == 0) {
-            return;
-        }
         store.submit(Snapshot::new(key, spans, permit));
     }
 }
@@ -244,7 +249,20 @@ impl HeightCache {
         if !valid {
             return false;
         }
-        self.mutate(protected.clone(), snapshot.spans.len(), |map, allowed| {
+        let records = snapshot.spans.len();
+        let Some(reserve) = self.read(|map| {
+            if map.total_rows() != total {
+                // Resize can introduce eligible rows not in today's tree.
+                return Some(records);
+            }
+            let reserve = map.cold_merge_reservation(snapshot.key.prefix, records);
+            (reserve != 0).then_some(reserve)
+        }) else {
+            return false;
+        };
+        // Reserve only what the proved prefix can add. Compaction before the
+        // merge would otherwise turn exact native facts into cold candidates.
+        self.mutate(protected.clone(), reserve, |map, allowed| {
             map.resize(total);
             map.merge_cold_protected(&snapshot.spans, snapshot.key.prefix, allowed, protected);
         });
@@ -265,6 +283,22 @@ impl HeightCache {
                 owner.export(&owner.map.borrow(), true);
             }
         });
+    }
+
+    pub(super) fn rebase(&self, keep_prefix: usize) {
+        let (total, reserve) =
+            self.read(|map| (map.total_rows(), map.rebase_growth(keep_prefix)));
+        // Don't compact proved older heights or evict another view to reserve
+        // extra boundaries when dropping old suffix spans will make room.
+        self.mutate(0..0, reserve, |map, _| map.rebase(keep_prefix, total));
+    }
+
+    pub fn invalidate_document(&self, protected: Range<usize>, rows: Range<usize>) {
+        // Repeated off-window refreshes may not have any measured rows yet.
+        // Do not compact this map or evict other maps to reserve a no-op.
+        if let Some(reserve) = self.read(|map| map.invalidation_growth(&rows)) {
+            self.mutate(protected, reserve, |map, _| map.invalidate(rows));
+        }
     }
 
     /// Reserve a completed batch's worst-case growth before its tree edits.

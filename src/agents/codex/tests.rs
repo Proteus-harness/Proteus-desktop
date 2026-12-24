@@ -263,6 +263,59 @@ fn concurrent_chat_opens_share_one_model_catalog_for_the_service() {
 }
 
 #[test]
+fn model_catalog_stops_at_a_repeated_opaque_cursor_then_allows_a_clean_retry() {
+    let service = peer_with(
+        r#"
+import json,sys
+reads=[]
+recover=False
+for line in sys.stdin:
+    msg=json.loads(line)
+    if 'id' not in msg: continue
+    method=msg['method']
+    if method=='model/list':
+        assert msg['params']['limit']==100 and msg['params']['includeHidden'] is False
+        cursor=msg['params']['cursor']
+        reads.append(cursor)
+        if recover:
+            ordinal=0 if cursor is None else int(cursor.split('/')[1])
+            result={'data':[{'id':f'retry-{ordinal}','model':f'execution-{ordinal}'}],
+                    'nextCursor':None if ordinal==7 else f'retry/{ordinal+1}'}
+        else:
+            result={'data':[{'id':'partial','model':'partial-execution'}],
+                    'nextCursor':{None:'cursor/A','cursor/A':'cursor/B','cursor/B':'cursor/A'}[cursor]}
+    elif method=='test/modelReads': result=reads
+    elif method=='test/recover': recover=True; result={}
+    else: result={}
+    print(json.dumps({'id':msg['id'],'result':result}),flush=True)
+"#,
+    );
+    let failed = service.models();
+    assert_eq!(
+        service.client.request("test/modelReads", json!({})).unwrap(),
+        json!([null, "cursor/A", "cursor/B"]),
+    );
+    assert!(matches!(
+        failed,
+        Err(Error::Protocol(message)) if message == "Codex model cursor did not advance"
+    ));
+
+    service.client.request("test/recover", json!({})).unwrap();
+    let retry = service.models().unwrap();
+    assert_eq!(retry.len(), 8);
+    assert_eq!(retry[0].model, "execution-0");
+    assert_eq!(retry[7].model, "execution-7");
+    assert!(Arc::ptr_eq(&retry, &service.models().unwrap()));
+    assert_eq!(
+        service.client.request("test/modelReads", json!({})).unwrap(),
+        json!([
+            null, "cursor/A", "cursor/B", null, "retry/1", "retry/2", "retry/3",
+            "retry/4", "retry/5", "retry/6", "retry/7",
+        ]),
+    );
+}
+
+#[test]
 fn failed_catalog_is_retried_and_a_successful_empty_catalog_is_cached() {
     let service = peer_with(
         r#"
@@ -680,4 +733,269 @@ fn installed_app_server_smoke_without_turns() {
     // server subscription, not regress while fixing deletion of an open tab.
     service.delete_thread(&closed_id).unwrap();
     assert!(service.is_connected());
+}
+
+#[test]
+fn wheel_backfill_without_a_resident_anchor_stops_at_the_first_nonempty_page() {
+    let service = peer_with(
+        r#"
+import json,sys
+reads=[]
+for line in sys.stdin:
+    msg=json.loads(line)
+    if 'id' not in msg: continue
+    method=msg['method']; p=msg.get('params',{})
+    if method=='thread/resume':
+        result={'thread':{'id':p['threadId'],'cwd':'/synthetic','turns':[],'status':{'type':'idle'}}}
+    elif method=='thread/items/list':
+        cursor=p['cursor']
+        reads.append(cursor)
+        if cursor is None:
+            assert p['limit']==50
+            result={'data':[],'nextCursor':'older'}
+        elif cursor=='copy':
+            assert p['limit']==100
+            tools=[{'turnId':'newer','item':{'id':str(i),'type':'mcpToolCall','arguments':{'data':'x'*32768}}}
+                   for i in range(98)]
+            result={'data':tools+[{'turnId':'turn','item':{'id':'answer','type':'agentMessage','text':'answer'}},
+                                  {'turnId':'turn','item':{'id':'first','type':'agentMessage','text':'first'}}],
+                    'nextCursor':'further'}
+        else:
+            assert cursor=='older' and p['limit']==100
+            result={'data':[{'turnId':'turn','item':{'id':'answer','type':'agentMessage','text':'answer'}},
+                            {'turnId':'turn','item':{'id':'question','type':'userMessage','content':[{'type':'text','text':'question'}]}}],
+                    'nextCursor':'further'}
+    elif method=='test/reads': result=reads
+    else: result={}
+    print(json.dumps({'id':msg['id'],'result':result}),flush=True)
+"#,
+    );
+    let opened = service.resume("empty-tail-fixture").unwrap();
+    assert!(opened.history.data.is_empty());
+    let (matched, empty) = opened.handle.history_before_anchor(None, None).unwrap();
+    assert!(!matched);
+    assert!(empty.data.is_empty());
+
+    let (matched, first) = opened
+        .handle
+        .history_before_anchor(empty.next_cursor.as_deref(), None)
+        .unwrap();
+    assert!(
+        matched,
+        "an anchorless reader can start at the first usable page"
+    );
+    assert_eq!(
+        first
+            .data
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["question", "answer"],
+    );
+    assert_eq!(first.next_cursor.as_deref(), Some("further"));
+    assert_eq!(
+        service.client.request("test/reads", json!({})).unwrap(),
+        json!([null, null, "older"]),
+    );
+
+    let skipped = opened
+        .handle
+        .history_ending_at(Some("older"), ("turn", "not-resident"))
+        .unwrap();
+    assert!(skipped.data.is_empty());
+    assert_eq!(skipped.next_cursor.as_deref(), Some("further"));
+    let copy_page = opened
+        .handle
+        .history_ending_at(Some("copy"), ("turn", "answer"))
+        .unwrap();
+    assert_eq!(
+        copy_page
+            .data
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "answer"],
+    );
+    assert!(matches!(&copy_page.data[1].kind, ItemKind::Assistant { text } if text == "answer"));
+    assert_eq!(copy_page.next_cursor.as_deref(), Some("further"));
+
+    // Normal readers still receive only rows strictly before their anchor.
+    let (matched, before) = opened
+        .handle
+        .history_before_anchor(Some("older"), Some(("turn", "answer")))
+        .unwrap();
+    assert!(matched);
+    assert_eq!(before.data[0].id, "question");
+    assert_eq!(before.data.len(), 1);
+    assert_eq!(before.next_cursor.as_deref(), Some("further"));
+}
+
+#[test]
+fn archived_projection_does_not_keep_parser_slack_or_change_missing_defaults() {
+    let padded = |value: &str| {
+        let mut string = String::with_capacity(4096);
+        string.push_str(value);
+        Value::String(string)
+    };
+    let page = super::project_history(
+        Page {
+            data: vec![
+                json!({"item":{"id":padded("missing-metadata"),"type":"agentMessage"}}),
+                json!({"turnId":padded("ход"),"item":{
+                    "id":padded("ряд"),"type":"agentMessage","status":padded("completed"),"text":"old"
+                }}),
+            ],
+            next_cursor: Some("older".into()),
+        },
+        0,
+    );
+    assert_eq!(page.next_cursor.as_deref(), Some("older"));
+    assert_eq!(page.data[0].id, "ряд");
+    assert_eq!(page.data[0].turn_id, "ход");
+    for field in [
+        &page.data[0].id,
+        &page.data[0].turn_id,
+        &page.data[0].status,
+    ] {
+        assert!(field.capacity() < 4096);
+    }
+    assert_eq!(page.data[1].id, "missing-metadata");
+    assert_eq!(page.data[1].turn_id, "");
+    assert_eq!(page.data[1].status, "completed");
+}
+
+#[test]
+fn archived_projection_moves_already_tight_item_metadata() {
+    let raw = json!({"turnId":"turn:older","item":{
+        "id":"archived:item","type":"agentMessage","status":"completed","text":"saved body"
+    },"startedAtMs":125});
+    let allocated = [
+        raw["turnId"].as_str().unwrap().as_ptr(),
+        raw["item"]["id"].as_str().unwrap().as_ptr(),
+        raw["item"]["status"].as_str().unwrap().as_ptr(),
+        raw["item"]["text"].as_str().unwrap().as_ptr(),
+    ];
+    let mut page = super::project_history(
+        Page {
+            data: vec![raw],
+            next_cursor: None,
+        },
+        0,
+    );
+    let item = page.data.pop().unwrap();
+    let ItemKind::Assistant { text } = item.kind else {
+        panic!("not a chat row")
+    };
+    assert_eq!(
+        (
+            item.turn_id.as_str(),
+            item.id.as_str(),
+            item.status.as_str(),
+            text.as_str(),
+            item.timestamp_ms
+        ),
+        (
+            "turn:older",
+            "archived:item",
+            "completed",
+            "saved body",
+            Some(125)
+        )
+    );
+    assert_eq!(
+        [
+            item.turn_id.as_ptr(),
+            item.id.as_ptr(),
+            item.status.as_ptr(),
+            text.as_ptr()
+        ],
+        allocated
+    );
+}
+
+#[test]
+fn archived_tool_projection_transfers_bounded_input_and_keeps_large_preview_policy() {
+    let raw = json!({"turnId":"turn:older","item":{
+        "id":"tool:item","type":"dynamicToolCall","tool":"read_file",
+        "arguments":{"paths":["saved/reference.txt","saved/описание.txt"]},
+        "result":{"text":"contents"}
+    }});
+    let inputs = raw["item"]["arguments"].clone();
+    let original = raw["item"]["arguments"]["paths"][1]
+        .as_str()
+        .unwrap()
+        .as_ptr();
+    let mut page = super::project_history(
+        Page {
+            data: vec![raw],
+            next_cursor: None,
+        },
+        0,
+    );
+    let ItemKind::Tool { input, output, .. } = page.data.pop().unwrap().kind else {
+        panic!("not a tool row");
+    };
+    assert_eq!(input, inputs);
+    assert_eq!(output, "{\"text\":\"contents\"}");
+    assert_eq!(input["paths"][1].as_str().unwrap().as_ptr(), original);
+
+    let large = json!({"turnId":"turn:older","item":{
+        "id":"tool:large","type":"dynamicToolCall","tool":"read_file",
+        "arguments":{"preview":"α".repeat(128 * 1024)},
+        "result":{"text":"still visible"}
+    }});
+    let projected = super::project_history(
+        Page {
+            data: vec![large],
+            next_cursor: None,
+        },
+        0,
+    );
+    let ItemKind::Tool { input, output, .. } = &projected.data[0].kind else {
+        panic!("not a tool row");
+    };
+    assert_eq!(input["truncated"], true);
+    assert!(
+        input["preview"]
+            .as_str()
+            .unwrap()
+            .starts_with("{\"preview\":\"α")
+    );
+    assert_eq!(output, "{\"text\":\"still visible\"}");
+}
+
+#[test]
+fn catalog_page_moves_owned_fields_and_keeps_the_wire_shape() {
+    let mut row = json!({
+        "id": "thread-A", "name": "", "preview": "fallback title 🦀",
+        "cwd": "/synthetic", "source":{"subAgent":{"thread_spawn":{"parent_thread_id":"P"}}},
+        "createdAt": 17, "updatedAt": 26, "model": "fixture",
+        "reasoningEffort": "high", "status": {"type":"active"}
+    });
+    row["preview"] = Value::String(String::from("fallback title 🦀"));
+    let preview = row["preview"].as_str().unwrap().as_ptr();
+    let identifier = row["id"].as_str().unwrap().as_ptr();
+    let parent = row
+        .pointer("/source/subAgent/thread_spawn/parent_thread_id")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .as_ptr();
+    let mut response = json!({"data": [], "nextCursor":"more"});
+    response["data"] = Value::Array(vec![Value::Null, row]);
+    let continuation = response["nextCursor"].as_str().unwrap().as_ptr();
+    let page = super::catalog_page(response).unwrap();
+    assert_eq!(page.next_cursor.as_ref().unwrap().as_ptr(), continuation);
+    assert_eq!(page.data.len(), 1);
+    let row = &page.data[0];
+    assert_eq!(row.title, "fallback title 🦀");
+    assert_eq!(row.id, "thread-A");
+    assert_eq!(row.parent_thread_id.as_deref(), Some("P"));
+    assert_eq!(row.title.as_ptr(), preview);
+    assert_eq!(row.id.as_ptr(), identifier);
+    assert_eq!(row.parent_thread_id.as_ref().unwrap().as_ptr(), parent);
+    assert_eq!(row.cwd, Path::new("/synthetic"));
+    assert_eq!((row.created_at, row.updated_at, row.active), (17, 26, true));
+    assert_eq!(row.model.as_deref(), Some("fixture"));
+    assert_eq!(row.effort.as_deref(), Some("high"));
 }

@@ -511,7 +511,10 @@ impl Chat {
                     }
                 }
             }
-            self.sent_images.retain(entries);
+            if self.sent_images.retain(entries) {
+                // Another visible row may be waiting for the released slot.
+                cx.defer(|cx| cx.refresh_windows());
+            }
         }
         if let Some(layout) = row_layout(entries, change) {
             if let Change::Updated(row) = change

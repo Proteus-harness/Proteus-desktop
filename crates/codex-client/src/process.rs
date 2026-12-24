@@ -25,6 +25,47 @@ struct Frame {
     flushed: Option<mpsc::SyncSender<Result<(), Error>>>,
 }
 
+/// A locally composed frame can exceed the line limit long before encoding
+/// finishes. Stop there instead of retaining a second full-size copy.
+fn encode_frame(value: &Outgoing<'_>, limit: usize) -> Result<Vec<u8>, Error> {
+    struct BoundedFrame {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+
+    impl Write for BoundedFrame {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.limit - self.bytes.len() {
+                return Err(std::io::Error::other("outgoing frame exceeds byte limit"));
+            }
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut frame = BoundedFrame {
+        bytes: Vec::with_capacity(128.min(limit)),
+        limit,
+    };
+    serde_json::to_writer(&mut frame, value).map_err(|error| {
+        Error::Protocol(
+            if error.is_io() {
+                "outgoing frame exceeds byte limit"
+            } else {
+                "cannot encode JSON"
+            }
+            .into(),
+        )
+    })?;
+    // Line budgets exclude the terminator; queue accounting includes it.
+    frame.bytes.push(b'\n');
+    Ok(frame.bytes)
+}
+
 pub(crate) struct State {
     pub limits: Limits,
     pub closed: AtomicBool,
@@ -111,6 +152,10 @@ pub(crate) fn spawn(launch: Launch) -> Result<Lifecycle, Error> {
                         let _ = reply.send(Ok(()));
                     }
                 }
+                // Closing prevents new writes but leaves queued frames in the
+                // channel. No writer remains: release bytes and flush waiters.
+                write_rx.close();
+                while write_rx.try_recv().is_ok() {}
             })
             .map_err(|error| Error::Io(error.to_string()))?,
     );
@@ -193,12 +238,7 @@ impl State {
         if self.closed.load(Ordering::Acquire) {
             return Err(disconnected());
         }
-        let mut bytes =
-            serde_json::to_vec(&value).map_err(|_| Error::Protocol("cannot encode JSON".into()))?;
-        if bytes.len() > self.limits.max_line_bytes {
-            return Err(Error::Protocol("outgoing frame exceeds byte limit".into()));
-        }
-        bytes.push(b'\n');
+        let bytes = encode_frame(&value, self.limits.max_line_bytes)?;
         let permit = self
             .outgoing
             .reserve(bytes.len(), self.limits.max_queued_bytes)?;
@@ -322,9 +362,13 @@ fn read_frames(
 ) -> Result<(), Error> {
     let mut partial = Vec::new();
     loop {
-        let available = reader
-            .fill_buf()
-            .map_err(|error| Error::Io(error.to_string()))?;
+        let available = match reader.fill_buf() {
+            Ok(available) => available,
+            // Like BufRead::read_until: an ordinary interruption did not
+            // consume bytes and does not end the current frame.
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(Error::Io(error.to_string())),
+        };
         if available.is_empty() {
             return if partial.is_empty() {
                 Ok(())
@@ -362,6 +406,44 @@ fn read_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnected_worker_releases_queued_writes_before_client_drop() {
+        let mut client = crate::Client::spawn(Launch {
+            program: "python3".into(),
+            args: vec![
+                "-u".into(),
+                format!("{}/tests/peer.py", env!("CARGO_MANIFEST_DIR")),
+            ],
+            cwd: env!("CARGO_MANIFEST_DIR").into(),
+            limits: Limits::default(),
+        })
+        .unwrap();
+        client.request("stop_reading", Value::Null).unwrap();
+        for _ in 0..8 {
+            // Ordinary pending notifications behind a peer that paused reads.
+            client
+                .notify("large", Value::String("x".repeat(256 * 1024)))
+                .unwrap();
+        }
+        assert!(client.0.state.writer.len() >= 2);
+        client.shutdown();
+
+        // Observe the end of I/O without dropping the still-held client.
+        let lifecycle = Arc::get_mut(&mut client.0).unwrap();
+        for task in lifecycle.threads.drain(..) {
+            task.join().unwrap();
+        }
+        let state = &lifecycle.state;
+        assert!(state.writer.is_closed());
+        assert_eq!(state.writer.len(), 0);
+        assert!(
+            state
+                .outgoing
+                .reserve(state.limits.max_queued_bytes, state.limits.max_queued_bytes)
+                .is_ok(),
+        );
+    }
 
     #[test]
     fn reader_delivers_only_complete_frames_within_limit() {
@@ -409,6 +491,68 @@ mod tests {
                 assert!(lengths.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn outgoing_exact_limit_excludes_the_line_terminator() {
+        let value = Outgoing::Notification {
+            method: "test",
+            params: &serde_json::json!("é \n message"),
+        };
+        let encoded = serde_json::to_vec(&value).unwrap();
+        let frame = encode_frame(&value, encoded.len()).unwrap();
+        assert_eq!(&frame[..encoded.len()], encoded);
+        assert_eq!(frame[encoded.len()], b'\n');
+        assert_eq!(
+            encode_frame(&value, encoded.len() - 1),
+            Err(Error::Protocol("outgoing frame exceeds byte limit".into())),
+        );
+    }
+
+    #[test]
+    fn interrupted_reads_preserve_split_frames_and_delivery_order() {
+        use std::io::{self, Read};
+
+        struct InterruptedChunks<'a> {
+            bytes: &'a [u8],
+            interrupt: bool,
+        }
+
+        impl Read for InterruptedChunks<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.interrupt = !self.interrupt;
+                if !self.interrupt {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let at = out.len().min(self.bytes.len()).min(3);
+                out[..at].copy_from_slice(&self.bytes[..at]);
+                self.bytes = &self.bytes[at..];
+                Ok(at)
+            }
+        }
+
+        let input = r#"{"text":"Привет"}"#;
+        let next = r#"{"text":"日本語"}"#;
+        let wire = format!("{input}\n{next}\n");
+        let mut reader = BufReader::with_capacity(
+            4,
+            InterruptedChunks {
+                bytes: wire.as_bytes(),
+                interrupt: true,
+            },
+        );
+        let mut delivered = Vec::new();
+        assert_eq!(
+            read_frames(&mut reader, input.len(), |line| {
+                delivered.push(serde_json::from_slice::<Value>(line).unwrap());
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            delivered,
+            [serde_json::json!({"text":"Привет"}), serde_json::json!({"text":"日本語"})]
+        );
     }
 
     #[test]

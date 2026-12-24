@@ -116,7 +116,11 @@ def seed_profiles(share, configs):
         if not target.is_dir():
             target.mkdir(parents=True, exist_ok=True)
         found = False
-        for item in folder.iterdir():
+        # Use bundled directory-entry types rather than calling stat on every
+        # source on warm launches. Close each directory before descending.
+        with os.scandir(folder) as listing:
+            entries = list(listing)
+        for item in entries:
             # Match the shell glob: no root dotfiles, especially migration markers.
             if folder == source and item.name.startswith("."):
                 continue
@@ -124,13 +128,13 @@ def seed_profiles(share, configs):
             # The old top-level basename command trimmed any trailing newlines.
             name = item.name.rstrip("\n") if folder == source else item.name
             dest = target / name
-            if item.is_dir() and not item.is_symlink():
-                seed(item, dest)
+            if item.is_dir(follow_symlinks=False):
+                seed(folder / item.name, dest)
             elif not os.path.lexists(dest) and item.is_file():
                 if publish is None:
                     import runpy
                     publish = runpy.run_path(str(share / "install.py"))["publish_profile"]
-                publish(item, dest)
+                publish(folder / item.name, dest)
 
         if folder == source and not found:
             raise SystemExit(f"No bundled profiles at {folder}")

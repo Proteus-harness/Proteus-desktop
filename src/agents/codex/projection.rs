@@ -29,24 +29,33 @@ fn joined(value: Option<&Value>) -> String {
         return String::new();
     };
     let mut result = String::new();
+    let mut truncated = false;
     for value in values {
-        let chunk = value
+        let Some(chunk) = value
             .as_str()
-            .or_else(|| value.get("text").and_then(Value::as_str));
-        if let Some(chunk) = chunk {
-            if !result.is_empty() {
-                result.push('\n');
-            }
-            let left = MAX_TEXT.saturating_sub(result.len());
-            let mut end = left.min(chunk.len());
-            while !chunk.is_char_boundary(end) {
-                end -= 1;
-            }
-            result.push_str(&chunk[..end]);
-            if result.len() >= MAX_TEXT {
+            .or_else(|| value.get("text").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        if !result.is_empty() {
+            if result.len() == MAX_TEXT {
+                truncated = true;
                 break;
             }
+            result.push('\n');
         }
+        let left = MAX_TEXT - result.len();
+        let end = chunk.floor_char_boundary(left.min(chunk.len()));
+        result.push_str(&chunk[..end]);
+        if end < chunk.len() {
+            // Nothing after an omitted codepoint is part of this prefix.
+            truncated = true;
+            break;
+        }
+    }
+    if truncated {
+        result.reserve_exact(TRUNCATED.len());
+        result.push_str(TRUNCATED);
     }
     result
 }
@@ -92,40 +101,66 @@ fn display_object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Object(object)
 }
 
-fn display_json(value: &Value) -> Value {
+fn display_preview(value: &Value) -> Option<Value> {
     let (mut preview, truncated) = json_preview(value);
-    if truncated {
+    truncated.then(|| {
         // Move only the visible prefix, not spare formatter capacity.
         preview.shrink_to_fit();
         display_object([
             ("preview", Value::String(preview)),
             ("truncated", Value::Bool(true)),
         ])
-    } else {
-        drop(preview);
-        value.clone()
-    }
+    })
 }
 
-pub fn summary(value: &Value) -> Option<Summary> {
+fn display_json(value: &Value) -> Value {
+    display_preview(value).unwrap_or_else(|| value.clone())
+}
+
+pub(super) fn take_display_json(value: &mut Value) -> Value {
+    fn tighten(value: &mut Value) {
+        match value {
+            Value::String(text) => text.shrink_to_fit(),
+            Value::Array(items) => {
+                items.shrink_to_fit();
+                items.iter_mut().for_each(tighten);
+            }
+            Value::Object(fields) => fields.values_mut().for_each(tighten),
+            _ => {}
+        }
+    }
+
+    // Check the existing display cap before taking ownership. When it fits,
+    // release parser slack without rebuilding object nodes or copying strings.
+    display_preview(value).unwrap_or_else(|| {
+        let mut owned = std::mem::take(value);
+        tighten(&mut owned);
+        owned
+    })
+}
+
+pub fn summary(value: &mut Value) -> Option<Summary> {
+    // The caller owns the reply. Move its tight strings just as history
+    // moves display text; keep the exact title cap and lineage fallback.
+    let id = take_history_string(value.get_mut("id"))?;
+    let title = if value
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.is_empty())
+    {
+        take_text(value, "name")
+    } else {
+        take_text(value, "preview")
+    };
+    let cwd = PathBuf::from(take_history_string(value.get_mut("cwd")).unwrap_or_default());
+    let parent_thread_id = take_history_string(value.get_mut("parentThreadId")).or_else(|| {
+        take_history_string(value.pointer_mut("/source/subAgent/thread_spawn/parent_thread_id"))
+    });
     Some(Summary {
-        id: value.get("id")?.as_str()?.to_owned(),
-        title: value
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(clipped)
-            .unwrap_or_else(|| text(value, "preview")),
-        cwd: PathBuf::from(value.get("cwd").and_then(Value::as_str).unwrap_or_default()),
-        parent_thread_id: value
-            .get("parentThreadId")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                value
-                    .pointer("/source/subAgent/thread_spawn/parent_thread_id")
-                    .and_then(Value::as_str)
-            })
-            .map(str::to_owned),
+        id,
+        title,
+        cwd,
+        parent_thread_id,
         created_at: value
             .get("createdAt")
             .and_then(Value::as_i64)
@@ -134,34 +169,52 @@ pub fn summary(value: &Value) -> Option<Summary> {
             .get("updatedAt")
             .and_then(Value::as_i64)
             .unwrap_or_default(),
-        model: value
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        effort: value
-            .get("reasoningEffort")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        model: take_history_string(value.get_mut("model")),
+        effort: take_history_string(value.get_mut("reasoningEffort")),
         active: value.pointer("/status/type").and_then(Value::as_str) == Some("active"),
     })
 }
 
-pub fn item(
+#[cfg(test)]
+fn item(
     value: &Value,
     turn_id: impl Into<String>,
     completed: bool,
     timestamp_ms: Option<i64>,
 ) -> Option<Item> {
-    item_with_primary_text(value, turn_id, completed, timestamp_ms, None)
+    let (id, name) = item_header(value)?;
+    Some(Item {
+        id: id.to_owned(),
+        turn_id: turn_id.into(),
+        kind: item_kind(value, name, None, None),
+        status: value
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or(if completed { "completed" } else { "inProgress" })
+            .to_owned(),
+        timestamp_ms,
+    })
 }
 
 /// These history fields already have the representation the UI needs. Move
 /// tight, in-limit strings; other variants keep the shared clipping rules.
 pub(super) fn history_item(
     mut value: Value,
-    turn_id: &str,
+    turn_id: impl Into<String>,
     timestamp_ms: Option<i64>,
 ) -> Option<Item> {
+    owned_item(&mut value, turn_id, true, timestamp_ms)
+}
+
+fn owned_item(
+    value: &mut Value,
+    turn_id: impl Into<String>,
+    completed: bool,
+    timestamp_ms: Option<i64>,
+) -> Option<Item> {
+    let id = take_history_string(value.get_mut("id"))?;
+    let status = take_history_string(value.get_mut("status"))
+        .unwrap_or_else(|| (if completed { "completed" } else { "inProgress" }).into());
     let field = match value.get("type").and_then(Value::as_str) {
         Some("agentMessage" | "plan") => value.get_mut("text"),
         Some("commandExecution") => value.get_mut("aggregatedOutput"),
@@ -176,7 +229,36 @@ pub(super) fn history_item(
         }
         _ => None,
     };
-    item_with_primary_text(&value, turn_id, true, timestamp_ms, primary_text)
+    let input_field = match value.get("type")?.as_str()? {
+        "fileChange" => Some("changes"),
+        "mcpToolCall" | "dynamicToolCall" => Some("arguments"),
+        "collabAgentToolCall" => Some("receiverThreadIds"),
+        _ => None,
+    };
+    let primary_input = input_field
+        .and_then(|key| value.get_mut(key))
+        .map(take_display_json);
+    let name = value.get("type")?.as_str()?;
+    Some(Item {
+        id,
+        turn_id: turn_id.into(),
+        kind: item_kind(value, name, primary_text, primary_input),
+        status,
+        timestamp_ms,
+    })
+}
+
+/// Archive rows are owned. Keep exact opaque strings, but do not retain
+/// unused parser capacity; borrowed notifications still use their own path.
+pub(super) fn take_history_string(value: Option<&mut Value>) -> Option<String> {
+    let Value::String(value) = value? else {
+        return None;
+    };
+    Some(if value.capacity() == value.len() {
+        std::mem::take(value)
+    } else {
+        value.clone()
+    })
 }
 
 /// With one chunk there is nothing to join. Multi-part and non-text content
@@ -196,21 +278,13 @@ pub(super) fn item_header(value: &Value) -> Option<(&str, &str)> {
     Some((value.get("id")?.as_str()?, value.get("type")?.as_str()?))
 }
 
-fn item_with_primary_text(
+fn item_kind(
     value: &Value,
-    turn_id: impl Into<String>,
-    completed: bool,
-    timestamp_ms: Option<i64>,
+    name: &str,
     primary_text: Option<String>,
-) -> Option<Item> {
-    let (id, name) = item_header(value)?;
-    let id = id.to_owned();
-    let status = value
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or(if completed { "completed" } else { "inProgress" })
-        .to_owned();
-    let kind = match name {
+    primary_input: Option<Value>,
+) -> ItemKind {
+    match name {
         "userMessage" => ItemKind::User {
             text: primary_text.unwrap_or_else(|| joined(value.get("content"))),
         },
@@ -234,7 +308,7 @@ fn item_with_primary_text(
         },
         "fileChange" => ItemKind::Tool {
             name: "apply_patch".into(),
-            input: display_json(&value["changes"]),
+            input: primary_input.unwrap_or_else(|| display_json(&value["changes"])),
             output: String::new(),
         },
         "mcpToolCall" | "dynamicToolCall" => ItemKind::Tool {
@@ -243,7 +317,7 @@ fn item_with_primary_text(
             } else {
                 text(value, "tool")
             },
-            input: display_json(&value["arguments"]),
+            input: primary_input.unwrap_or_else(|| display_json(&value["arguments"])),
             output: value
                 .get("result")
                 .or_else(|| value.get("contentItems"))
@@ -258,7 +332,7 @@ fn item_with_primary_text(
                 ("prompt", Value::String(text(value, "prompt"))),
                 (
                     "receiverThreadIds",
-                    display_json(&value["receiverThreadIds"]),
+                    primary_input.unwrap_or_else(|| display_json(&value["receiverThreadIds"])),
                 ),
             ]),
             output: json_text(&value["agentsStates"]),
@@ -282,14 +356,7 @@ fn item_with_primary_text(
                 .map(clipped)
                 .unwrap_or_default(),
         },
-    };
-    Some(Item {
-        id,
-        turn_id: turn_id.into(),
-        kind,
-        status,
-        timestamp_ms,
-    })
+    }
 }
 
 // The router owns the wire object. Move tight delta fields into the queue,
@@ -316,18 +383,19 @@ pub(super) fn notification(method: &str, params: &mut Value) -> Option<Event> {
         })
     };
     Some(match method {
-        "item/started" | "item/completed" => Event::ItemUpsert(item(
-            &params["item"],
-            text(params, "turnId"),
-            method.ends_with("completed"),
-            params
-                .get(if method.ends_with("completed") {
-                    "completedAtMs"
-                } else {
-                    "startedAtMs"
-                })
-                .and_then(Value::as_i64),
-        )?),
+        "item/started" | "item/completed" => {
+            let completed = method == "item/completed";
+            let timestamp_ms = params
+                .get(if completed { "completedAtMs" } else { "startedAtMs" })
+                .and_then(Value::as_i64);
+            let turn_id = take_text(params, "turnId");
+            Event::ItemUpsert(owned_item(
+                params.get_mut("item")?,
+                turn_id,
+                completed,
+                timestamp_ms,
+            )?)
+        }
         "item/agentMessage/delta" | "item/plan/delta" => delta(DeltaKind::Text, None),
         "item/reasoning/summaryTextDelta" => delta(DeltaKind::Reasoning, None),
         "item/reasoning/summaryPartAdded" => delta(DeltaKind::Reasoning, Some("\n")),
@@ -348,8 +416,6 @@ pub(super) fn notification(method: &str, params: &mut Value) -> Option<Event> {
         "serverRequest/resolved" => Event::RequestResolved {
             id: params.get("requestId")?.clone(),
         },
-        "turn/plan/updated" => Event::Plan(display_json(params)),
-        "thread/tokenUsage/updated" => Event::Usage(display_json(params)),
         // `error` may describe an automatic retry (`willRetry: true`). Even a
         // non-retry notice is not the authoritative turn lifecycle boundary.
         // Only turn/completed settles a run and releases send/interrupt state.
@@ -358,27 +424,23 @@ pub(super) fn notification(method: &str, params: &mut Value) -> Option<Event> {
     })
 }
 
-pub(super) fn model(value: &Value) -> Option<Model> {
+pub(super) fn model(value: &mut Value) -> Option<Model> {
     // The wire ID is required for a catalog row, but turn/start uses `model`.
     value.get("id")?.as_str()?;
     Some(Model {
-        model: text(value, "model"),
-        title: text(value, "displayName"),
+        model: take_text(value, "model"),
+        title: take_text(value, "displayName"),
         default: value
             .get("isDefault")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        default_effort: text(value, "defaultReasoningEffort"),
+        default_effort: take_text(value, "defaultReasoningEffort"),
         efforts: value
-            .get("supportedReasoningEfforts")
-            .and_then(Value::as_array)
+            .get_mut("supportedReasoningEfforts")
+            .and_then(Value::as_array_mut)
             .into_iter()
             .flatten()
-            .filter_map(|v| {
-                v.get("reasoningEffort")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
+            .filter_map(|v| take_history_string(v.get_mut("reasoningEffort")))
             .collect(),
     })
 }
@@ -387,25 +449,66 @@ pub(super) fn model(value: &Value) -> Option<Model> {
 mod tests {
     use super::*;
     #[test]
+    fn owned_catalog_rows_reuse_tight_text_and_keep_wire_projection() {
+        let mut row = json!({
+            "id":"opaque", "model":"model", "displayName":"Название",
+            "isDefault":true, "defaultReasoningEffort":"high",
+            "supportedReasoningEfforts":[{"reasoningEffort":"high"},null,{"reasoningEffort":"low"}],
+        });
+        let tight = |s: &str| -> Value { Value::String(s.to_owned()) };
+        row["model"] = tight("execution-model");
+        row["displayName"] = tight("Название");
+        row["defaultReasoningEffort"] = tight("high");
+        row["supportedReasoningEfforts"][0]["reasoningEffort"] = tight("high");
+        let model_ptr = row["model"].as_str().unwrap().as_ptr();
+        let name_ptr = row["displayName"].as_str().unwrap().as_ptr();
+        let effort_ptr = row["defaultReasoningEffort"].as_str().unwrap().as_ptr();
+        let choice_ptr = row["supportedReasoningEfforts"][0]["reasoningEffort"]
+            .as_str()
+            .unwrap()
+            .as_ptr();
+        let projection = model(&mut row).unwrap();
+        assert_eq!(projection.model, "execution-model");
+        assert_eq!(projection.title, "Название");
+        assert!(projection.default);
+        assert_eq!(projection.default_effort, "high");
+        assert_eq!(projection.efforts, ["high", "low"]);
+        assert_eq!(projection.model.as_ptr(), model_ptr);
+        assert_eq!(projection.title.as_ptr(), name_ptr);
+        assert_eq!(projection.default_effort.as_ptr(), effort_ptr);
+        assert_eq!(projection.efforts[0].as_ptr(), choice_ptr);
+
+        let long = format!("{}Я", "a".repeat(MAX_TEXT - 1));
+        let expected = clipped(&long);
+        let mut oversized = json!({"id":"opaque", "displayName":long,
+            "supportedReasoningEfforts":[{"reasoningEffort":"future"}]});
+        let projection = model(&mut oversized).unwrap();
+        assert_eq!(projection.title, expected);
+        assert!(projection.model.is_empty());
+        assert!(!projection.default);
+        assert_eq!(projection.efforts, ["future"]);
+    }
+
+    #[test]
     fn model_catalog_requires_wire_id_but_keeps_execution_name() {
-        for invalid in [json!({}), json!({"id": null}), json!({"id": 7})] {
-            assert!(model(&invalid).is_none());
+        for mut invalid in [json!({}), json!({"id": null}), json!({"id": 7})] {
+            assert!(model(&mut invalid).is_none());
         }
-        let row = model(&json!({"id":"catalog-key", "model":"execution-name"})).unwrap();
+        let row = model(&mut json!({"id":"catalog-key", "model":"execution-name"})).unwrap();
         assert_eq!(row.model, "execution-name");
     }
 
     #[test]
     fn spawned_thread_uses_real_source_lineage_when_top_level_parent_is_absent() {
-        let value = json!({"id":"child:opaque", "parentThreadId":null, "source":{"subAgent":{"thread_spawn":{
+        let mut value = json!({"id":"child:opaque", "parentThreadId":null, "source":{"subAgent":{"thread_spawn":{
             "parent_thread_id":"parent:opaque", "depth":1, "agent_role":"worker"
         }}}});
         assert_eq!(
-            summary(&value).unwrap().parent_thread_id.as_deref(),
+            summary(&mut value).unwrap().parent_thread_id.as_deref(),
             Some("parent:opaque")
         );
         assert_eq!(
-            summary(&json!({"id":"main","source":"appServer"}))
+            summary(&mut json!({"id":"main","source":"appServer"}))
                 .unwrap()
                 .parent_thread_id,
             None
@@ -466,6 +569,44 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn multipart_prompt_and_public_summary_display_the_exact_bounded_prefix() {
+        let mut cases = Vec::new();
+        let prefix = "x".repeat(MAX_TEXT - 4);
+        cases.push((
+            json!([prefix, {"text": "🦀tail"}, "later"]),
+            clipped(&format!("{prefix}\n🦀tail\nlater")),
+        ));
+        let exact = "x".repeat(MAX_TEXT - 1);
+        cases.push((json!([exact, {"text": ""}]), format!("{exact}\n")));
+        let exact = "x".repeat(MAX_TEXT);
+        cases.push((json!([exact, {"kind": "image"}]), exact.clone()));
+        cases.push((
+            json!([exact, {"kind": "image"}, {"text": "later"}]),
+            clipped(&format!("{exact}\nlater")),
+        ));
+        for (chunks, expected) in cases {
+            for (kind, field) in [("userMessage", "content"), ("reasoning", "summary")] {
+                let mut value = json!({"id":"fixture", "type":kind});
+                value[field] = chunks.clone();
+                let live = item(&value, "turn", true, None).unwrap();
+                let saved = history_item(value, "turn", None).unwrap();
+                assert_eq!(live, saved);
+                let text = match live.kind {
+                    ItemKind::User { text } | ItemKind::Reasoning { text } => text,
+                    _ => panic!("expected a public text row"),
+                };
+                // Avoid dumping a 128 KiB prompt on assertion failure.
+                assert!(
+                    text == expected,
+                    "{kind}: prefix mismatch at the display boundary (len {}, expected {})",
+                    text.len(),
+                    expected.len(),
+                );
+            }
+        }
+    }
+
     #[test]
     fn bounded_json_matches_full_serialization_at_display_boundaries() {
         for value in [

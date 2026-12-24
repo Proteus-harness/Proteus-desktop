@@ -147,14 +147,31 @@ impl Launch {
 /// A relative config file path keeps naming the same file when the server
 /// is started in another folder; bare profile names stay as given.
 fn anchor_profile(profile: String) -> String {
-    let path = Path::new(&profile);
-    if path.is_relative()
-        && path.components().count() > 1
-        && let Ok(path) = path.canonicalize()
+    // Core interprets this suffix separately; its role path is not part
+    // of the physical filename and cannot make a named profile relative.
+    let file = profile
+        .split_once("#agent=")
+        .map_or(profile.as_str(), |(file, _)| file);
+    let path = Path::new(file);
+    if path.is_absolute()
+        || path.components().count() <= 1
+        || ["~", "$HOME", "${HOME}"]
+            .iter()
+            .any(|home| path.starts_with(home))
     {
-        return path.display().to_string();
+        return profile;
     }
-    profile
+    // Even a missing physical file belongs to the launch directory. Core
+    // must report that error there, not find a different file under workspace.
+    let Ok(anchored) = path
+        .canonicalize()
+        .or_else(|_| std::env::current_dir().map(|cwd| cwd.join(path)))
+    else {
+        return profile;
+    };
+    let mut result = anchored.display().to_string();
+    result.push_str(&profile[file.len()..]);
+    result
 }
 
 #[cfg(test)]
@@ -221,6 +238,33 @@ mod tests {
             )
         );
         assert!(Launch::parse(["--choose-workspace".to_owned(), ".".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn explicit_profile_does_not_follow_the_backend_cwd_on_missing_source() {
+        let workspace = tempfile::tempdir().unwrap();
+        let dir = workspace.path().file_name().unwrap().to_str().unwrap();
+        let relative = format!("{dir}/profile with spaces.toml");
+        assert!(!Path::new(&relative).exists());
+        let workspace_profile = workspace.path().join(&relative);
+        std::fs::create_dir(workspace_profile.parent().unwrap()).unwrap();
+        std::fs::write(&workspace_profile, "[synthetic]").unwrap();
+
+        let at_launch = std::env::current_dir().unwrap().join(&relative);
+        for suffix in ["", "#agent=/child~1reader"] {
+            let requested = format!("{relative}{suffix}");
+            let launch = parse(&[workspace.path().to_str().unwrap(), "--config", &requested]);
+            let Target::Spawn { profile: Some(profile) } = launch.target else {
+                panic!("expected an explicit profile");
+            };
+            assert_eq!(profile, format!("{}{suffix}", at_launch.display()));
+        }
+        for requested in [
+            "pi", "pi#agent=/child", "~/configs/pi.toml",
+            "$HOME/configs/pi.toml", "${HOME}/configs/pi.toml",
+        ] {
+            assert_eq!(anchor_profile(requested.to_owned()), requested);
+        }
     }
 
     #[test]

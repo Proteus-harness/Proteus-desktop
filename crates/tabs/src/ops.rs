@@ -8,6 +8,17 @@ use super::layout::TabLayout;
 use super::pane::Pane;
 use super::tree::{Edge, Node, PaneId};
 
+pub(super) struct RetainPlan {
+    ids: Vec<PaneId>,
+    gone: Vec<(usize, usize)>,
+}
+
+impl RetainPlan {
+    pub(super) fn has_removals(&self) -> bool {
+        !self.gone.is_empty()
+    }
+}
+
 impl TabLayout {
     pub fn focus(&mut self, pane: PaneId) {
         if self.pane(pane).is_some() {
@@ -51,11 +62,33 @@ impl TabLayout {
 
     /// Moves a tab in front of `before` in `pane`, or to its end.
     pub fn move_tab(&mut self, id: &str, pane: PaneId, before: Option<&str>) {
-        if !self.contains(id) || self.pane(pane).is_none() {
+        let Some((source, from)) = self.tab_position(id) else {
             return;
-        }
+        };
         if before == Some(id) {
             self.activate(pane, id);
+            return;
+        }
+        if source.id == pane {
+            // The group boundary and destination were measured before the
+            // moved tab was removed. Account for its slot without removing
+            // it or activating an intermediate neighbor.
+            let before = source.insertion_index(before, from < source.pinned);
+            let to = before - usize::from(from < before);
+            if from != to {
+                let tabs = &mut self.root_mut().pane_mut(pane).expect("pane exists").tabs;
+                if from < to {
+                    tabs[from..=to].rotate_left(1);
+                } else {
+                    tabs[to..=from].rotate_right(1);
+                }
+            }
+            self.keep(id);
+            self.activate(pane, id);
+            self.sync_chat_context();
+            return;
+        }
+        if self.pane(pane).is_none() {
             return;
         }
         let ids = self.pane_ids();
@@ -98,11 +131,18 @@ impl TabLayout {
         let Some(target) = before.or_else(|| ids.get(ix + 1).copied()) else {
             return;
         };
+        let restore_focus = self.focused == pane;
         let closed = self.root_mut().pane_mut(pane).expect("pane exists");
         let tabs = std::mem::take(&mut closed.tabs);
         let pinned = std::mem::take(&mut closed.pinned);
         let active = closed.active.take();
-        let restore_focus = self.focused == pane;
+        // Continue the focused pane's visits with its tabs. Closing an
+        // unfocused pane must not replace the active pane's visit order.
+        let visits = if restore_focus {
+            std::mem::take(&mut closed.history)
+        } else {
+            Vec::new()
+        };
         let merged = self.root_mut().pane_mut(target).expect("pane exists");
         let start = merged.tabs.len();
         let incoming_pins = pinned.min(tabs.len());
@@ -111,7 +151,10 @@ impl TabLayout {
         // order within both groups without copying IDs or shifting once per pin.
         merged.tabs[merged.pinned..start + incoming_pins].rotate_right(incoming_pins);
         merged.pinned += incoming_pins;
-        if restore_focus && let Some(active) = active {
+        merged.history.extend(visits);
+        if restore_focus
+            && let Some(active) = active
+        {
             merged.show(&active);
         }
         if merged.active.is_none() {
@@ -156,6 +199,11 @@ impl TabLayout {
     /// Closes tabs whose pages are gone, e.g. of a switched-off extension or
     /// a deleted session.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        let plan = self.plan_retain(keep);
+        self.apply_retain(plan);
+    }
+
+    pub(super) fn plan_retain(&self, keep: impl Fn(&str) -> bool) -> RetainPlan {
         let mut ids = Vec::new();
         let mut gone = Vec::new();
         self.root.for_each_pane(&mut |pane| {
@@ -172,6 +220,10 @@ impl TabLayout {
                 }
             }
         });
+        RetainPlan { ids, gone }
+    }
+
+    pub(super) fn apply_retain(&mut self, RetainPlan { ids, gone }: RetainPlan) {
         if !gone.is_empty() {
             let mut gone = gone.into_iter().peekable();
             let mut index = 0;

@@ -494,3 +494,197 @@ fn extracting_a_chat_detaches_only_areas_with_an_open_or_closed_occurrence() {
         assert_eq!(spaces.validate(), Ok(()));
     }
 }
+
+#[test]
+fn checkpoint_omitting_drafts_only_detaches_affected_state() {
+    const DRAFT: &str = "chat:/unsent";
+    let mut live = populated();
+    let mut bound = live.active_layout().clone();
+    bound.open(DRAFT, |_| false);
+    bound.close(DRAFT);
+    live.save_active(bound);
+    assert!(live.active_layout().pane_count() > 1);
+    let bound = live.active_layout_snapshot();
+
+    let mut loose = TabLayout::default();
+    loose.open("files:one.rs", |_| false);
+    loose.open("files:two.rs", |_| false);
+    loose.split("files:two.rs", crate::PaneId(0), Edge::Right);
+    live.set_active(None, loose);
+    let unrelated = live.active_layout_snapshot();
+
+    let mut saved = live.clone();
+    saved.omit_drafts(&HashSet::from([DRAFT.to_owned()]));
+    assert!(Arc::ptr_eq(&saved.active_layout_snapshot(), &unrelated));
+    assert!(saved.select(FIRST));
+    assert!(Arc::ptr_eq(&saved.active_layout().root, &bound.root));
+    assert!(saved.active_layout().closed_ids().next().is_none());
+    assert_eq!(bound.closed_ids().collect::<Vec<_>>(), [DRAFT]);
+    assert_eq!(saved.validate(), Ok(()));
+}
+
+#[test]
+fn document_cleanup_preserves_unrelated_areas_and_closed_only_split_trees() {
+    let mut spaces = ChatSpaces::default();
+    for i in 0..64 {
+        let root = format!("chat:/fixture-{i}");
+        spaces.select(&root);
+        let mut layout = spaces.active_layout().clone();
+        layout.open("files:first.rs", |_| false);
+        layout.split_active(Edge::Right);
+        layout.open("files:second.rs", |_| false);
+        if i == 62 {
+            layout.open("subagent:obsolete", |_| false);
+            layout.close("subagent:obsolete");
+        } else if i == 63 {
+            layout.open("subagent:obsolete", |_| false);
+        }
+        spaces.save_active(layout);
+    }
+    let frozen = spaces.clone();
+    let calls = std::cell::Cell::new(0);
+    spaces.retain_documents(|id| {
+        calls.set(calls.get() + 1);
+        id != "subagent:obsolete"
+    });
+    // Two local documents per area, plus one obsolete record in each
+    // affected area. The predicate must not be repeated during the apply.
+    assert_eq!(calls.get(), 64 * 2 + 2);
+    assert!(Arc::ptr_eq(&spaces.loose, &frozen.loose));
+    for i in 0..62 {
+        let root = format!("chat:/fixture-{i}");
+        assert!(Arc::ptr_eq(&spaces.roots[&root], &frozen.roots[&root]));
+    }
+
+    let closed = "chat:/fixture-62";
+    let live = "chat:/fixture-63";
+    assert!(!Arc::ptr_eq(&spaces.roots[closed], &frozen.roots[closed]));
+    assert!(Arc::ptr_eq(&spaces.roots[closed].root, &frozen.roots[closed].root));
+    assert_eq!(spaces.roots[closed].closed_ids().count(), 0);
+    assert_eq!(frozen.roots[closed].closed_ids().count(), 1);
+    assert!(!spaces.contains_in_root(live, "subagent:obsolete"));
+    assert!(frozen.contains_in_root(live, "subagent:obsolete"));
+    assert_eq!(spaces.active_root(), frozen.active_root());
+    assert!(spaces.validate().is_ok());
+}
+
+#[test]
+fn saving_two_windows_keeps_unchanged_areas_shared_and_imports_only_new_tabs() {
+    let mut spaces = ChatSpaces::default();
+    for index in 0..24 {
+        let root = format!("chat:/checkpoint/{index}");
+        assert!(spaces.select(&root));
+        let mut layout = spaces.active_layout().clone();
+        layout.open("fixture:present", |_| false);
+        for closed in 0..16 {
+            let id = format!("fixture:closed/{index}/{closed}");
+            layout.open(&id, |_| false);
+            layout.close(&id);
+        }
+        spaces.save_active(layout);
+    }
+    let frozen = spaces.clone();
+    let mut second = spaces.clone();
+    let changed = "chat:/checkpoint/0";
+    let duplicate = "chat:/checkpoint/1";
+    let incoming = "fixture:incoming";
+    let changed_layout = Arc::make_mut(second.roots.get_mut(changed).unwrap());
+    changed_layout.open(incoming, |_| false);
+    changed_layout.set_pinned(incoming, true);
+    // Different layout and pane Arcs can still contain only duplicate tabs.
+    let duplicate_layout = Arc::make_mut(second.roots.get_mut(duplicate).unwrap());
+    duplicate_layout.open("fixture:other-close-history", |_| false);
+    duplicate_layout.close("fixture:other-close-history");
+    assert!(!Arc::ptr_eq(&second.roots[duplicate], &frozen.roots[duplicate]));
+
+    spaces.include_window(&second);
+    assert_eq!(spaces.active_root(), frozen.active_root());
+    assert!(spaces.roots[changed].contains(incoming));
+    assert!(spaces.roots[changed].is_pinned(incoming));
+    assert_eq!(spaces.roots[changed].closed, frozen.roots[changed].closed);
+    assert!(!frozen.roots[changed].contains(incoming));
+
+    let retained = spaces
+        .roots
+        .iter()
+        .filter(|(root, layout)| root.as_str() != changed && Arc::ptr_eq(layout, &frozen.roots[*root]))
+        .count();
+    assert_eq!((retained, Arc::ptr_eq(&spaces.loose, &frozen.loose)), (23, true));
+    assert_eq!(spaces.validate(), Ok(()));
+}
+
+#[test]
+fn view_membership_distinguishes_open_tabs_from_context_roots() {
+    let mut spaces = populated();
+    spaces.extract_chat(FIRST);
+    spaces.select(SECOND);
+    spaces.extract_chat(SECOND);
+    let mut loose = TabLayout::default();
+    loose.open("codex:unbound", |_| false);
+    loose.open(CHILD, |_| false);
+    spaces.set_active(None, loose);
+
+    let only_roots = spaces.membership(100);
+    for _ in 0..100 {
+        assert!(only_roots.needs_chat(FIRST));
+        assert!(only_roots.owns_root(SECOND));
+    }
+    assert!(only_roots.tabs.as_ref().unwrap().get().is_none());
+
+    for query_count in [3, 100] {
+        let views = spaces.membership(query_count);
+        assert_eq!(views.tabs.is_some(), query_count == 100);
+        for (id, open, needed, root) in [
+            (FIRST, false, true, true),
+            (SECOND, false, false, true),
+            (CHILD, true, true, false),
+            ("files:first.rs", true, true, false),
+            ("codex:unbound", true, true, false),
+            ("chat:/missing", false, false, false),
+        ] {
+            assert_eq!(views.contains(id), open, "{id}");
+            assert_eq!(views.needs_chat(id), needed, "{id}");
+            assert_eq!(views.owns_root(id), root, "{id}");
+            assert_eq!(views.contains(id), spaces.contains(id));
+            assert_eq!(views.needs_chat(id), spaces.needs_chat(id));
+            assert_eq!(views.owns_root(id), spaces.owner_of_chat(id) == Some(id));
+        }
+        assert_eq!(
+            views.tabs.as_ref().and_then(OnceCell::get).is_some(),
+            query_count == 100
+        );
+    }
+}
+
+#[test]
+fn sparse_bulk_chat_deletion_preserves_workspace_and_document_state() {
+    let mut spaces = ChatSpaces::default();
+    let mut removed = Vec::new();
+    for n in 0..12 {
+        let root = format!("chat:/root-{n}");
+        spaces.select(&root);
+        let mut layout = spaces.active_layout().clone();
+        for tab in 0..180 {
+            layout.open(&format!("files:{n}-{tab}"), |_| false);
+        }
+        layout.set_pinned(&format!("files:{n}-11"), true);
+        let child = format!("chat:/root-{n}/child");
+        layout.open(&child, |_| false);
+        removed.push(child);
+        spaces.save_active(layout);
+    }
+    let snapshot = spaces.clone();
+    let absent: Vec<_> = (0..512).map(|n| format!("chat:/absent-{n}")).collect();
+    let ids = absent.iter().chain(&removed).map(String::as_str);
+
+    spaces.remove_chats(ids);
+
+    let mut expected = snapshot.clone();
+    for id in &removed {
+        // A single deletion follows the regular exact-lookup path.
+        expected.remove_chats([id.as_str()]);
+    }
+    assert_eq!(spaces, expected);
+    assert!(removed.iter().all(|id| snapshot.contains(id)));
+    assert_eq!(spaces.validate(), Ok(()));
+}

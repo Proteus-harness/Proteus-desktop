@@ -86,7 +86,10 @@ fn sample_motion(fling: &mut Fling, delta: Point<Pixels>, explicit_end: bool, no
     let since = fling
         .last_report
         .filter(|_| matches!(fling.state, State::Tracking { .. }))
-        .map(|last| now.duration_since(last));
+        .map(|last| now.duration_since(last))
+        // The same inferred release deadline applies to motion arriving
+        // before a delayed frame callback has observed the quiet gap.
+        .filter(|elapsed| explicit_end || *elapsed < PAUSE);
     // Stationary reports still damp the velocity estimate, but do not
     // supply evidence of movement for the minimum two-sample gesture.
     let moved = usize::from(delta.x != px(0.) || delta.y != px(0.));
@@ -156,7 +159,8 @@ fn tick(window: &mut Window, cx: &mut App, generation: u64) {
         return;
     }
     let now = Instant::now();
-    let step = FLING.with_borrow_mut(|fling| next_step(fling, now));
+    let pointer = window.mouse_position();
+    let step = FLING.with_borrow_mut(|fling| next_step_at_pointer(fling, now, pointer));
     if let Some(delta) = step
         && (delta.x != px(0.) || delta.y != px(0.))
     {
@@ -186,6 +190,20 @@ fn tick(window: &mut Window, cx: &mut App, generation: u64) {
     if more {
         window.on_next_frame(move |window, cx| tick(window, cx, generation));
     }
+}
+
+/// The viewport stays anchored during inertia. Do not send an old scroll
+/// position after real pointer movement: GPUI would also use it for hover.
+fn next_step_at_pointer(
+    fling: &mut Fling,
+    now: Instant,
+    pointer: Point<Pixels>,
+) -> Option<Point<Pixels>> {
+    if pointer != fling.position {
+        fling.state = State::Idle;
+        return None;
+    }
+    next_step(fling, now)
 }
 
 /// Advances the gesture without introducing time when a glide first starts.
@@ -251,6 +269,25 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn pointer_departure_stops_a_glide_and_an_inferred_release() {
+        let now = Instant::now();
+        let origin = point(px(20.), px(30.));
+        let moved = point(px(220.), px(30.));
+        for active in [false, true] {
+            let mut fling = tracking(now - PAUSE - REPORT, active);
+            fling.position = origin;
+            if active {
+                assert!(start_glide(&mut fling, now - REPORT));
+            }
+
+            assert!(next_step_at_pointer(&mut fling, now, origin).is_some());
+            assert!(next_step_at_pointer(&mut fling, now + REPORT, moved).is_none());
+            assert!(matches!(fling.state, State::Idle));
+            assert!(next_step_at_pointer(&mut fling, now + REPORT * 2, origin).is_none());
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn zero_distance_reports_do_not_turn_one_movement_into_a_flick() {
         let now = Instant::now();
         for explicit_end in [false, true] {
@@ -281,6 +318,29 @@ mod tests {
         assert!(fling.velocity.x < before);
         assert!(start_glide(&mut fling, now + REPORT * 3));
         assert!(matches!(fling.state, State::Gliding));
+    }
+
+    #[::core::prelude::v1::test]
+    fn first_pulse_after_implicit_release_does_not_inherit_old_motion() {
+        let now = Instant::now();
+        for frame_ran in [false, true] {
+            let mut fling = tracking(now, false);
+            let new_gesture = now + PAUSE + Duration::from_millis(2);
+            if frame_ran {
+                assert!(next_step(&mut fling, now + PAUSE).is_some());
+            }
+            // A late main-thread frame must not join disjoint gestures.
+            sample_motion(&mut fling, point(px(30.), px(0.)), false, new_gesture);
+            assert_eq!(fling.motion_reports, 1);
+            assert!(next_step(&mut fling, new_gesture + PAUSE).is_none());
+            assert!(matches!(fling.state, State::Idle));
+        }
+
+        let mut explicit = tracking(now, true);
+        let later = now + PAUSE + Duration::from_millis(2);
+        sample_motion(&mut explicit, point(px(30.), px(0.)), true, later);
+        assert_eq!(explicit.motion_reports, 4);
+        assert!(start_glide(&mut explicit, later + REPORT));
     }
 
     #[::core::prelude::v1::test]

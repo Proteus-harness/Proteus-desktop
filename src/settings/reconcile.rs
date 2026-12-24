@@ -201,7 +201,7 @@ fn merge_entries<'a, T: Clone + PartialEq, K: Ord + ?Sized + 'a>(
     let mut conflicts = Vec::new();
     // Sorted keys keep warning and append order stable. Retain
     // the first occurrence of each key in both snapshots.
-    let mut entries = BTreeMap::<_, (Option<&T>, Option<&T>)>::new();
+    let mut entries = BTreeMap::<_, (Option<&T>, Option<&T>, Option<usize>)>::new();
     for entry in before {
         entries
             .entry(key(entry))
@@ -216,11 +216,26 @@ fn merge_entries<'a, T: Clone + PartialEq, K: Ord + ?Sized + 'a>(
             .1
             .get_or_insert(entry);
     }
-    for (name, (old, saved)) in entries {
-        if skip.is_some_and(|pair| pair.contains(&name)) || old == saved {
-            continue;
+    entries.retain(|name, (old, saved, _)| {
+        !skip.is_some_and(|pair| pair.contains(name)) && old != saved
+    });
+    let indexed = entries.len() > 4;
+    if indexed {
+        // Only changed keys need locations. Capture the first local record
+        // just like the point lookup, and keep indices stable until the end.
+        for (index, entry) in current.iter().enumerate() {
+            if let Some((_, _, position)) = entries.get_mut(key(entry)) {
+                position.get_or_insert(index);
+            }
         }
-        let position = current.iter().position(|entry| key(entry) == name);
+    }
+    let mut removed = Vec::new();
+    for (name, (old, saved, position)) in entries {
+        let position = if indexed {
+            position
+        } else {
+            current.iter().position(|entry| key(entry) == name)
+        };
         let local = position.map(|ix| &current[ix]);
         if local == saved {
             continue;
@@ -231,12 +246,23 @@ fn merge_entries<'a, T: Clone + PartialEq, K: Ord + ?Sized + 'a>(
         }
         match (position, saved) {
             (Some(ix), Some(saved)) => current[ix] = saved.clone(),
+            (Some(ix), None) if indexed => removed.push(ix),
             (Some(ix), None) => {
                 current.remove(ix);
             }
             (None, Some(saved)) => current.push(saved.clone()),
             (None, None) => {}
         }
+    }
+    if !removed.is_empty() {
+        removed.sort_unstable();
+        let mut removed = removed.into_iter().peekable();
+        let mut index = 0;
+        current.retain(|_| {
+            let keep = removed.next_if_eq(&index).is_none();
+            index += 1;
+            keep
+        });
     }
     conflicts
 }
@@ -252,16 +278,119 @@ fn merge_switches(
     if before == accepted {
         return;
     }
-    // Apply only the catalog delta. A local edit to the same switch already agrees.
-    for (ids, other, listed) in [(before, accepted, false), (accepted, before, true)] {
-        let mut other: Vec<_> = other.iter().collect();
-        other.sort_unstable();
-        for id in ids {
-            if !skip(id) && other.binary_search(&id).is_err() {
-                super::addons::set_listed(current, id, listed);
-            }
+    // Collect the sorted delta before editing the local list. Applying
+    // each removal/insert individually shifts the rest of a large catalog.
+    let before = sorted_ids(before);
+    let accepted = sorted_ids(accepted);
+    let removals = switch_delta(&before, &accepted, &skip);
+    let additions = switch_delta(&accepted, &before, &skip);
+    if removals.len() + additions.len() <= 4 {
+        for id in removals {
+            super::addons::set_listed(current, id, false);
+        }
+        for id in additions {
+            super::addons::set_listed(current, id, true);
+        }
+        return;
+    }
+    let mut removals = removals.into_iter().peekable();
+    current.retain(|id| {
+        while removals.next_if(|other| *other < id).is_some() {}
+        !removals.next_if(|other| *other == id).is_some()
+    });
+    let own = current.len();
+    for id in additions {
+        if current[..own].binary_search(id).is_err() {
+            current.push(id.clone());
         }
     }
+    current.sort_unstable();
+}
+
+fn sorted_ids(values: &[String]) -> Vec<&String> {
+    let mut ids: Vec<_> = values.iter().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+fn switch_delta<'a>(
+    ids: &[&'a String],
+    other: &[&String],
+    skip: &impl Fn(&String) -> bool,
+) -> Vec<&'a String> {
+    let mut other = other.iter().copied().peekable();
+    ids.iter()
+        .copied()
+        .filter(|id| {
+            while other.next_if(|previous| previous < id).is_some() {}
+            other.peek() != Some(id) && !skip(id)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn bulk_entry_rebase_scans_local_catalog_once_and_keeps_edit_order() {
+    use std::cell::Cell;
+
+    let count = 1024u32;
+    let before: Vec<_> = (0..count).map(|id| (id, 0)).collect();
+    let accepted: Vec<_> = (0..count)
+        .filter(|id| id % 2 != 0)
+        .map(|id| (id, 1))
+        .chain([(count + 1, 2), (count, 2)])
+        .collect();
+    let mut local: Vec<_> = before.iter().rev().copied().collect();
+    local[0].1 = 9; // Concurrent edit conflicts, instead of being overwritten.
+    local.push((0, 7)); // Only the first occurrence is eligible for removal.
+    let probes = Cell::new(0);
+    let conflicts = merge_entries(
+        &mut local,
+        &before,
+        &accepted,
+        |row| {
+            probes.set(probes.get() + 1);
+            &row.0
+        },
+        Some([&2, &3]),
+        |key| *key == 4,
+    );
+    let expected: Vec<_> = (0..count)
+        .rev()
+        .filter_map(|id| match id {
+            id if id == count - 1 => Some((id, 9)),
+            2..=4 => Some((id, 0)),
+            id if id % 2 != 0 => Some((id, 1)),
+            _ => None,
+        })
+        .chain([(0, 7), (count, 2), (count + 1, 2)])
+        .collect();
+    assert_eq!(local, expected);
+    assert_eq!(conflicts, [&4, &(count - 1)]);
+    let bound = before.len() + accepted.len() + count as usize + 1;
+    assert!(probes.get() <= bound, "{} key reads > {bound}", probes.get());
+}
+
+#[cfg(test)]
+#[test]
+fn bulk_switch_rebase_preserves_edited_switches_and_ignores_duplicate_inputs() {
+    let name = |prefix, index| format!("{prefix}-{index:02}");
+    let before: Vec<_> = (0..64).rev().map(|ix| name("old", ix)).collect();
+    let mut accepted: Vec<_> = (0..64).rev().map(|ix| name("new", ix)).collect();
+    accepted.push(name("new", 8));
+    accepted.push(name("old", 12));
+    let mut current = before.clone();
+    current.push("local".into());
+    current.push(name("new", 3));
+    let skip = |id: &String| matches!(id.as_str(), "old-24" | "new-27");
+
+    let mut expected: Vec<_> = accepted.iter().filter(|id| !skip(id)).cloned().collect();
+    expected.extend([name("old", 24), "local".into()]);
+    expected.sort_unstable();
+    expected.dedup();
+    merge_switches(&mut current, &before, &accepted, skip);
+    assert_eq!(current, expected);
 }
 
 #[cfg(test)]

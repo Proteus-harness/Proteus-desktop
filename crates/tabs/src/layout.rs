@@ -202,13 +202,16 @@ impl TabLayout {
     /// focused pane, else the last focused chat, else `current` while it is
     /// open, else a chat in view, else any open chat.
     pub fn active_chat(&self, current: Option<&str>) -> Option<String> {
+        self.active_chat_ref(current).map(str::to_owned)
+    }
+
+    pub(super) fn active_chat_ref<'a>(&'a self, current: Option<&'a str>) -> Option<&'a str> {
         self.pane(self.focused)
             .and_then(Pane::visible_chat)
             .or_else(|| self.last_chat.as_deref().filter(|id| self.contains(id)))
             .or_else(|| current.filter(|id| is_chat(id) && self.contains(id)))
             .or_else(|| self.root.find_map_pane(&mut Pane::visible_chat))
             .or_else(|| self.root.find_map_pane(&mut |pane| pane.chats().next()))
-            .map(str::to_string)
     }
 
     pub(super) fn remember_chat(&mut self, id: &str) {

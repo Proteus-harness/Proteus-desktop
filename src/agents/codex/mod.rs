@@ -166,14 +166,7 @@ impl CodexService {
             "sortKey":"updated_at","sortDirection":"desc","useStateDbOnly":true,"modelProviders":[],
             "sourceKinds":["cli","vscode","exec","appServer","subAgentThreadSpawn"]}),
         )?;
-        let data = array(&response, "data")?
-            .iter()
-            .filter_map(projection::summary)
-            .collect();
-        Ok(Page {
-            data,
-            next_cursor: cursor_of(&response),
-        })
+        catalog_page(response)
     }
     pub fn models(&self) -> Result<Arc<[Model]>, Error> {
         // Catalogs belong to this app-server's configuration. Reopening a chat
@@ -195,30 +188,38 @@ impl CodexService {
 
     fn load_models(&self) -> Result<Vec<Model>, Error> {
         let mut models = Vec::new();
-        let mut cursor = None;
-        // A malformed peer cannot force unbounded catalog pagination.
+        let mut pages = catalog::CatalogCursor::default();
+        // Use the same opaque-cursor cycle detection as thread discovery,
+        // while retaining the model catalog's independent page limit.
         for _ in 0..8 {
-            let response = self.client.request(
+            let Some(cursor) = pages.request(false) else {
+                break;
+            };
+            let mut response = self.client.request(
                 "model/list",
                 json!({"cursor":cursor,"limit":100,"includeHidden":false}),
             )?;
+            pages
+                .accept(cursor.as_deref(), cursor_of(&response))
+                .map_err(|_| Error::Protocol("Codex model cursor did not advance".into()))?;
+            let rows = response
+                .get_mut("data")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| Error::Protocol("Codex omitted data array".into()))?;
+            // Drop each wire row (including its unused metadata) as the
+            // catalog grows, and reuse tightly owned display text.
             models.extend(
-                array(&response, "data")?
-                    .iter()
-                    .filter_map(projection::model),
+                rows.drain(..)
+                    .filter_map(|mut row| projection::model(&mut row)),
             );
-            let next = cursor_of(&response);
-            if next.is_none() {
-                return Ok(models);
-            }
-            if next == cursor {
-                return Err(Error::Protocol("Codex model cursor did not advance".into()));
-            }
-            cursor = next;
         }
-        Err(Error::Protocol(
-            "Codex model catalog exceeded its page limit".into(),
-        ))
+        if pages.has_more() {
+            Err(Error::Protocol(
+                "Codex model catalog exceeded its page limit".into(),
+            ))
+        } else {
+            Ok(models)
+        }
     }
     pub fn new_thread(&self, cwd: &Path) -> Result<Opened, Error> {
         // The server allocates the opaque id. Keep early events until that id is known.
@@ -254,8 +255,8 @@ impl CodexService {
             history,
         })
     }
-    fn open_response(&self, response: Value) -> Result<Opened, Error> {
-        let metadata = metadata(&response)?;
+    fn open_response(&self, mut response: Value) -> Result<Opened, Error> {
+        let metadata = metadata(&mut response)?;
         let (events, current_turn, generation) =
             self.router.lock().unwrap().register(&metadata.id)?;
         let handle = self.handle(&metadata.id, current_turn, generation);
@@ -316,7 +317,7 @@ impl CodexService {
         let mut response = self
             .client
             .request("thread/resume", json!({"threadId":id,"excludeTurns":true}))?;
-        let metadata = metadata(&response)?;
+        let metadata = metadata(&mut response)?;
         if metadata.id != id {
             return Err(Error::Protocol("Codex resumed a different thread".into()));
         }
@@ -441,28 +442,55 @@ impl ThreadHandle {
             .map(|page| project_history(page, 0))
     }
 
-    /// Return whether the anchor was found, the rows before it, and the unmodified continuation.
+    /// Return rows before a resident anchor, or the first usable page when
+    /// nothing is resident. In both cases keep the server's continuation.
     pub(crate) fn history_before_anchor(
         &self,
         cursor: Option<&str>,
         anchor: Option<(&str, &str)>,
     ) -> Result<(bool, Page<Item>), Error> {
+        self.history_at_boundary(cursor, anchor, false)
+    }
+
+    /// Read just the saved anchor and rows before it while resuming a copy.
+    /// The anchor itself is still projected so its text can be verified.
+    pub(crate) fn history_ending_at(
+        &self,
+        cursor: Option<&str>,
+        anchor: (&str, &str),
+    ) -> Result<Page<Item>, Error> {
+        self.history_at_boundary(cursor, Some(anchor), true)
+            .map(|(_, page)| page)
+    }
+
+    fn history_at_boundary(
+        &self,
+        cursor: Option<&str>,
+        anchor: Option<(&str, &str)>,
+        including_anchor: bool,
+    ) -> Result<(bool, Page<Item>), Error> {
         let page = self.history_rows(cursor)?;
-        let boundary = anchor.and_then(|anchor| {
-            // Responses are newest first; match the first accepted row in chronological order.
-            page.data.iter().rposition(|row| {
-                let Some(row) = row.as_object() else {
-                    return false;
-                };
-                let Some(item) = row.get("item") else {
-                    return false;
-                };
-                item.get("id").and_then(Value::as_str) == Some(anchor.1)
-                    && history_turn_id(row) == anchor.0
-                    && projection::item_header(item).is_some()
-            })
+        let Some(anchor) = anchor else {
+            // An open view may start with an empty tail and a continuation.
+            // With no row to match, stop at the first page that can be shown.
+            let projected = project_history(page, 0);
+            return Ok((!projected.data.is_empty(), projected));
+        };
+        // Responses are newest first; match the first accepted row in chronological order.
+        let boundary = page.data.iter().rposition(|row| {
+            let Some(row) = row.as_object() else {
+                return false;
+            };
+            let Some(item) = row.get("item") else {
+                return false;
+            };
+            item.get("id").and_then(Value::as_str) == Some(anchor.1)
+                && history_turn_id(row) == anchor.0
+                && projection::item_header(item).is_some()
         });
-        let start = boundary.map_or(page.data.len(), |index| index + 1);
+        let start = boundary.map_or(page.data.len(), |index| {
+            index + usize::from(!including_anchor)
+        });
         Ok((boundary.is_some(), project_history(page, start)))
     }
 
@@ -510,6 +538,15 @@ impl ThreadHandle {
         let Some(Value::Array(rows)) = response.remove("data") else {
             return Err(Error::Protocol("Codex omitted data array".into()));
         };
+        // A fixed-page server may ignore a small tail request, but a
+        // single reply must not project an unbounded history window. Do not
+        // clip it: the opaque continuation belongs to the complete reply,
+        // and dropping its rows would leave a gap on subsequent browsing.
+        if rows.len() > limit.max(proteus_contracts::app_protocol::MAX_HISTORY_PAGE_ROWS) {
+            return Err(Error::Protocol(
+                "Codex history page exceeds the supported row limit".into(),
+            ));
+        }
         let next_cursor = match response.remove("nextCursor") {
             Some(Value::String(cursor)) => Some(cursor),
             _ => None,
@@ -541,7 +578,7 @@ fn project_history(Page { data, next_cursor }: Page<Value>, start: usize) -> Pag
             let item = entry.remove("item")?;
             projection::history_item(
                 item,
-                history_turn_id(&entry),
+                projection::take_history_string(entry.get_mut("turnId")).unwrap_or_default(),
                 entry.get("startedAtMs").and_then(Value::as_i64),
             )
         })
@@ -558,19 +595,29 @@ fn unsupported_request() -> RpcError {
     }
 }
 
-fn metadata(response: &Value) -> Result<Summary, Error> {
-    let mut metadata = projection::summary(&response["thread"])
+fn catalog_page(mut response: Value) -> Result<Page<Summary>, Error> {
+    let rows = response
+        .get_mut("data")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| Error::Protocol("Codex omitted data array".into()))?;
+    let data = std::mem::take(rows)
+        .into_iter()
+        .filter_map(|mut row| projection::summary(&mut row))
+        .collect();
+    Ok(Page {
+        data,
+        next_cursor: projection::take_history_string(response.get_mut("nextCursor")),
+    })
+}
+
+fn metadata(response: &mut Value) -> Result<Summary, Error> {
+    let mut metadata = response
+        .get_mut("thread")
+        .and_then(projection::summary)
         .ok_or_else(|| Error::Protocol("Codex omitted thread metadata".into()))?;
-    metadata.model = response
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or(metadata.model);
-    metadata.effort = response
-        .get("reasoningEffort")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or(metadata.effort);
+    metadata.model = projection::take_history_string(response.get_mut("model")).or(metadata.model);
+    metadata.effort =
+        projection::take_history_string(response.get_mut("reasoningEffort")).or(metadata.effort);
     Ok(metadata)
 }
 fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, Error> {

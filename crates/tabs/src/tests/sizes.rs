@@ -32,6 +32,17 @@ fn sized(sizes: [Size; 2]) -> TabLayout {
     layout
 }
 
+#[test]
+fn a_window_narrower_than_its_divider_never_makes_a_fixed_pane_negative() {
+    let layout = with_fixed();
+    for (width, expected) in [(0., 0.), (4., 0.), (5., 0.), (6., 1.)] {
+        let rects = layout.rects_spaced(width, 800., 5.);
+        assert_close(&[rects[0].1.w], &[expected]);
+        assert_eq!(rects[1].1.w, 0., "window width: {width}");
+        assert!(rects[1].1.x >= rects[0].1.x, "window width: {width}");
+    }
+}
+
 fn widths(layout: &TabLayout, width: f32) -> Vec<f32> {
     let rects: Vec<Rect> = layout
         .rects_in(width, 800.)
@@ -315,4 +326,86 @@ fn squeezed_fixed_pair_can_exchange_pixels_without_replacing_flexible_weights() 
     );
     assert_close(&widths(&layout, 998.), &[400., 598., 0.]);
     assert_close(&widths(&layout, 1598.), &[400., 598., 600.]);
+}
+
+#[test]
+fn divider_padding_never_places_small_fixed_split_outside_its_window() {
+    let mut layout = with_fixed();
+    for vertical in [false, true] {
+        if vertical {
+            let Node::Split(split) = layout.root_mut() else {
+                unreachable!()
+            };
+            split.axis = crate::Axis::Column;
+        }
+        for length in [0., 2., 4.5, 5., 8.] {
+            let (width, height) = if vertical {
+                (900., length)
+            } else {
+                (length, 900.)
+            };
+            let spans: Vec<_> = layout
+                .rects_spaced(width, height, 5.)
+                .into_iter()
+                .map(|(_, rect)| {
+                    if vertical {
+                        [rect.y, rect.h]
+                    } else {
+                        [rect.x, rect.w]
+                    }
+                })
+                .collect();
+            assert_eq!(spans.len(), 2);
+            let gap = length.min(5.);
+            assert_close(&spans[0], &[0., length - gap]);
+            assert_close(&spans[1], &[length, 0.]);
+            assert!(
+                spans
+                    .iter()
+                    .all(|[pos, size]| *pos >= 0. && *size >= 0. && pos + size <= length)
+            );
+        }
+    }
+}
+
+#[test]
+fn wide_split_resize_applies_the_same_pair_geometry_as_small_split() {
+    for count in [4, 12] {
+        let mut layout = TabLayout::default();
+        layout.open("chat:/start", |_| false);
+        for n in 1..count {
+            let name = format!("chat:/pane-{n}");
+            layout.open(&name, |_| false);
+            layout.split(&name, PaneId(0), Edge::Right);
+        }
+        layout.reset(&[]);
+        let total = 100. * count as f32;
+        layout.resize(&[], 1, 230., total, 24.);
+        let mut expected = vec![100.; count];
+        expected[1] = 130.;
+        expected[2] = 70.;
+        let measured = widths(&layout, total);
+        // Normalizing fractional weights still rounds at the native float boundary.
+        assert_close(&measured, &expected);
+        assert_eq!(layout.validate(), Ok(()));
+    }
+}
+
+#[test]
+fn stationary_or_stale_divider_samples_do_not_detach_checkpoint_tree() {
+    let before = with_fixed();
+    for (path, index, at, total) in [
+        (&[][..], 0, 264., 1264.),
+        (&[][..], 2, 264., 1264.),
+        (&[0, 0][..], 0, 264., 1264.),
+    ] {
+        let mut layout = before.clone();
+        layout.resize(path, index, at, total, 240.);
+        assert_eq!(layout, before);
+        assert!(std::sync::Arc::ptr_eq(&layout.root, &before.root));
+    }
+    let mut layout = before.clone();
+    layout.resize(&[], 0, 312., 1264., 240.);
+    assert!(!std::sync::Arc::ptr_eq(&layout.root, &before.root));
+    assert_close(&widths(&layout, 1264.), &[312., 952.]);
 }

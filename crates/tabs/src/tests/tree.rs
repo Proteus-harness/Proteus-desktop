@@ -127,6 +127,33 @@ fn closing_the_last_tab_of_a_pane_focuses_a_neighbor() {
 }
 
 #[test]
+fn closing_a_focused_pane_keeps_its_tab_visit_order_in_the_neighbor() {
+    let mut layout = single(&["neighbor-a", "neighbor-b", "source-a"]);
+    layout.split("source-a", PaneId(0), Edge::Right);
+    let source = layout.focused;
+    layout.open_in("source-b", source, |_| false);
+    layout.open_in("source-c", source, |_| false);
+    layout.activate(source, "source-a");
+
+    layout.close_pane(source);
+    assert_eq!(layout.focused, PaneId(0));
+    assert_eq!(layout.active(PaneId(0)), Some("source-a"));
+
+    // The next page follows visits, not strip order or the neighbor's
+    // previously active tab. Earlier visits in the neighbor still survive.
+    for (closed, next) in [
+        ("source-a", "source-c"),
+        ("source-c", "source-b"),
+        ("source-b", "neighbor-a"),
+        ("neighbor-a", "neighbor-b"),
+    ] {
+        layout.close(closed);
+        assert_eq!(layout.active(PaneId(0)), Some(next));
+        assert_eq!(layout.validate(), Ok(()));
+    }
+}
+
+#[test]
 fn focus_moves_by_geometry() {
     let mut layout = grid();
     layout.focus(PaneId(2));
@@ -265,4 +292,24 @@ fn layouts_round_trip_and_reject_other_shapes() {
     assert!(serde_json::from_str::<TabLayout>(old).is_err());
     let extra = text.replacen("\"focused\"", "\"zoom\":1,\"focused\"", 1);
     assert!(serde_json::from_str::<TabLayout>(&extra).is_err());
+}
+
+#[test]
+fn ignored_split_size_restore_keeps_the_shared_display_tree() {
+    let mut layout = TabLayout::default();
+    layout.open("chat:/a", |_| false);
+    layout.open("chat:/b", |_| false);
+    layout.split("chat:/b", PaneId(0), crate::Edge::Right);
+    let original = layout.sizes(&[]).unwrap();
+    let snapshot = layout.display_snapshot();
+
+    layout.set_sizes(&[50], &original);
+    layout.set_sizes(&[], &original[..1]);
+    layout.set_sizes(&[], &original);
+    assert!(std::sync::Arc::ptr_eq(&layout.root, &snapshot.root));
+
+    let updated = [Size::Weight(1.), Size::Weight(3.)];
+    layout.set_sizes(&[], &updated);
+    assert_eq!(layout.sizes(&[]).unwrap(), updated);
+    assert_eq!(snapshot.sizes(&[]).unwrap(), original);
 }

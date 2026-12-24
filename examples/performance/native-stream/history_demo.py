@@ -87,19 +87,26 @@ class HistoryFixture(Fixture):
 
     def handle(self, handler, method):
         parsed = urlsplit(handler.path)
-        if parsed.path != "/history/page":
+        if parsed.path not in ("/history/page", "/history/turns"):
             return super().handle(handler, method)
         require(not self.unpaged, "Unpaged fixture must not request history")
         require(method == "GET", "History only supports GET")
         require(handler.headers.get("Authorization") == "Bearer " + self.token, "Invalid token")
         query = parse_qs(parsed.query, strict_parsing=True)
-        require(set(query) == {"session_dir", "before", "revision"}, "Unexpected history query")
-        require(query["session_dir"] == [self.session] and query["revision"] == [REVISION],
-                "Wrong history identity")
-        require(len(query["before"]) == 1, "Repeated before")
+        session = query.pop("session_dir", None)
+        revision = query.pop("revision", None)
+        require(session == [self.session] and revision == [REVISION], "Wrong history identity")
+        if parsed.path == "/history/turns":
+            require(not query, "Unexpected turn query")
+            handler.reply(200, {"revision": REVISION, "total": len(self.transcript),
+                                "user_rows": [i for i, row in enumerate(self.transcript) if row["role"] == "user"]})
+            return
+        limits = query.pop("limit", [str(PAGE)])
+        require(len(limits) == 1 and 0 < int(limits[0]) <= 100, "Unexpected history limit")
+        require(set(query) == {"before"} and len(query["before"]) == 1, "Unexpected history query")
         before = int(query["before"][0])
         require(0 < before <= len(self.transcript), "History bound exceeded")
-        start = max(0, before - PAGE)
+        start = max(0, before - int(limits[0]))
         self.record("history_page", start=start, before=before)
         time.sleep(self.delay)
         handler.reply(200, {"revision": REVISION, "start": start, "total": len(self.transcript),

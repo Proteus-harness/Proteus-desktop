@@ -359,7 +359,7 @@ fn foreign_root_run_is_ignored_without_consuming_identity_or_work() {
 }
 
 #[test]
-fn one_span_finish_keeps_fresh_arc_and_skips_intermediate_prefix_copy() {
+fn one_span_finish_replaces_only_changed_text_without_intermediate_prefix_copy() {
     let base = "éa";
     for (operations, expected_text, prefix_bytes) in [
         ([(3, ""), (3, "")], "éa", 0),
@@ -381,7 +381,10 @@ fn one_span_finish_keeps_fresh_arc_and_skips_intermediate_prefix_copy() {
         assert_eq!(outcome.all_changes(), changes);
         assert_transcript(&actual, &expected);
         assert_eq!(&*actual.entries[1].text, expected_text);
-        assert!(!std::sync::Arc::ptr_eq(&old, &actual.entries[1].text));
+        assert_eq!(
+            std::sync::Arc::ptr_eq(&old, &actual.entries[1].text),
+            expected_text == base
+        );
         assert_eq!(actual.take_text_work().prior_row_prefix_bytes, prefix_bytes);
     }
 }
@@ -524,4 +527,28 @@ fn singleton_repeated_suffix_keeps_the_frozen_source_and_update() {
         &live.entries[1].text,
         &frozen.entries[1].text
     ));
+}
+
+#[test]
+fn reopening_streaming_with_an_unchanged_batch_keeps_the_text_buffer() {
+    let prefix = "x".repeat(2 * 1024 * 1024);
+    let source = format!("{prefix}🦀");
+    let mut transcript = fixture(Some(&source));
+    let archived = transcript.entries[1].text.clone();
+    let events = [
+        event(prefix.len(), "replacement", 11),
+        event(prefix.len(), "🦀", 12),
+    ];
+    let outcome = transcript.apply_text_run(&run(&events));
+    assert_eq!(outcome.all_changes(), [Change::Updated(1); 2]);
+    assert_eq!(
+        outcome.layout_changes().collect::<Vec<_>>(),
+        [Change::Updated(1)]
+    );
+    assert!(transcript.entries[1].streaming);
+    assert!(std::sync::Arc::ptr_eq(
+        &transcript.entries[1].text,
+        &archived
+    ));
+    assert_eq!(transcript.take_text_work().delta_row_replacements, 0);
 }

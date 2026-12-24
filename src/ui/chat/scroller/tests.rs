@@ -837,6 +837,29 @@ fn page_edges_match_measured_rows_before_and_after_the_archive_boundary() {
     }
 }
 
+#[::core::prelude::v1::test]
+fn a_short_codex_archive_requests_only_the_explicit_scroll_direction() {
+    // Codex has opaque cursor pages, not Core's absolute document range.
+    // A short/folded page can expose both edges in one viewport.
+    let mut state = ChatScroller::new(false);
+    state.list.splice(0..0, 5);
+    state.list.scroll_to(ListOffset {
+        item_ix: 0,
+        offset_in_item: px(0.),
+    });
+    state.archived = true;
+    state.following = false;
+
+    state.scroll_direction = Some(Direction::Newer);
+    assert_eq!(state.page_edges(), (false, true));
+
+    state.scroll_direction = Some(Direction::Older);
+    assert_eq!(state.page_edges(), (true, false));
+
+    state.scroll_direction = None;
+    assert_eq!(state.page_edges(), (true, true), "idle fallback is unchanged");
+}
+
 #[test]
 fn newer_page_edge_uses_one_probe_when_the_required_row_is_offscreen() {
     let mut looked_up = Vec::new();
@@ -1623,4 +1646,25 @@ fn disappearing_status_preserves_its_measured_space_only_for_a_paused_reader() {
     state.measure_footer(px(32.));
     state.update_footer(FooterState::default());
     assert_eq!(state.tail.height(), px(0.));
+}
+
+#[::core::prelude::v1::test]
+fn holding_the_same_scroll_direction_does_not_rearm_a_failed_history_edge() {
+    let mut state = folded_tail(true);
+    let older = point(px(0.), px(3.));
+    state.user_scroll(older);
+    // The page edge emitted once and its request failed without a splice.
+    state.history_edges = (true, false);
+    for _ in 0..30 {
+        state.wheel.discard_pending();
+        state.held_scroll(older);
+        assert_eq!(state.history_edges, (true, false));
+    }
+    state.wheel.discard_pending();
+    state.held_scroll(point(px(0.), px(-3.)));
+    assert_eq!(state.history_edges, (false, false));
+    // Wheel notches remain an explicit retry at the same edge.
+    state.history_edges = (false, true);
+    state.user_scroll(point(px(0.), px(-3.)));
+    assert_eq!(state.history_edges, (false, false));
 }

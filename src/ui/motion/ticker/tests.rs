@@ -73,8 +73,12 @@ impl TickWindow {
 
     fn is_waiting(&self) -> bool {
         WAITING.with_borrow(|windows| {
-            windows.get(&self.id).is_some_and(|views| {
-                assert_eq!(views, &[self.view.entity_id()], "deduplicate this view");
+            windows.get(&self.id).is_some_and(|batch| {
+                assert_eq!(
+                    batch.views,
+                    [self.view.entity_id()],
+                    "deduplicate this view"
+                );
                 true
             })
         })
@@ -195,5 +199,31 @@ fn closing_idle_window_does_not_steal_new_active_subscription() {
     advance(&app, 9);
     assert_eq!(active.notifications.get(), 2);
     assert!(!active.is_waiting());
+    app.quit();
+}
+
+#[::core::prelude::v1::test]
+fn activating_a_window_advances_its_tick_without_draining_the_next_batch() {
+    let (app, mut idle, _) = two_windows();
+    idle.queue();
+    advance(&app, 20);
+
+    idle.cx.update(|window, _| window.activate_window());
+    app.run_until_parked();
+    idle.queue();
+    advance(&app, 34);
+    assert_eq!(
+        idle.notifications.get(),
+        1,
+        "do not wait for the idle deadline"
+    );
+
+    advance(&app, 46);
+    idle.queue();
+    advance(&app, 25);
+    assert_eq!(idle.notifications.get(), 1, "the old idle timer is stale");
+    assert!(idle.is_waiting());
+    advance(&app, 9);
+    assert_eq!(idle.notifications.get(), 2);
     app.quit();
 }

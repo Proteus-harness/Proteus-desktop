@@ -137,13 +137,55 @@ impl TabLayout {
 
     /// The children of the split holding `pane`, and its index among them.
     pub(super) fn siblings(&self, pane: PaneId) -> Option<(&[Child], usize)> {
-        let (parent, ix) = self.parent_path(pane)?;
-        Some((&self.root.split_at(&parent)?.children, ix))
+        // Read-only lock/room checks run during layout. Return the owning
+        // split in the same walk instead of allocating a path and revisiting it.
+        fn find(node: &Node, pane: PaneId) -> Option<(&[Child], usize)> {
+            let Node::Split(split) = node else {
+                return None;
+            };
+            split
+                .children
+                .iter()
+                .enumerate()
+                .find_map(|(ix, child)| match &child.node {
+                    Node::Pane(found) => {
+                        (found.id == pane).then_some((split.children.as_slice(), ix))
+                    }
+                    Node::Split(_) => find(&child.node, pane),
+                })
+        }
+        find(&self.root, pane)
     }
 
     fn parent_path(&self, pane: PaneId) -> Option<(Vec<usize>, usize)> {
         let mut path = self.root.path_to(pane)?;
         let ix = path.pop()?;
         Some((path, ix))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Edge;
+
+    #[test]
+    fn lock_lookup_uses_immediate_children_in_nested_axes() {
+        let mut tabs = TabLayout::default();
+        for id in ["chat:/one", "chat:/two", "chat:/three", "chat:/four"] {
+            tabs.open(id, |_| false);
+        }
+        tabs.split("chat:/two", PaneId(0), Edge::Right);
+        tabs.split("chat:/three", PaneId(1), Edge::Bottom);
+        tabs.split("chat:/four", PaneId(2), Edge::Left);
+        let locked = tabs.pane_of("chat:/three").unwrap();
+        tabs.lock_pane(locked, true, 1600., 1000., 5.);
+        let (siblings, at) = tabs.siblings(locked).unwrap();
+        assert_eq!(siblings.len(), 2);
+        assert!(matches!(&siblings[at].node, Node::Pane(pane) if pane.id == locked));
+        assert_eq!(tabs.pane_locked(locked), Some(true));
+        assert_eq!(tabs.pane_locked(PaneId(u32::MAX)), None);
+        assert_eq!(TabLayout::default().pane_locked(PaneId(0)), None);
+        assert_eq!(tabs.validate(), Ok(()));
     }
 }

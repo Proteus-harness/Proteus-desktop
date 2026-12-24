@@ -39,7 +39,7 @@ fn core_copy_pages_only_to_user_preserving_reply_order_and_original_whitespace()
     let mut parts = Parts::default();
     parts.push(" final\n".into()).unwrap();
     let mut requested = vec![];
-    read_core(&mut parts, cursor(6), |cursor| {
+    read_core(&mut parts, cursor(6), |cursor, _| {
         requested.push(cursor.before);
         Ok(match cursor.before {
             6 => page(
@@ -66,10 +66,45 @@ fn core_copy_pages_only_to_user_preserving_reply_order_and_original_whitespace()
     assert_eq!(parts.finish().unwrap(), " first\n\n\nmiddle\n\n final\n");
 }
 
+#[::core::prelude::v1::test]
+fn copying_a_long_open_turn_batches_older_pages_without_losing_short_suffixes() {
+    for (server_limit, reads) in [(100, 3), (50, 5), (37, 7)] {
+        let mut parts = Parts::default();
+        parts.push("latest".into()).unwrap();
+        let mut requested = Vec::new();
+        read_core(&mut parts, cursor(251), |cursor, limit| {
+            requested.push((cursor.before, limit));
+            let start = cursor.before.saturating_sub(limit.min(server_limit));
+            let mut page = page(
+                start,
+                (start..cursor.before)
+                    .map(|row| {
+                        message(
+                            if row == 20 { "user" } else { "assistant" },
+                            &format!("row {row}"),
+                        )
+                    })
+                    .collect(),
+            );
+            page.total = 252;
+            Ok(page)
+        })
+        .unwrap();
+        let expected = (21..251)
+            .map(|row| format!("row {row}"))
+            .chain(std::iter::once("latest".into()))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        assert_eq!(parts.finish().unwrap(), expected);
+        assert_eq!(requested.len(), reads);
+        assert!(requested.iter().all(|(_, limit)| *limit == 100));
+    }
+}
+
 #[test]
 fn core_beginning_without_user_and_unknown_dates_is_still_complete() {
     let mut parts = Parts::default();
-    read_core(&mut parts, cursor(1), |_| {
+    read_core(&mut parts, cursor(1), |_, _| {
         Ok(page(0, vec![message("assistant", "initial response")]))
     })
     .unwrap();
@@ -81,7 +116,7 @@ fn core_rejects_changed_revision_gaps_and_nonprogress_instead_of_partial_copy() 
     for failure in ["revision", "gap", "empty", "total"] {
         let mut parts = Parts::default();
         parts.push("tail".into()).unwrap();
-        let result = read_core(&mut parts, cursor(2), |_| {
+        let result = read_core(&mut parts, cursor(2), |_, _| {
             let mut page = page(1, vec![message("assistant", "older")]);
             match failure {
                 "revision" => page.revision = "different".into(),
@@ -127,7 +162,11 @@ fn codex_resolves_opaque_anchor_then_reads_only_the_same_turn() {
     let mut parts = Parts::default();
     parts.push("tail".into()).unwrap();
     let mut requested = vec![];
-    read_codex(&mut parts, anchor(), None, seen(), |cursor| {
+    read_codex(&mut parts, anchor(), None, seen(), |cursor, boundary| {
+        assert_eq!(
+            boundary,
+            (cursor != Some("older:opaque")).then_some(("turn/opaque", "anchor:opaque"))
+        );
         requested.push(cursor.map(str::to_owned));
         Ok(match cursor {
             None => Page {
@@ -174,7 +213,7 @@ fn codex_resolves_opaque_anchor_then_reads_only_the_same_turn() {
 #[test]
 fn codex_rejects_missing_changed_anchor_and_cursor_cycles() {
     for failure in ["missing", "changed", "cycle"] {
-        let result = read_codex(&mut Parts::default(), anchor(), None, seen(), |_| {
+        let result = read_codex(&mut Parts::default(), anchor(), None, seen(), |_, _| {
             Ok(match failure {
                 "missing" => Page {
                     data: vec![],
@@ -201,7 +240,7 @@ fn codex_non_answer_anchor_does_not_contribute_text() {
     parts.push("tail".into()).unwrap();
     let mut anchor = anchor();
     anchor.answer = None;
-    read_codex(&mut parts, anchor, None, seen(), |_| {
+    read_codex(&mut parts, anchor, None, seen(), |_, _| {
         Ok(Page {
             data: vec![
                 assistant("turn/opaque", "prior", "part"),
@@ -223,7 +262,7 @@ fn codex_non_answer_anchor_does_not_contribute_text() {
 #[test]
 fn codex_rejects_overlap_with_already_copied_rows() {
     let mut calls = 0;
-    let result = read_codex(&mut Parts::default(), anchor(), None, seen(), |_| {
+    let result = read_codex(&mut Parts::default(), anchor(), None, seen(), |_, _| {
         calls += 1;
         Ok(Page {
             data: vec![assistant("turn/opaque", "anchor:opaque", "tail")],

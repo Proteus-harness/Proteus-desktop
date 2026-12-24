@@ -1,8 +1,14 @@
 //! Click-time copy reads a whole response without expanding the visible cache.
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Weak},
+};
 
 use anyhow::{Result, anyhow, bail, ensure};
-use proteus_contracts::app_protocol::{AppTranscriptCursor, AppTranscriptPage};
+use proteus_contracts::app_protocol::{
+    AppTranscriptCursor, AppTranscriptPage, HISTORY_PAGE_ROWS, MAX_HISTORY_PAGE_ROWS,
+};
 
 use super::Chat;
 use crate::{
@@ -55,7 +61,8 @@ struct Parts {
 
 impl Parts {
     fn accept(&mut self, text: &str) -> Result<bool> {
-        if text.trim().is_empty() {
+        // Keep the original whitespace when copying nonblank answers.
+        if text.trim_start().is_empty() {
             return Ok(false);
         }
         let separators = usize::from(self.bytes != 0) * 2;
@@ -119,6 +126,10 @@ impl Chat {
         // The oldest accepted row supplies both the page anchor and the only turn
         // the background reader may copy. Keep its identity borrowed until paging.
         let mut codex_anchor = None;
+        let mut codex_identity = self
+            .codex
+            .as_ref()
+            .map(|_| transcript.external_identity_reader());
         let mut parts = Parts::default();
         let mut complete = false;
         for entry in entries[..=end].iter().rev() {
@@ -126,8 +137,8 @@ impl Chat {
                 complete = true;
                 break;
             }
-            if self.codex.is_some() {
-                let identity = transcript.external_identity(entry.key).ok_or_else(|| {
+            if let Some(find) = &mut codex_identity {
+                let identity = find(entry.key).ok_or_else(|| {
                     if codex_anchor.is_none() {
                         anyhow!("Не удалось определить ход Codex")
                     } else {
@@ -194,15 +205,15 @@ impl Chat {
 
 impl Plan {
     /// Blocking, independent read. Call from the background executor.
-    pub(super) fn read(mut self) -> Result<String> {
+    pub(super) fn read(mut self, intent: &Weak<()>) -> Result<String> {
         match self.older {
             Some(Source::Core {
                 api,
                 session,
                 cursor,
             }) => {
-                read_core(&mut self.parts, cursor, |cursor| {
-                    api.history_page(&session, cursor)
+                read_core(&mut self.parts, cursor, |cursor, rows| {
+                    current_page(intent, || api.older_history_page(&session, cursor, rows))
                 })?;
             }
             Some(Source::Codex {
@@ -211,31 +222,63 @@ impl Plan {
                 cursor,
                 seen,
             }) => {
-                read_codex(&mut self.parts, anchor, cursor, seen, |cursor| {
-                    handle.history(cursor).map_err(Into::into)
+                read_codex(&mut self.parts, anchor, cursor, seen, |cursor, boundary| {
+                    current_page(intent, || {
+                        match boundary {
+                            Some(anchor) => handle.history_ending_at(cursor, anchor),
+                            None => handle.history(cursor),
+                        }
+                        .map_err(Into::into)
+                    })
                 })?;
             }
             None => {}
         }
+        require_current(intent)?;
         self.parts.finish()
     }
+}
+
+fn require_current(intent: &Weak<()>) -> Result<()> {
+    ensure!(
+        intent.strong_count() != 0,
+        "Копирование уже заменено новым запросом"
+    );
+    Ok(())
+}
+
+fn current_page<T>(intent: &Weak<()>, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    require_current(intent)?;
+    let page = read();
+    // An RPC already running cannot be stopped here. Drop its reply before
+    // scanning or retaining fragments if another click owns the clipboard.
+    require_current(intent)?;
+    page
 }
 
 fn read_core(
     parts: &mut Parts,
     mut cursor: AppTranscriptCursor,
-    mut read: impl FnMut(&AppTranscriptCursor) -> Result<AppTranscriptPage>,
+    mut read: impl FnMut(&AppTranscriptCursor, usize) -> Result<AppTranscriptPage>,
 ) -> Result<()> {
+    // More rows per request, not a larger total scan. The server can
+    // shorten a contiguous suffix to fit its existing response byte cap.
+    let mut remaining = MAX_PAGES * HISTORY_PAGE_ROWS;
     for _ in 0..MAX_PAGES {
         if cursor.before == 0 {
             return Ok(());
         }
-        let page = read(&cursor)?;
+        if remaining == 0 {
+            break;
+        }
+        let page = read(&cursor, remaining.min(MAX_HISTORY_PAGE_ROWS))?;
         ensure!(
             super::history::page_matches(&cursor, &page) && page.total >= cursor.before,
             "История изменилась или страница хода недоступна; повторите копирование"
         );
         for message in page.messages.into_iter().rev() {
+            ensure!(remaining > 0, "Ход превышает лимит строк для копирования");
+            remaining -= 1;
             if message.role == "user" {
                 return Ok(());
             }
@@ -260,7 +303,7 @@ fn read_codex(
     anchor: Anchor,
     mut cursor: Option<String>,
     mut items: HashSet<String>,
-    mut read: impl FnMut(Option<&str>) -> Result<Page<Item>>,
+    mut read: impl FnMut(Option<&str>, Option<(&str, &str)>) -> Result<Page<Item>>,
 ) -> Result<()> {
     let mut cursors = HashSet::new();
     let mut anchored = false;
@@ -269,7 +312,8 @@ fn read_codex(
             cursors.insert(cursor.clone()),
             "Курсор истории Codex не продвигается"
         );
-        let page = read(cursor.as_deref())?;
+        let boundary = (!anchored).then_some((anchor.turn.as_str(), anchor.item.as_str()));
+        let page = read(cursor.as_deref(), boundary)?;
         let end = if anchored {
             page.data.len()
         } else if let Some(index) = page

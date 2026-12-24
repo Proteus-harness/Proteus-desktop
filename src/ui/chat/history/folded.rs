@@ -24,10 +24,7 @@ impl Limit {
             // arguments in the remaining rows just to subtract from zero.
             protected
                 .iter()
-                .try_fold(CACHE_BYTES, |left, row| {
-                    left.checked_sub(row.retained_bytes())
-                        .filter(|&left| left > 0)
-                })
+                .try_fold(CACHE_BYTES, |left, row| row.remaining_after(left))
                 .unwrap_or(0)
         };
         Self {
@@ -45,6 +42,15 @@ fn one_run(page: &AppTranscriptPage) -> bool {
                 && (row.role == "reasoning"
                     || (row.role == "system" && row.tool.as_ref().is_some_and(foldable_tool)))
         })
+}
+
+/// The legacy server may return its fixed page even for a smaller request.
+fn admit(page: AppTranscriptPage, requested_rows: usize) -> anyhow::Result<AppTranscriptPage> {
+    anyhow::ensure!(
+        page.messages.len() <= requested_rows.max(PAGE_ROWS),
+        "history page exceeds its requested row limit"
+    );
+    Ok(page)
 }
 
 /// `legacy` also works against a Core which ignores the optional limit.
@@ -77,16 +83,24 @@ pub(super) fn browse(
         }
         None => (legacy.clone(), BROWSE_ROWS, Direction::Older),
     };
-    let mut page = match fetch(&cursor, rows) {
+    let mut page = match fetch(&cursor, rows).and_then(|page| admit(page, rows)) {
         Ok(p) => p,
         Err(e) => return (cursor, Err(e)),
     };
     if !super::page_matches(&cursor, &page) {
         return (cursor, Ok(page));
     }
-    if newer_start.is_some_and(|start| page.start != start) {
+    if let Some(start) = newer_start.filter(|&start| page.start != start) {
+        if page.start < start {
+            // A legacy Core can return more than requested even if its
+            // fixed page was clamped at the start of the document. The
+            // validated exclusive end is unchanged; only drop the overlap.
+            page.messages.drain(..start - page.start);
+            page.start = start;
+            return (cursor, Ok(page));
+        }
         if page.messages.len() == PAGE_ROWS && rows != PAGE_ROWS {
-            let fallback = fetch(&legacy, PAGE_ROWS);
+            let fallback = fetch(&legacy, PAGE_ROWS).and_then(|page| admit(page, PAGE_ROWS));
             return (legacy, fallback);
         }
         return (cursor, Ok(page));
@@ -112,6 +126,17 @@ pub(super) fn browse(
     // Tool arguments and metadata are recursive. Charge each page only once
     // and stop as soon as a row exceeds the available budget.
     let remaining = |p: &AppTranscriptPage, bytes: usize| {
+        // A later message body or output can prove this entire candidate
+        // cannot fit. Check all cheap mandatory lengths before walking the
+        // recursive arguments of any earlier message in the same page.
+        p.messages.iter().try_fold(bytes, |left, row| {
+            let output = row
+                .tool
+                .as_ref()
+                .and_then(|tool| tool.result.as_ref())
+                .map_or(0, String::len);
+            left.checked_sub(row.text.len())?.checked_sub(output)
+        })?;
         p.messages
             .iter()
             .try_fold(bytes, |left, row| left.checked_sub(incoming_bytes(row)))
@@ -128,7 +153,12 @@ pub(super) fn browse(
         && super::page_matches(&next, &adjacent)
         && adjacent.total == page.total
         && adjacent.base == page.base
-        && adjacent.messages.len() == extra
+        // The bounded older endpoint can shorten from the front without
+        // leaving a gap. A short newer reply skips rows at the seam.
+        && match direction {
+            Direction::Older => adjacent.messages.len() <= extra,
+            Direction::Newer => adjacent.messages.len() == extra,
+        }
         && remaining(&adjacent, left).is_some()
     {
         match direction {
@@ -173,5 +203,81 @@ mod tests {
 
         let large = row(&"x".repeat(CACHE_BYTES));
         assert_eq!(Limit::new(&[large], true).bytes, 0);
+    }
+}
+
+#[cfg(test)]
+mod page_size_tests {
+    use super::*;
+    use proteus_contracts::app_protocol::AppTranscriptMessage;
+
+    fn cursor(before: usize) -> AppTranscriptCursor {
+        AppTranscriptCursor {
+            revision: "test".into(),
+            before,
+            base: None,
+        }
+    }
+
+    fn page(cursor: &AppTranscriptCursor, len: usize) -> AppTranscriptPage {
+        AppTranscriptPage {
+            revision: cursor.revision.clone(),
+            start: cursor.before - len,
+            total: 50_000,
+            messages: (0..len)
+                .map(|_| AppTranscriptMessage {
+                    timestamp_ms: None,
+                    message_id: None,
+                    phase: None,
+                    role: "assistant".into(),
+                    text: "old row".into(),
+                    images: Vec::new(),
+                    tool: None,
+                    subagent: None,
+                    turn_metrics: None,
+                    streaming: false,
+                })
+                .collect(),
+            base: None,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn rejects_first_page_larger_than_the_requested_browse_limit() {
+        let (_, result) = browse(cursor(40_000), None, 49_000, None, |at, rows| {
+            assert_eq!(rows, BROWSE_ROWS);
+            Ok(page(at, rows + 1))
+        });
+        assert!(result.is_err());
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_short_newer_gap_still_accepts_and_clips_the_legacy_page() {
+        let (at, result) = browse(cursor(491), Some(490), 491, None, |at, rows| {
+            assert_eq!(rows, 1);
+            Ok(page(at, PAGE_ROWS))
+        });
+        let page = result.unwrap();
+        assert_eq!((at.before, page.start, page.messages.len()), (491, 490, 1));
+    }
+
+    #[::core::prelude::v1::test]
+    fn rejects_over_limit_legacy_retry_without_returning_its_rows() {
+        let mut requested = Vec::new();
+        let (at, result) = browse(cursor(450), Some(400), 600, None, |at, rows| {
+            requested.push((at.before, rows));
+            let len = if requested.len() == 1 {
+                PAGE_ROWS
+            } else {
+                PAGE_ROWS + 1
+            };
+            Ok(page(at, len))
+        });
+        assert_eq!(
+            requested,
+            [(400 + BROWSE_ROWS, BROWSE_ROWS), (450, PAGE_ROWS)]
+        );
+        assert_eq!(at.before, 450);
+        assert!(result.is_err());
     }
 }

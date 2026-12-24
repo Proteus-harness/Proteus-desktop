@@ -48,6 +48,8 @@ pub(super) struct Page {
     full: Arc<str>,
     pub(super) source: Arc<str>,
     index: usize,
+    // Reading mode is independent of a transient completion. A reader who
+    // did not move off the tail follows it if new bytes arrive again.
     follow: bool,
 }
 
@@ -77,7 +79,6 @@ impl Page {
         } else {
             self.index.min(last)
         };
-        self.follow &= entry.streaming;
         if Arc::ptr_eq(&self.full, &entry.text) {
             return false;
         }
@@ -229,6 +230,47 @@ mod tests {
                 rebuilt.push_str(part);
             }
             assert_eq!(rebuilt, text);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn resuming_a_paged_stream_preserves_the_readers_follow_choice() {
+        for follow in [true, false] {
+            let mut entry = Entry {
+                key: 42,
+                role: Role::Assistant,
+                text: "x".repeat(INLINE_BYTES + 1).into(),
+                message_id: None,
+                images: Vec::new(),
+                tool: None,
+                subagent: None,
+                turn_metrics: None,
+                streaming: true,
+                time: None,
+            };
+            let mut page = Page::new(&entry, WeakEntity::new_invalid());
+            if !follow {
+                page.follow = false;
+                page.index = 1;
+                page.source = slice(&page.full, 1).into();
+            }
+            let previous_index = page.index;
+            let previous_source = page.source.clone();
+
+            entry.streaming = false;
+            assert!(!page.refresh(&entry));
+            assert!(Arc::ptr_eq(&previous_source, &page.source));
+
+            entry.streaming = true;
+            entry.text = format!("{}{}end", entry.text, "y".repeat(PAGE_BYTES - 1)).into();
+            assert_eq!(page.refresh(&entry), follow);
+            if follow {
+                assert_eq!(page.index, previous_index + 1);
+                assert_eq!(page.source.as_ref(), "end");
+            } else {
+                assert_eq!(page.index, previous_index);
+                assert!(Arc::ptr_eq(&previous_source, &page.source));
+            }
         }
     }
 

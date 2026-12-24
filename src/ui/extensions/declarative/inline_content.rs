@@ -28,9 +28,21 @@ pub(super) struct Slots {
 impl Slots {
     fn remove_missing(&mut self, specifications: &[InlineContent]) -> bool {
         let before = self.slots.len();
-        // A small resident set can find every key early in a growing
-        // document; only index larger, reasonably balanced passes.
-        if before >= 64 && (32..=before.saturating_mul(2)).contains(&specifications.len()) {
+        if before >= 64 && specifications.len() > before.saturating_mul(2) {
+            // A large replacement can miss every resident ID. Probe its
+            // specifications only once and retain at most the mounted set.
+            let mut retained = HashSet::new();
+            for specification in specifications {
+                let id = specification.id.as_str();
+                if self.slots.contains_key(id) {
+                    retained.insert(id);
+                    if retained.len() == before {
+                        return false;
+                    }
+                }
+            }
+            self.slots.retain(|id, _| retained.contains(id.as_str()));
+        } else if before >= 64 && specifications.len() >= 32 {
             let retained: HashSet<&str> =
                 specifications.iter().map(|slot| slot.id.as_str()).collect();
             self.slots.retain(|id, _| retained.contains(id.as_str()));

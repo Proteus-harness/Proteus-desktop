@@ -26,44 +26,47 @@ impl Measurements {
         if self.range == range {
             return;
         }
-        let old_range = self.range;
-        if let Some((old, new)) = old_range
-            .zip(range)
-            .filter(|(old, new)| old.start == new.start)
-        {
-            // A stationary archive keeps its observations when only the
-            // document total changes. On growth, never promote the synthetic
-            // footer to the newly appended raw row.
-            if new.rows > old.rows {
+        if let Some((old, new)) = self.range.zip(range) {
+            // Reuse the buffer as the reading window moves. A pending
+            // observation follows its overlapping raw row, never the
+            // newly exposed edge or synthetic footer.
+            let old_end = old.start + old.rows;
+            let new_end = new.start + new.rows;
+            let footer = if old_end == new_end {
+                self.readiness.pop().unwrap_or_default()
+            } else {
                 self.readiness.truncate(old.rows);
-                reserve_for_growth(&mut self.readiness, new.rows + 1);
-                self.readiness.resize_with(new.rows + 1, Default::default);
-            } else if new.rows < old.rows {
-                self.readiness.truncate(new.rows + 1);
-                if self.readiness.len() < self.readiness.capacity() / 4 {
-                    self.readiness.shrink_to_fit();
+                Default::default()
+            };
+            let first = old.start.max(new.start);
+            let overlap = old_end.min(new_end).saturating_sub(first);
+            let (from, to) = if overlap == 0 {
+                (0, 0)
+            } else {
+                (first - old.start, first - new.start)
+            };
+            reserve_for_growth(&mut self.readiness, new.rows + 1);
+            if self.readiness.len() < new.rows {
+                self.readiness.resize_with(new.rows, Default::default);
+            }
+            if from < to {
+                for offset in (0..overlap).rev() {
+                    self.readiness.swap(from + offset, to + offset);
+                }
+            } else if from > to {
+                for offset in 0..overlap {
+                    self.readiness.swap(from + offset, to + offset);
                 }
             }
+            self.readiness.truncate(new.rows);
+            self.readiness[..to].fill_with(Default::default);
+            self.readiness[to + overlap..].fill_with(Default::default);
+            self.readiness.push(footer);
+            if self.readiness.len() < self.readiness.capacity() / 4 {
+                self.readiness.shrink_to_fit();
+            }
         } else {
-            let mut old_readiness = std::mem::take(&mut self.readiness);
-            self.readiness = range.map_or_else(Vec::new, |range| {
-                (0..=range.rows)
-                    .map(|index| {
-                        old_range
-                            .and_then(|old| {
-                                (range.start + index)
-                                    .checked_sub(old.start)
-                                    .filter(|old_index| {
-                                        *old_index < old.rows
-                                            || (*old_index == old.rows && index == range.rows)
-                                    })
-                            })
-                            .and_then(|index| old_readiness.get_mut(index))
-                            .map(std::mem::take)
-                            .unwrap_or_default()
-                    })
-                    .collect()
-            });
+            self.readiness = vec![Default::default(); range.map_or(0, |range| range.rows + 1)];
         }
         self.range = range;
         self.epoch = self.epoch.wrapping_add(1);
@@ -341,6 +344,44 @@ mod tests {
         content.set_ready(true);
         assert!(measurements.readiness[0].is_ready());
         assert!(!measurements.readiness[2].is_ready());
+    }
+
+    #[::core::prelude::v1::test]
+    fn paging_reuses_observation_storage_without_promoting_raw_rows_to_footer() {
+        use crate::ui::layout_readiness::{Token, observe, track};
+
+        let mut measurements = Measurements::default();
+        let mut range = HistoryRange {
+            start: 48_000,
+            rows: 200,
+            total: 50_000,
+        };
+        measurements.set_range(Some(range));
+        let storage = measurements.readiness.as_ptr();
+        let survivor = Token::default();
+        let dropped = Token::default();
+        measurements.readiness[105] = observe(Default::default(), || track(&survivor)).1;
+        measurements.readiness[150] = observe(Default::default(), || track(&dropped)).1;
+        let mut same_storage = true;
+        for step in 0..120 {
+            range.start = if step % 2 == 0 { 47_950 } else { 48_000 };
+            measurements.set_range(Some(range));
+            same_storage &= measurements.readiness.as_ptr() == storage;
+            assert!(!measurements.readiness[48_105 - range.start].is_ready());
+            assert!(measurements.readiness[200].is_ready());
+        }
+        assert!(
+            measurements.readiness[150].is_ready(),
+            "evicted content did not return"
+        );
+
+        // Retiring the raw suffix cannot attach an old pending token to
+        // the synthetic footer, even when its slot was a raw row.
+        range.rows = 105;
+        measurements.set_range(Some(range));
+        same_storage &= measurements.readiness.as_ptr() == storage;
+        assert!(measurements.readiness[105].is_ready());
+        assert!(same_storage, "paging reuses the resident observation buffer");
     }
 
     #[::core::prelude::v1::test]

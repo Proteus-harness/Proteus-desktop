@@ -1,4 +1,5 @@
 use gpui_kit::*;
+use std::ops::ControlFlow;
 
 use super::super::Chat;
 use crate::tool_display::CODE_MODE;
@@ -8,7 +9,11 @@ use crate::ui::prefs;
 const MAX_DEPTH: usize = 4;
 const MAX_LOOKBACK: usize = 512;
 
-fn walk_parents(entries: &[Entry], index: usize, mut visit: impl FnMut(&Entry)) -> usize {
+fn walk_parents(
+    entries: &[Entry],
+    index: usize,
+    mut visit: impl FnMut(&Entry) -> ControlFlow<()>,
+) -> ControlFlow<(), usize> {
     let floor = index.saturating_sub(MAX_LOOKBACK);
     let mut current = index;
     let mut depth = 0;
@@ -29,10 +34,10 @@ fn walk_parents(entries: &[Entry], index: usize, mut visit: impl FnMut(&Entry)) 
         else {
             break;
         };
-        visit(&entries[row]);
+        visit(&entries[row])?;
         current = row;
     }
-    depth
+    ControlFlow::Continue(depth)
 }
 
 impl Chat {
@@ -46,15 +51,24 @@ impl Chat {
         entries: &[Entry],
         row: usize,
     ) -> Option<usize> {
-        let mut hidden = false;
         let depth = walk_parents(entries, row, |parent| {
-            hidden |= parent
+            if parent
                 .tool
                 .as_ref()
                 .is_some_and(|tool| tool.name == CODE_MODE)
-                && !self.expanded.contains(&parent.key);
+                && !self.expanded.contains(&parent.key)
+            {
+                // A hidden row has no indentation to compute. In particular
+                // don't walk distant grandparents for every collapsed member.
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
         });
-        (!hidden).then_some(depth)
+        match depth {
+            ControlFlow::Continue(depth) => Some(depth),
+            ControlFlow::Break(()) => None,
+        }
     }
 }
 
@@ -119,7 +133,13 @@ mod tests {
         let rows = transcript.entries();
         let parents = |rows: &[Entry], index| {
             let mut keys = Vec::new();
-            let depth = walk_parents(rows, index, |parent| keys.push(parent.key));
+            let depth = walk_parents(rows, index, |parent| {
+                keys.push(parent.key);
+                ControlFlow::Continue(())
+            });
+            let ControlFlow::Continue(depth) = depth else {
+                unreachable!("the inspection never short-circuits");
+            };
             (depth, keys)
         };
         assert_eq!(parents(rows, 1), (0, vec![]));

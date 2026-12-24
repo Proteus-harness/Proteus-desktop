@@ -42,7 +42,7 @@ impl<K: Eq, V: Clone, const PIXELS: u64, const BYTES: usize> BitmapLru<K, V, PIX
         });
     }
 
-    /// Only check this key. Chat sweeps after the row, SVG before each lookup.
+    /// Only check this key. Chat sweeps when owners retire; SVG before each lookup.
     pub fn get(&mut self, key: &K, owner: &Arc<()>) -> Option<V> {
         let position = self.entries.iter().position(|entry| &entry.key == key)?;
         let mut entry = self.entries.remove(position)?;

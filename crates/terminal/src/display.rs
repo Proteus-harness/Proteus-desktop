@@ -41,41 +41,55 @@ struct Shared {
     output_bytes: AtomicUsize,
     input_bytes: AtomicUsize,
     frame_credit: AtomicBool,
+    wake_pending: Mutex<bool>,
     shutdown: AtomicBool,
 }
 
 struct OwnedKey {
-    name: String,
-    text: Option<String>,
+    // One owned buffer for the key name and its optional typed text.
+    source: String,
+    name_end: usize,
+    has_text: bool,
     ctrl: bool,
     alt: bool,
     shift: bool,
 }
 impl OwnedKey {
-    fn new(key: Key<'_>) -> Option<Self> {
-        if key.key.len() > 64 || key.text.is_some_and(|text| text.len() > 4096) {
-            return None;
+    fn accepts(key: Key<'_>) -> bool {
+        key.key.len() <= 64
+            && key.text.is_none_or(|text| text.len() <= 4096)
+            && crate::keys::accepts(key)
+    }
+
+    fn from_accepted(key: Key<'_>) -> Self {
+        let mut source = String::with_capacity(key.key.len() + key.text.map_or(0, str::len));
+        source.push_str(key.key);
+        if let Some(text) = key.text {
+            source.push_str(text);
         }
-        crate::encode(key, false)?;
-        Some(Self {
-            name: key.key.into(),
-            text: key.text.map(str::to_owned),
+        Self {
+            source,
+            name_end: key.key.len(),
+            has_text: key.text.is_some(),
             ctrl: key.ctrl,
             alt: key.alt,
             shift: key.shift,
-        })
+        }
     }
+
     fn borrowed(&self) -> Key<'_> {
+        let (key, text) = self.source.split_at(self.name_end);
         Key {
-            key: &self.name,
-            text: self.text.as_deref(),
+            key,
+            text: self.has_text.then_some(text),
             ctrl: self.ctrl,
             alt: self.alt,
             shift: self.shift,
         }
     }
-    fn reserved(&self) -> usize {
-        self.text.as_ref().map_or(0, String::len) + 128
+
+    fn reservation(key: Key<'_>) -> usize {
+        key.text.map_or(0, str::len) + 128
     }
 }
 enum Command {
@@ -89,7 +103,7 @@ impl Command {
     fn reservation(&self) -> (usize, bool) {
         match self {
             Self::Feed(bytes) => (bytes.len(), false),
-            Self::Key(key) => (key.reserved(), true),
+            Self::Key(key) => (OwnedKey::reservation(key.borrowed()), true),
             Self::Paste(text) => (text.len() + 12, true),
             _ => (0, false),
         }
@@ -124,6 +138,7 @@ impl Display {
             output_bytes: AtomicUsize::new(0),
             input_bytes: AtomicUsize::new(0),
             frame_credit: AtomicBool::new(true),
+            wake_pending: Mutex::new(false),
             shutdown: AtomicBool::new(false),
         });
         let (commands, incoming) = mpsc::sync_channel(COMMANDS);
@@ -203,13 +218,20 @@ impl Display {
         self.enqueue(Command::Reset)
     }
     pub fn key(&self, key: Key<'_>) -> bool {
-        let Some(key) = OwnedKey::new(key) else {
+        if !OwnedKey::accepts(key) {
             return false;
-        };
-        self.enqueue(Command::Key(key));
+        }
+        // Check shutdown and byte credit before copying event strings.
+        self.enqueue_with(OwnedKey::reservation(key), true, || {
+            Command::Key(OwnedKey::from_accepted(key))
+        });
         true
     }
     pub fn paste(&self, text: &str) {
+        // Do not reserve a slot or later emit brackets for an empty clipboard.
+        if text.is_empty() {
+            return;
+        }
         if text.len() > QUEUE_BYTES - 12 {
             self.reject();
             return;
@@ -255,7 +277,14 @@ impl Display {
         true
     }
     fn wake(&self) {
-        let _ = self.commands.try_send(Command::Wake);
+        // Resize, scroll and repaint already publish state separately. One
+        // queued signal is enough; a burst must not crowd out bytes or keys.
+        // Serialize admission and settlement. A failed Full attempt must
+        // never look like a queued signal to another state publisher.
+        let mut pending = self.shared.wake_pending.lock().unwrap();
+        if !*pending {
+            *pending = self.commands.try_send(Command::Wake).is_ok();
+        }
     }
     pub fn resize(&self, grid: Grid) {
         self.shared.view.lock().unwrap().grid = Grid::new(grid.columns, grid.rows);
@@ -280,11 +309,15 @@ impl Display {
     }
     pub fn snapshot(&self, base: Base) -> Arc<Screen> {
         let mut view = self.shared.view.lock().unwrap();
+        let theme_changed = view.base != base;
         view.base = base;
         let screen = Arc::clone(&view.screen);
         drop(view);
-        self.shared.frame_credit.store(true, Ordering::Release);
-        self.wake();
+        // A clean screen does not spend its outstanding credit. Repeated
+        // inspection need not wake an idle worker unless the theme changed.
+        if !self.shared.frame_credit.swap(true, Ordering::AcqRel) || theme_changed {
+            self.wake();
+        }
         screen
     }
 }
@@ -387,28 +420,29 @@ fn run(
             },
         };
         let (reserved, user) = command.reservation();
-        match command {
+        let user_bytes = match command {
             Command::Feed(bytes) => {
                 engine.feed(&bytes, signals)?;
                 dirty = true;
+                None
             }
             Command::Reset => {
                 engine = Engine::new(name, grid, base, signals.clone())?;
                 dirty = true;
+                None
             }
-            Command::Key(key) => {
-                let bytes = engine.key(key.borrowed())?;
-                deliver_input(bytes, &input, signals);
-                engine.scroll(None);
-                dirty = true;
+            Command::Key(key) => Some(engine.key(key.borrowed())?),
+            Command::Paste(text) => Some(crate::paste_bytes(&text, engine.bracketed_paste())),
+            Command::Wake => {
+                *shared.wake_pending.lock().unwrap() = false;
+                None
             }
-            Command::Paste(text) => {
-                let bytes = crate::paste_bytes(&text, engine.bracketed_paste());
-                deliver_input(bytes, &input, signals);
-                engine.scroll(None);
-                dirty = true;
-            }
-            Command::Wake => {}
+        };
+        // Empty or rejected input did not type anything. Do not pull the
+        // reader out of scrollback unless at least one chunk was accepted.
+        if user_bytes.is_some_and(|bytes| deliver_input(bytes, &input, signals)) {
+            engine.scroll(None);
+            dirty = true;
         }
         let counter = if user {
             &shared.input_bytes
@@ -424,24 +458,26 @@ fn deliver_input(
     bytes: Vec<u8>,
     input: &async_channel::Sender<Vec<u8>>,
     signals: &async_channel::Sender<Signal>,
-) {
+) -> bool {
     if bytes.is_empty() {
-        return;
+        return false;
     }
     let needed = bytes.len().div_ceil(INPUT_CHUNK);
     if needed > COMMANDS.saturating_sub(input.len()) || input.is_closed() {
         let _ = signals.try_send(Signal::InputRejected(
             "Очередь ввода терминала заполнена".into(),
         ));
-        return;
+        return false;
     }
     if needed == 1 {
-        let _ = input.try_send(bytes);
-        return;
+        return input.try_send(bytes).is_ok();
     }
+    let mut accepted = false;
     for chunk in bytes.chunks(INPUT_CHUNK) {
         if input.try_send(chunk.to_vec()).is_err() {
             break;
         }
+        accepted = true;
     }
+    accepted
 }

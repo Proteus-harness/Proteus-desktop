@@ -1,10 +1,12 @@
 """Exercise smoke summary formatting without running the Portable probe."""
 from contextlib import redirect_stdout
-from contextlib import closing
+from contextlib import closing, nullcontext
 import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tarfile
@@ -32,6 +34,35 @@ class SmokeReadinessDeadlineTests(unittest.TestCase):
             finally:
                 stop.cancel()
                 stop.join()
+
+
+class SmokeLogTailTests(unittest.TestCase):
+    def test_utf8_failure_tail_reads_only_the_end_of_a_long_log(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "startup.log"
+            data = ("prefix: still starting\n".encode() * 300_000
+                    + "界🙂\r\n".encode() * 6_000 + b"last: \xff\rfailure")
+            path.write_bytes(data)
+            with path.open(encoding="utf-8", errors="replace") as opened:
+                real_tail = opened.read()[-smoke_portable.DIAGNOSTIC_CHARS:]
+                opened.seek(0)
+                buffer = Mock(wraps=opened.buffer)
+                stream = Mock(wraps=opened, buffer=buffer, encoding=opened.encoding)
+                with patch.object(Path, "open", return_value=nullcontext(stream)):
+                    self.assertEqual(smoke_portable.log_tail(path), real_tail)
+            self.assertEqual(stream.read.call_count, 0)
+            buffer.read.assert_called_once_with(4 * (smoke_portable.DIAGNOSTIC_CHARS + 1))
+
+    def test_locale_decoder_and_universal_newlines_remain_available(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "startup.log"
+            path.write_bytes(b"\xff\r\n" * 8000)
+            with path.open(encoding="latin-1", errors="replace") as opened:
+                with patch.object(Path, "open", return_value=nullcontext(opened)):
+                    self.assertEqual(
+                        smoke_portable.log_tail(path),
+                        ("ÿ\n" * 8000)[-smoke_portable.DIAGNOSTIC_CHARS:],
+                    )
 
 
 class ReleaseArchiveDigestTests(unittest.TestCase):
@@ -111,6 +142,47 @@ class ReleaseArchiveDigestTests(unittest.TestCase):
                 with patch.object(hashlib, "file_digest", side_effect=hash_then_update):
                     with self.assertRaisesRegex(RuntimeError, "Portable archive changed during extraction"):
                         captured.sha256()
+
+
+class RelocatedProfileFixtureTests(unittest.TestCase):
+    def test_read_only_launcher_version_then_explicitly_seeds_relative_prompt(self):
+        scripts = Path(smoke_portable.__file__).parent
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            portable = root / "relocated bundle"
+            config_home = root / "isolated profile"
+            share = portable / "share"
+            prompt = share / "configs/prompts/codex-default.md"
+            prompt.parent.mkdir(parents=True)
+            prompt.write_text("Synthetic prompt.\n", encoding="utf-8")
+            (share / "configs/config.toml").write_text("# synthetic profile\n")
+            for filename in ("system_proxy.py", "proteus-native"):
+                destination = share if filename.endswith(".py") else portable
+                shutil.copy2(scripts / "portable" / filename, destination / filename)
+            for filename in ("install.py", "settings-migration.py"):
+                shutil.copy2(scripts / filename, share / filename)
+
+            native = portable / "bin/proteus-native"
+            native.parent.mkdir()
+            native.write_text("#!/bin/sh\n[ \"$1\" = --version ] || exit 99\nprintf 'Proteus Native 0.2.2\\n'\n")
+            native.chmod(0o755)
+            env = {**os.environ, "HOME": str(root), "PROTEUS_CONFIG_HOME": str(config_home),
+                   "http_proxy": "http://unused.invalid:9"}
+
+            def command(args):
+                return subprocess.check_output(list(map(str, args)), cwd=root, env=env,
+                                               text=True, timeout=10)
+
+            smoke_portable.check_release_version(
+                command([portable / "proteus-native", "--version"]), "0.2.2")
+            self.assertFalse(config_home.exists(), "version must not create profiles")
+
+            overlay = smoke_portable.relocated_profile_fixture(portable, config_home, command)
+            self.assertEqual(overlay, config_home / "configs/fixtures/release-smoke.toml")
+            self.assertFalse(overlay.exists(), "the caller writes the synthetic overlay")
+            inherited = overlay.parent / "../prompts/codex-default.md"
+            self.assertEqual(inherited.read_bytes(), prompt.read_bytes())
+            self.assertFalse((portable / "share/configs/fixtures/release-smoke.toml").exists())
 
 
 class ReleaseSmokeReportTests(unittest.TestCase):

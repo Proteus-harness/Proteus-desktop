@@ -43,12 +43,39 @@ pub(super) fn approval(request: &AppApprovalRequest) -> Option<Prompt> {
             return None;
         }
     }
-    let body = serde_json::to_string_pretty(args).ok()?;
-    let detail = format!("{}\n{}\n\n{}", request.reason, request.cwd.display(), body);
-    (detail.len() <= PROMPT_LIMIT).then(|| Prompt::Approval {
+    // The detail must arrive complete or not at all. Keep the same
+    // byte limit and pretty JSON, but refuse as soon as the writer crosses
+    // it instead of allocating a full pretty-printed response first.
+    use std::io::{self, Write};
+    #[derive(Default)]
+    struct Detail(Vec<u8>);
+    impl Write for Detail {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() > PROMPT_LIMIT - self.0.len() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut detail = Detail::default();
+    write!(
+        &mut detail,
+        "{}\n{}\n\n",
+        request.reason,
+        request.cwd.display()
+    )
+    .ok()?;
+    serde_json::to_writer_pretty(&mut detail, args).ok()?;
+    Some(Prompt::Approval {
         id: request.approval_id.clone(),
         title: request.call.name.clone(),
-        detail,
+        detail: String::from_utf8(detail.0).ok()?,
     })
 }
 
@@ -256,6 +283,12 @@ impl View {
                 state.truncated = true;
                 break;
             }
+            if !state.messages.is_empty() && oversized_plain_row(row, remaining) {
+                // The cursor will revisit this row. Do not allocate a suffix
+                // which cannot be sent in this already populated frame.
+                state.truncated = true;
+                break;
+            }
             let mut bytes = remaining;
             let mut short = false;
             let Some(mut msg) = message(row, &mut bytes, &mut short) else {
@@ -348,6 +381,12 @@ fn readable_text(row: &Entry) -> Option<&str> {
         .then(|| row.display_text())
 }
 
+fn oversized_plain_row(row: &Entry, remaining: usize) -> bool {
+    // The displayed system message can be smaller than the raw diagnostic.
+    // Tool labels and image placeholders still use normal admission below.
+    row.text.len() > remaining && readable_text(row).is_some_and(|text| text.len() > remaining)
+}
+
 fn mark_prefix(row: &Entry, msg: &mut Message, mut cursor: HistoryCursor) {
     if let Some(text) = readable_text(row)
         && text.len() > msg.text.len()
@@ -398,6 +437,9 @@ fn older_page(
     let mut first = end;
     for index in (end.saturating_sub(ROWS)..end).rev() {
         let row = &entries[index];
+        if !messages.is_empty() && oversized_plain_row(row, remaining) {
+            break;
+        }
         let mut bytes = remaining;
         let mut short = false;
         let Some(mut msg) = message(row, &mut bytes, &mut short) else {
@@ -1270,6 +1312,47 @@ mod tests {
     }
 
     #[test]
+    fn mobile_approval_detail_keeps_exact_format_and_never_sends_a_partial_result() {
+        let request = |pad| {
+            AppApprovalRequest::new(
+                "review".into(),
+                proteus_contracts::domain::ToolCall::new(
+                    "call",
+                    "edit_file",
+                    serde_json::json!({
+                        "path": "заметки.txt",
+                        "text": "line\n🦀\tquote\"",
+                        "padding": "a".repeat(pad)
+                    }),
+                ),
+                "/mock/проект".into(),
+                "Проверьте изменения".into(),
+                None,
+            )
+        };
+        let formatted = |request: &AppApprovalRequest| {
+            format!(
+                "{}\n{}\n\n{}",
+                request.reason,
+                request.cwd.display(),
+                serde_json::to_string_pretty(&request.call.args).unwrap()
+            )
+        };
+        let left = PROMPT_LIMIT - formatted(&request(0)).len();
+        let request_at_limit = request(left);
+        let expected = formatted(&request_at_limit);
+        assert_eq!(expected.len(), PROMPT_LIMIT);
+        let Some(Prompt::Approval { detail, .. }) = approval(&request_at_limit) else {
+            panic!("exact-size approval is still supported");
+        };
+        assert_eq!(detail, expected);
+        assert!(approval(&request(left + 1)).is_none());
+        let mut request_with_long_reason = request(0);
+        request_with_long_reason.reason = "原因".repeat(PROMPT_LIMIT);
+        assert!(approval(&request_with_long_reason).is_none());
+    }
+
+    #[::core::prelude::v1::test]
     fn private_questions_cannot_leak_through_the_earlier_approval() {
         let request = |flag| {
             AppApprovalRequest::new(

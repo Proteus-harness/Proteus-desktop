@@ -57,9 +57,7 @@ pub fn clip_slice(text: &str, max_chars: usize) -> &str {
 /// The first lines of `text`, with a byte cap, without a mark of
 /// what is left out: the caller fades the end out instead.
 pub fn peek_block(text: &str, max_lines: usize, max_bytes: usize) -> String {
-    let inspect = max_bytes.saturating_add(max_lines).saturating_add(4);
-    let text = &text[..text.floor_char_boundary(inspect)];
-    let (mut out, _) = block_prefix(&mut text.lines(), max_lines, max_bytes);
+    let (mut out, _, _, _) = block_prefix(text, max_lines, max_bytes);
     out.truncate(out.trim_end().len());
     out
 }
@@ -76,25 +74,14 @@ pub(super) fn clip_block_counting<'a>(
     max_bytes: usize,
     remaining: impl FnOnce(std::iter::Skip<std::str::Lines<'a>>) -> usize,
 ) -> String {
-    let mut input = text.lines();
-    // Two extra bytes account for a possible CRLF boundary. With no LF
-    // that close, even a stripped CR cannot make the first line fit.
-    let long_first = max_lines > 0
-        && text
-            .as_bytes()
-            .get(..max_bytes.saturating_add(2))
-            .is_some_and(|prefix| !prefix.contains(&b'\n'));
-    let (mut out, cut) = if long_first {
-        let cut = text.floor_char_boundary(max_bytes);
-        (text[..cut].to_owned(), Some(cut))
-    } else {
-        block_prefix(&mut input, max_lines, max_bytes)
-    };
-    // Ordinarily the byte cut already consumed its line. The fast path
-    // defers skipping that line so a cached count never scans its tail.
-    if cut.is_some() || input.next().is_some() {
+    let (mut out, cut, tail, skipped) = block_prefix(text, max_lines, max_bytes);
+    if cut.is_some() || !tail.is_empty() {
         let partial = cut.is_some_and(|bytes| bytes != 0);
-        let rest = remaining(input.skip(usize::from(long_first))) + usize::from(!partial);
+        // A line-limited preview leaves a whole first hidden line. Its
+        // presence is already proved by the nonempty tail; skip it lazily
+        // so a retained count never scans a huge line just to discard it.
+        let skip = if cut.is_none() { 1 } else { skipped };
+        let rest = remaining(tail.lines().skip(skip)) + usize::from(!partial);
         if rest == 0 {
             out.truncate(out.trim_end().len());
             out.push_str("\n… Текст обрезан");
@@ -110,24 +97,43 @@ pub(super) fn clip_block_counting<'a>(
     out
 }
 
-/// Both previews normalize line endings and stop at the same UTF-8 boundary.
-/// Some(n) means the byte limit cut a line, with n bytes fitting (possibly zero).
+/// Normalize line endings and stop at the same UTF-8 boundary in both views.
+/// On a long line the returned tail still starts at that line; the caller
+/// can lazily skip it, so a cached count never scans its unrendered bytes.
 fn block_prefix(
-    input: &mut std::str::Lines<'_>,
+    mut input: &str,
     max_lines: usize,
     max_bytes: usize,
-) -> (String, Option<usize>) {
+) -> (String, Option<usize>, &str, usize) {
     let mut out = String::new();
-    for line in input.by_ref().take(max_lines) {
-        if out.len() + line.len() > max_bytes {
-            let cut = line.floor_char_boundary(max_bytes.saturating_sub(out.len()));
+    for _ in 0..max_lines {
+        if input.is_empty() {
+            break;
+        }
+        let room = max_bytes.saturating_sub(out.len());
+        // One extra byte for CR, another for LF.
+        let inspect = input.len().min(room.saturating_add(2));
+        let end = input.as_bytes()[..inspect].iter().position(|&b| b == b'\n');
+        let (line, rest) = if let Some(end) = end {
+            let line = &input[..end];
+            (line.strip_suffix('\r').unwrap_or(line), &input[end + 1..])
+        } else if inspect == input.len() && input.len() <= room.saturating_add(1) {
+            (input, "")
+        } else {
+            let cut = input.floor_char_boundary(room);
+            out.push_str(&input[..cut]);
+            return (out, Some(cut), input, 1);
+        };
+        input = rest;
+        if out.len() > max_bytes || line.len() > room {
+            let cut = line.floor_char_boundary(room);
             out.push_str(&line[..cut]);
-            return (out, Some(cut));
+            return (out, Some(cut), input, 0);
         }
         out.push_str(line);
         out.push('\n');
     }
-    (out, None)
+    (out, None, input, 0)
 }
 
 const PREVIEW_LINES: usize = 8;
@@ -226,6 +232,23 @@ mod tests {
         assert_eq!(clip("\t\r\n　🦀е\u{301} x\nskip", 4), "🦀е\u{301} ");
         assert_eq!(clip("🦀е\u{301} \r\nskip", 4), "🦀е\u{301}");
         assert_eq!(clip("🦀е\u{301}\rx", 4), "🦀е\u{301}\r");
+    }
+
+    #[::core::prelude::v1::test]
+    fn rendered_header_does_not_force_a_scan_of_the_large_next_line() {
+        let payload = "я🦀".repeat(128_000);
+        let text = format!("heading\r\n{payload}\r\ntail");
+        let (preview, cut, tail, lazy_skip) = block_prefix(&text, 5, 12);
+        assert_eq!((preview.as_str(), cut), ("heading\nя", Some(2)));
+        assert_eq!((tail.as_ptr(), lazy_skip), (text[9..].as_ptr(), 1));
+        assert_eq!(
+            clip_block_counting(&text, 5, 12, |_| 1),
+            "heading\nя\n… Текст обрезан · Ещё строк: 1"
+        );
+        assert_eq!(
+            clip_block_counting(&text, 5, 12, Iterator::count),
+            "heading\nя\n… Текст обрезан · Ещё строк: 1"
+        );
     }
 
     #[test]

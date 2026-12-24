@@ -1,5 +1,6 @@
 use super::{
-    CACHE_ROWS, Direction, History, HistoryRange, HistoryRead, ScrollTarget, seek_context,
+    CACHE_ROWS, Direction, History, HistoryRange, HistoryRead, HistoryWindow, PAGE_ROWS,
+    ScrollTarget, seek_context,
 };
 use crate::transcript::{Change, Transcript};
 use proteus_contracts::app_protocol::AppTranscriptBase;
@@ -552,6 +553,63 @@ fn pages_move_both_ways_without_retaining_the_entire_visited_history() {
         changes
             .iter()
             .all(|change| !matches!(change, Change::Spliced { removed: 200, .. }))
+    );
+}
+
+#[::core::prelude::v1::test]
+fn trimming_head_before_live_append_remeasures_the_retained_tool_seam() {
+    use crate::ui::chat::row_layout::spliced_tool_runs;
+
+    let (mut history, mut live) = fixture();
+    let mut upcoming = rows(950, 1000);
+    upcoming[0].role = "reasoning".into();
+    live.reset(upcoming);
+    let mut old = rows(750, 950);
+    old[198].role = "reasoning".into();
+    old[199].role = "reasoning".into();
+    let mut archive = live.clone();
+    archive.remove(0..archive.entries().len());
+    archive.prepend_archive_page(old);
+    let anchor = archive.entries()[175].key;
+    history.archive = Some(super::HistoryWindow {
+        start: 750,
+        transcript: archive,
+        unseen_edit: false,
+    });
+
+    let changes = history.merge_tail(&live, 175..195);
+    let final_rows = history.displayed(&live).entries();
+    assert_eq!(history.window_start(), 800);
+    assert_eq!(final_rows.len(), 200);
+    assert_eq!(final_rows[125].key, anchor);
+    let mut count = 200;
+    let mut anchor_row = 175;
+    let mut seam_remeasured = false;
+    for change in changes {
+        let Change::Spliced {
+            start,
+            removed,
+            inserted,
+        } = change
+        else {
+            panic!("unexpected edit");
+        };
+        assert!(start + removed <= count);
+        if start <= anchor_row {
+            assert!(start + removed <= anchor_row);
+            anchor_row = anchor_row - removed + inserted;
+        }
+        count = count - removed + inserted;
+        seam_remeasured |= spliced_tool_runs(final_rows, start, inserted)
+            .into_iter()
+            .flatten()
+            .any(|rows| rows == (148..151) && rows.end <= count);
+    }
+    assert_eq!(count, final_rows.len());
+    assert_eq!(final_rows[anchor_row].key, anchor);
+    assert!(
+        seam_remeasured,
+        "retained tool seam must be refreshed in final coordinates"
     );
 }
 
@@ -1246,6 +1304,31 @@ fn fractional_edge_seeks_request_missing_context_instead_of_waiting_forever_in_p
     );
 }
 
+#[::core::prelude::v1::test]
+fn older_page_with_a_shrunken_total_does_not_replace_the_open_window() {
+    let (mut history, live) = fixture();
+    let edge = cursor("first", 950);
+    let anchor = live.entries()[0].key;
+    let mut stale = page(900, 950);
+    stale.total = 949; // Old range attached to refreshed document metadata.
+    assert!(
+        history
+            .accept_page(&live, Direction::Older, &edge, stale, 0..2)
+            .is_none()
+    );
+    assert!(history.archive.is_none());
+    assert_eq!(live.entries()[0].key, anchor);
+
+    let changes = history.accept_page(&live, Direction::Older, &edge, page(900, 950), 0..2);
+    assert!(
+        changes.is_some(),
+        "a consistent reply at the same edge still works"
+    );
+    let archive = history.archive.unwrap();
+    assert_eq!(archive.start, 900);
+    assert_eq!(archive.transcript.entries()[50].key, anchor);
+}
+
 #[test]
 fn ordinary_page_is_reusable_only_at_the_queued_seek_endpoint() {
     let (mut history, live) = fixture();
@@ -1304,7 +1387,7 @@ fn ordinary_browsing_reads_one_hundred_adjacent_rows_in_both_directions() {
 
 #[test]
 fn short_gap_next_to_the_live_tail_and_legacy_servers_cannot_skip_rows() {
-    for (start, legacy_before) in [(800, 850), (891, 941), (945, 995)] {
+    for (start, legacy_before) in [(800, 850), (891, 941), (900, 950), (945, 995)] {
         for old in [false, true] {
             let mut requests = Vec::new();
             let (end, result) = super::folded::browse(
@@ -1323,15 +1406,71 @@ fn short_gap_next_to_the_live_tail_and_legacy_servers_cannot_skip_rows() {
             let p = result.unwrap();
             assert_eq!(p.start, start);
             assert_eq!(p.start + p.messages.len(), end.before);
-            assert_eq!(requests.len(), if old { 2 } else { 1 });
-            assert_eq!(
-                end.before,
-                if old {
-                    legacy_before
-                } else {
-                    (start + 100).min(950)
-                }
+            for (row, message) in (p.start..end.before).zip(&p.messages) {
+                assert_eq!(message.text, format!("row {row}"));
+            }
+            let probe_end = (start + 100).min(950);
+            let needs_fallback = old && probe_end - start > 50;
+            if needs_fallback {
+                assert_eq!(
+                    requests,
+                    [(probe_end, probe_end - start), (legacy_before, 50)]
+                );
+                assert_eq!(end.before, legacy_before);
+            } else {
+                assert_eq!(requests, [(probe_end, probe_end - start)]);
+                assert_eq!(end.before, probe_end);
+            }
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn newer_legacy_page_clamped_at_document_start_can_extend_the_archive() {
+    for live_start in [17, 40, 50, 90] {
+        for end in [1, live_start / 2, live_start - 1] {
+            // Old tools can be large enough for even a short transcript to
+            // have a separate live tail and a small resident archive.
+            let total = live_start + 50;
+            let mut live = Transcript::default();
+            live.reset(rows(live_start, total));
+            let mut archived = live.empty_window();
+            archived.reset(rows(0, end));
+            let mut history = History {
+                cursor: Some(cursor("first", live_start)),
+                archive: Some(HistoryWindow {
+                    start: 0,
+                    transcript: archived,
+                    unseen_edit: false,
+                }),
+                ..Default::default()
+            };
+            let requested = history.request(Direction::Newer, &live).unwrap();
+            let mut requests = Vec::new();
+            let (cursor, result) =
+                super::folded::browse(requested, Some(end), live_start, None, |at, rows| {
+                    requests.push((at.before, rows));
+                    let mut result = page(at.before.saturating_sub(PAGE_ROWS), at.before);
+                    result.total = total;
+                    Ok(result)
+                });
+            let returned = result.unwrap();
+            assert_eq!(returned.start, end, "must not append a gap or a duplicate");
+            let before = cursor.before;
+            assert!(
+                history
+                    .accept_page(&live, Direction::Newer, &cursor, returned, end - 1..end)
+                    .is_some()
             );
+            assert_eq!(
+                requests.len(),
+                if live_start - end > PAGE_ROWS { 2 } else { 1 }
+            );
+            let visible = history.displayed(&live).entries();
+            assert_eq!(visible.len(), before);
+            for (row, entry) in visible.iter().enumerate() {
+                assert_eq!(&*entry.text, format!("row {row}"));
+            }
         }
     }
 }
@@ -1448,4 +1587,107 @@ fn only_a_moving_folded_tool_run_can_fill_a_viewport_wider_than_the_row_budget()
         );
         assert_eq!(result.unwrap().messages.len(), expected);
     }
+}
+
+#[::core::prelude::v1::test]
+fn older_browsing_reuses_full_archive_storage_after_evicting_the_unseen_suffix() {
+    let (mut history, live) = fixture();
+    let mut transcript = live.empty_window();
+    transcript.prepend_archive_page(rows(400, 600));
+    let anchor_key = transcript.entries()[0].key;
+    let buffer = transcript.entries().as_ptr();
+    history.archive = Some(super::HistoryWindow {
+        start: 400,
+        transcript,
+        unseen_edit: false,
+    });
+
+    let changes = history
+        .accept_page(
+            &live,
+            Direction::Older,
+            &cursor("first", 400),
+            page(300, 400),
+            0..20,
+        )
+        .unwrap();
+    assert_eq!(
+        changes,
+        [
+            Change::Spliced {
+                start: 0,
+                removed: 0,
+                inserted: 100,
+            },
+            Change::Spliced {
+                start: 200,
+                removed: 100,
+                inserted: 0,
+            },
+        ]
+    );
+    let archive = history.archive.unwrap();
+    let entries = archive.transcript.entries();
+    assert_eq!(archive.start, 300);
+    assert_eq!(entries.len(), 200);
+    assert_eq!(entries[100].key, anchor_key);
+    for (entry, row) in entries.iter().zip(300..500) {
+        assert_eq!(&*entry.text, format!("row {row}"));
+    }
+    assert_eq!(
+        entries.as_ptr(),
+        buffer,
+        "rolling the archive should not allocate a second row buffer"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn older_browsing_keeps_the_visible_prefix_when_a_short_tool_page_exceeds_the_byte_budget() {
+    let (mut history, live) = fixture();
+    let mut transcript = live.empty_window();
+    transcript.prepend_archive_page(rows(400, 600));
+    let anchor_key = transcript.entries()[0].key;
+    history.archive = Some(super::HistoryWindow {
+        start: 400,
+        transcript,
+        unseen_edit: false,
+    });
+
+    let mut older = page(360, 400);
+    older.messages[0].role = "system".into();
+    older.messages[0].tool = Some(proteus_contracts::app_protocol::AppTranscriptTool {
+        parent_call_id: None,
+        terminal: None,
+        call_id: "synthetic".into(),
+        name: "read_file".into(),
+        args: serde_json::Value::Null,
+        effective_args: None,
+        status: "done".into(),
+        result: None,
+        metadata: serde_json::json!({"nested": {"preview": "x".repeat(super::CACHE_BYTES)}}),
+    });
+    let changes = history
+        .accept_page(&live, Direction::Older, &cursor("first", 400), older, 0..13)
+        .unwrap();
+    assert_eq!(
+        changes,
+        [
+            Change::Spliced {
+                start: 0,
+                removed: 0,
+                inserted: 40,
+            },
+            Change::Spliced {
+                start: 53,
+                removed: 187,
+                inserted: 0,
+            },
+        ]
+    );
+    let archive = history.archive.unwrap();
+    let entries = archive.transcript.entries();
+    assert_eq!(archive.start, 360);
+    assert_eq!(entries.len(), 53);
+    assert_eq!(entries[40].key, anchor_key);
+    assert_eq!(&*entries.last().unwrap().text, "row 412");
 }

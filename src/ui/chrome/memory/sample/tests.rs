@@ -115,3 +115,82 @@ fn commands_follow_the_launcher_and_do_not_inflate_proteus() {
     assert_eq!(idle.total_kib, active.proteus_kib());
     assert_eq!(idle.commands_kib, 0);
 }
+
+#[::core::prelude::v1::test]
+fn stale_child_listing_does_not_hide_the_current_child_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    process(root, 10, 1, "proteus-native", "20 30");
+    process(root, 20, 10, "proteus", "40");
+    process(root, 30, 10, "bash", "40 40");
+    process(root, 40, 30, "worker", "");
+
+    // The old parent was visited first, but only the current PPID is valid.
+    let sample = Tree::sample(root, 10).unwrap();
+    assert!(sample.partial);
+    assert_eq!((sample.total_kib, sample.commands_kib), (48, 24));
+    let worker: Vec<_> = sample.rows.iter().filter(|row| row.pid == 40).collect();
+    assert_eq!(worker.len(), 1);
+    assert_eq!(worker[0].group, Group::Command);
+
+    // Duplicate listings alone do not make this an incomplete sample.
+    fs::write(root.join("20/task/20/children"), "").unwrap();
+    let sample = Tree::sample(root, 10).unwrap();
+    assert!(!sample.partial);
+    assert_eq!((sample.total_kib, sample.commands_kib), (48, 24));
+}
+
+#[::core::prelude::v1::test]
+fn detached_branch_releases_claims_for_the_current_owner() {
+    use std::io::Write as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    process(root, 10, 1, "proteus-native", "20 30");
+    process(root, 20, 10, "proteus", "40");
+    process(root, 30, 10, "bash", "20 20");
+    process(root, 40, 20, "unmeasured", "50");
+    process(root, 50, 40, "worker", "");
+    fs::remove_file(root.join("40/smaps_rollup")).unwrap();
+
+    let gate = root.join("50/smaps_rollup");
+    fs::remove_file(&gate).unwrap();
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &gate,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+    )
+    .unwrap();
+    let stat = root.join("20/stat");
+    let rollup = "Pss: 12 kB\nSwapPss: 3 kB\n";
+    let reparent = std::thread::spawn(move || {
+        // The first visit has validated the branch and reached the deepest
+        // descendant. Switch parents before allowing that visit to finish.
+        let mut writer = fs::OpenOptions::new().write(true).open(&gate).unwrap();
+        let replacement = stat.with_extension("next");
+        fs::write(&replacement, "20 (proteus) S 30 0 0").unwrap();
+        fs::rename(replacement, stat).unwrap();
+        let replacement = gate.with_extension("next");
+        fs::write(&replacement, rollup).unwrap();
+        fs::rename(replacement, gate).unwrap();
+        writer.write_all(rollup.as_bytes()).unwrap();
+    });
+
+    let sample = Tree::sample(root, 10).unwrap();
+    let rows: Vec<_> = sample.rows.iter().map(|row| (row.pid, row.group)).collect();
+    assert!(sample.partial);
+    assert_eq!(
+        rows,
+        [
+            (10, Group::Desktop),
+            (30, Group::Command),
+            (20, Group::Command),
+            (50, Group::Command),
+        ]
+    );
+    assert_eq!(
+        (sample.total_kib, sample.commands_kib, sample.swap_kib),
+        (48, 36, 12)
+    );
+    reparent.join().unwrap();
+}

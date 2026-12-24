@@ -18,10 +18,12 @@ mod height_key;
 const CACHE_ROWS: usize = 200;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 
-/// A nonempty reply must end exactly at the requested revision's exclusive edge.
+/// A nonempty reply must end exactly at the requested revision's exclusive
+/// edge, within the reply's declared document.
 /// Each reader separately checks its current window, limits and identity.
 pub(super) fn page_matches(cursor: &AppTranscriptCursor, page: &AppTranscriptPage) -> bool {
     page.revision == cursor.revision
+        && cursor.before <= page.total
         && !page.messages.is_empty()
         && page.start.checked_add(page.messages.len()) == Some(cursor.before)
 }
@@ -74,6 +76,42 @@ struct HistoryWindow {
 impl HistoryWindow {
     fn end(&self) -> usize {
         self.start + self.transcript.entries().len()
+    }
+
+    fn prepend_browsed(&mut self, page: AppTranscriptPage, visible: Range<usize>) -> Vec<Change> {
+        let count = page.messages.len();
+        let entries = self.transcript.entries();
+        let removed = trim_range(
+            count + entries.len(),
+            Direction::Older,
+            visible.start + count..visible.end + count,
+            None,
+            |row| {
+                if row < count {
+                    crate::transcript::incoming_bytes(&page.messages[row])
+                } else {
+                    entries[row - count].retained_bytes()
+                }
+            },
+        );
+        let removal = if removed.is_empty() {
+            None
+        } else {
+            // The incoming page is protected. Retire only the unseen suffix
+            // before inserting it, so a full rolling window can reuse those slots.
+            self.transcript
+                .remove(removed.start - count..removed.end - count);
+            Some(Change::Spliced {
+                start: removed.start,
+                removed: removed.len(),
+                inserted: 0,
+            })
+        };
+        self.start = page.start;
+        let mut changes = vec![self.transcript.prepend_archive_page(page.messages)];
+        // The native list still sees a prepend followed by a tail trim.
+        changes.extend(removal);
+        changes
     }
 
     fn trim(
@@ -502,6 +540,9 @@ impl History {
         // must already have an archive to extend.
         let window = self.archive.as_mut()?;
         let (change, visible) = match direction {
+            Direction::Older if requested.before == window.start && self.context_seek.is_none() => {
+                return Some(window.prepend_browsed(page, visible));
+            }
             Direction::Older if requested.before == window.start => {
                 let count = page.messages.len();
                 window.start = page.start;
@@ -613,13 +654,18 @@ impl History {
         if dropped == 0 {
             return vec![window.transcript.append_known(tail)];
         }
-        // Trim the physical buffer before the append. The virtual list still
-        // sees the append before the removal, in the same logical coordinates.
         window.start += dropped;
-        window.transcript.remove(0..dropped.min(before));
-        window
+        let removal = window.transcript.remove(0..dropped.min(before));
+        let append = window
             .transcript
             .append_known(&tail[dropped.saturating_sub(before)..]);
+        if dropped < before {
+            // The live seam is measured against the final transcript. Apply
+            // the head trim first so the append's old edge lands on that seam.
+            return vec![removal, append];
+        }
+        // When nothing survives from the old list, insert before removing it
+        // to avoid an intermediate whole-list reset of wheel and hold state.
         vec![
             Change::Spliced {
                 start: before,
@@ -1095,24 +1141,34 @@ impl Chat {
             };
             folded::Limit::new(protected, touching && scroller.moving_toward(direction))
         });
+        let probe = (browsing && direction == Direction::Older)
+            .then(|| {
+                self.scroller
+                    .read(cx)
+                    .history_probe
+                    .begin(super::history_probe::Source::Core)
+            })
+            .flatten();
         cx.spawn(async move |this, cx| {
-            let (cursor, page) = cx
+            let ((cursor, page), probe) = cx
                 .background_executor()
                 .spawn(async move {
-                    if !browsing {
-                        let page = if startup {
-                            api.older_history_page(&dir, &cursor, startup_rows)
-                        } else {
-                            api.history_page(&dir, &cursor)
-                        };
-                        return (cursor, page);
-                    }
-                    folded::browse(cursor, newer, live_start, limit, |at, rows| {
-                        if direction == Direction::Older {
-                            api.older_history_page(&dir, at, rows)
-                        } else {
-                            api.history_page_with_limit(&dir, at, rows)
+                    super::history_probe::run(probe, || {
+                        if !browsing {
+                            let page = if startup {
+                                api.older_history_page(&dir, &cursor, startup_rows)
+                            } else {
+                                api.history_page(&dir, &cursor)
+                            };
+                            return (cursor, page);
                         }
+                        folded::browse(cursor, newer, live_start, limit, |at, rows| {
+                            if direction == Direction::Older {
+                                api.older_history_page(&dir, at, rows)
+                            } else {
+                                api.history_page_with_limit(&dir, at, rows)
+                            }
+                        })
                     })
                 })
                 .await;
@@ -1170,6 +1226,7 @@ impl Chat {
                 }
                 match page {
                     Ok(page) => {
+                        let inserted = page.messages.len();
                         let visible = this.scroller.read(cx).visible_rows();
                         if let Some(changes) = this.history.accept_page(
                             &this.session.transcript,
@@ -1179,6 +1236,11 @@ impl Chat {
                             visible,
                         ) {
                             this.apply_history_changes(changes, cx);
+                            if probe.is_some() {
+                                this.scroller.update(cx, |state, _| {
+                                    state.history_probe.await_rows(probe, inserted);
+                                });
+                            }
                             this.resume_history_context(cx);
                         } else {
                             this.stop_history_context(cx);

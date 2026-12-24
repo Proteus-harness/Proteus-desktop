@@ -1,9 +1,31 @@
 //! Bound one ready batch and partition it without crossing any non-text event.
 use crate::connection::PumpItem;
 use crate::transcript::TextRun;
+use proteus_contracts::{app_protocol::AppServerEvent, domain::Event};
 
-// One event-count budget for startup and live feeds. This is not a payload-byte budget.
+// Share the limits between startup and live feeds. Large known text bodies
+// should not keep the foreground in one poll just because few events arrived.
+// The byte count is a soft limit: do not split or dequeue past a complete event.
 const MAX_READY_EVENTS: usize = 256;
+const MAX_READY_TEXT_BYTES: usize = 1024 * 1024;
+
+fn ready_text_bytes(item: &PumpItem) -> usize {
+    let PumpItem::Event(event) = item else {
+        return 0;
+    };
+    match event.as_ref() {
+        AppServerEvent::UserMessageSubmitted { text, .. } => text.len(),
+        AppServerEvent::Runtime { envelope } => match &envelope.event {
+            Event::AssistantTextDelta { text, .. }
+            | Event::AssistantReasoningTextDelta { text, .. }
+            | Event::AssistantReasoningDelta { text }
+            | Event::AssistantMessageCompleted { text, .. }
+            | Event::AssistantToolArgsDelta { args_delta: text, .. } => text.len(),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
 
 /// Fold a ready baseline before first paint, without waiting for the first
 /// item. Leave overflow in the same receiver for the live pump.
@@ -18,16 +40,25 @@ pub(super) fn ready_batch(
     first: PumpItem,
     events: &async_channel::Receiver<PumpItem>,
 ) -> ReadyBatch {
+    let mut bytes = ready_text_bytes(&first);
+    if bytes >= MAX_READY_TEXT_BYTES {
+        return ReadyBatch::One(first);
+    }
     let Ok(second) = events.try_recv() else {
         return ReadyBatch::One(first);
     };
+    bytes = bytes.saturating_add(ready_text_bytes(&second));
     let mut batch = Vec::with_capacity(4);
     batch.push(first);
     batch.push(second);
     for _ in 2..MAX_READY_EVENTS {
+        if bytes >= MAX_READY_TEXT_BYTES {
+            break;
+        }
         let Ok(item) = events.try_recv() else {
             break;
         };
+        bytes = bytes.saturating_add(ready_text_bytes(&item));
         batch.push(item);
     }
     ReadyBatch::Many(batch)

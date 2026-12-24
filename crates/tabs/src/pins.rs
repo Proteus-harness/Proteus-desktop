@@ -76,19 +76,33 @@ impl TabLayout {
     /// Closes the unpinned tabs of the pane of `id` besides `id`, which
     /// becomes active.
     pub fn close_others(&mut self, id: &str) {
-        self.close_all(self.others(id), id);
+        self.close_group(id, true);
     }
 
     /// Closes the unpinned tabs to the right of `id`, which becomes active.
     pub fn close_right(&mut self, id: &str) {
-        self.close_all(self.right_of(id), id);
+        self.close_group(id, false);
     }
 
-    fn close_all(&mut self, tabs: Vec<String>, keep: &str) {
-        let Some(pane) = self.pane_of(keep) else {
+    fn close_group(&mut self, keep: &str, others: bool) {
+        let Some((pane, at)) = self.tab_position(keep) else {
             return;
         };
-        self.activate(pane, keep);
-        self.close_tabs(tabs);
+        let owner = pane.id;
+        let (left, right) = pane.unpinned_neighbors_at(at);
+        let left = if others { left } else { &[] };
+        let left_count = left.len();
+        if left_count + right.len() >= 32
+            && self
+                .pane(owner)
+                .is_some_and(|found| std::ptr::eq(found, pane))
+        {
+            self.activate(owner, keep);
+            self.close_unpinned_batch(owner, at, left_count);
+        } else {
+            let tabs: Vec<_> = left.iter().chain(right).cloned().collect();
+            self.activate(owner, keep);
+            self.close_tabs(tabs);
+        }
     }
 }

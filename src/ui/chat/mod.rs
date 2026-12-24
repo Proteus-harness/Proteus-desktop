@@ -15,6 +15,7 @@ mod draft;
 mod feedback;
 mod generation_metrics;
 mod history;
+mod history_probe;
 mod images;
 pub(in crate::ui) mod mobile;
 mod notice;

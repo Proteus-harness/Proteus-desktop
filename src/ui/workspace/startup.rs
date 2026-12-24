@@ -125,6 +125,22 @@ fn needs_core(agent: AgentKind, required: &[ChatKey]) -> bool {
         || (required.is_empty() && agent == AgentKind::Proteus)
 }
 
+/// The owned Core can preload one saved session before it answers HTTP.
+/// Use the window's command chat, but keep tab restoration in reading order.
+fn preferred_core_session<'a>(saved: &TabLayout, required: &'a [ChatKey]) -> Option<&'a Path> {
+    let command = saved.active_chat(None);
+    let mut candidates = required.iter().filter_map(|key| match key {
+        ChatKey::Proteus(dir) if dir.is_absolute() => Some(dir.as_path()),
+        _ => None,
+    });
+    if let Some(command) = command.as_deref().and_then(tabs::chat_dir)
+        && let Some(exact) = candidates.clone().find(|dir| *dir == command)
+    {
+        return Some(exact);
+    }
+    candidates.next()
+}
+
 pub(super) fn boot(options: &LaunchOptions, saved: BootLayout) -> Result<Boot> {
     boot_with_owner(
         options,
@@ -190,10 +206,7 @@ fn boot_with_owner(
         })
         .collect();
     let mut boot = if needs_core(options.agent, &required) {
-        let preferred = required.iter().find_map(|key| match key {
-            ChatKey::Proteus(dir) if dir.is_absolute() => Some(dir.as_path()),
-            _ => None,
-        });
+        let preferred = preferred_core_session(saved, &required);
         let (api, backend) = connect(options, preferred)?;
         crate::startup_trace::mark("backend.ready");
         if fresh {

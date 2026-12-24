@@ -54,21 +54,78 @@ impl TabLayout {
     }
 
     pub(super) fn close_tabs(&mut self, tabs: impl IntoIterator<Item = impl AsRef<str>>) {
-        let before = self.pane_ids();
+        let mut before = None;
         for id in tabs {
             let id = id.as_ref();
+            if before.is_none() {
+                // A menu can close an empty group, or a stale tab can
+                // already be gone. Do not copy or normalize a shared tree
+                // unless at least one tab is actually removed.
+                if !self.contains(id) {
+                    continue;
+                }
+                before = Some(self.pane_ids());
+            }
             let preview = self.preview.as_deref() == Some(id);
             if let Some(closed) = self.detach(id)
                 && !preview
             {
-                self.closed.retain(|tab| tab.id != closed.id);
-                if self.closed.len() == MAX_CLOSED {
-                    self.closed.pop_front();
-                }
-                self.closed.push_back(closed);
+                self.record_closed(closed);
             }
         }
+        if let Some(before) = before {
+            self.settle(&before);
+        }
+    }
+
+    // The kept tab is active, so none of these removals changes activation.
+    // Draining the two unpinned slices preserves the original close indexes:
+    // each successive close on a side used the same index after shifting.
+    pub(super) fn close_unpinned_batch(&mut self, owner: PaneId, at: usize, left: usize) {
+        let before = self.pane_ids();
+        let first_left = at - left;
+        let pane = self.root_mut().pane_mut(owner).expect("pane exists");
+        let right_start = pane.pinned.max(at + 1);
+        let first_right = right_start - left;
+        let mut retired = Vec::with_capacity(left + (pane.tabs.len() - right_start));
+        retired.extend(pane.tabs.drain(first_left..at).map(|id| (id, first_left)));
+        retired.extend(pane.tabs.drain(first_right..).map(|id| (id, first_right)));
+        let mut ids: std::collections::HashSet<_> =
+            retired.iter().map(|(id, _)| id.as_str()).collect();
+        pane.history.retain(|id| !ids.contains(id.as_str()));
+
+        let preview = self.preview.as_deref().filter(|id| ids.remove(*id));
+        let count = retired.len() - usize::from(preview.is_some());
+        // Same suffix as recording each tab separately: new visits follow
+        // the still distinct old visits. Filter the old ring only once.
+        if count >= MAX_CLOSED {
+            self.closed.clear();
+        } else {
+            self.closed.retain(|tab| !ids.contains(tab.id.as_str()));
+            let overflow = (self.closed.len() + count).saturating_sub(MAX_CLOSED);
+            self.closed.drain(..overflow);
+        }
+        if let Some(preview) = preview {
+            let index = retired.iter().position(|(id, _)| id == preview).unwrap();
+            self.preview = None;
+            retired.remove(index);
+        }
+        retired.drain(..count.saturating_sub(MAX_CLOSED));
+        self.closed.extend(retired.into_iter().map(|(id, index)| ClosedTab {
+            id,
+            pane: owner,
+            index,
+            pinned: false,
+        }));
         self.settle(&before);
+    }
+
+    fn record_closed(&mut self, closed: ClosedTab) {
+        self.closed.retain(|tab| tab.id != closed.id);
+        if self.closed.len() == MAX_CLOSED {
+            self.closed.pop_front();
+        }
+        self.closed.push_back(closed);
     }
 
     /// The removal itself supplies the original position, pin and owned ID.
@@ -100,11 +157,30 @@ impl TabLayout {
         deferred: impl Fn(&str) -> bool,
     ) -> Option<ClosedTab> {
         let mut waiting = Vec::new();
+        let root = &self.root;
+        let mut direct = 64;
+        let mut indexed = None;
         let selected = loop {
             let Some(tab) = self.closed.pop_back() else {
                 break None;
             };
-            if self.contains(&tab.id) {
+            // The common top-of-stack reopen needs no index. For a deep
+            // search, do not revisit a large pane tree for every closed ID.
+            let open = if direct > 0 {
+                direct -= 1;
+                root.find_pane(&|pane| pane.has(&tab.id)).is_some()
+            } else {
+                indexed
+                    .get_or_insert_with(|| {
+                        let mut open = std::collections::HashSet::new();
+                        root.for_each_pane(&mut |pane| {
+                            open.extend(pane.tabs.iter().map(String::as_str))
+                        });
+                        open
+                    })
+                    .contains(tab.id.as_str())
+            };
+            if open {
                 continue;
             }
             if available(&tab.id) {
@@ -139,6 +215,28 @@ mod capacity_tests {
     use super::*;
 
     #[test]
+    fn empty_or_stale_closes_do_not_detach_a_shared_split_tree() {
+        use std::sync::Arc;
+
+        let mut layout = TabLayout::default();
+        layout.open("chat:/left", |_| false);
+        layout.open("chat:/right", |_| false);
+        layout.split("chat:/right", PaneId(0), crate::Edge::Right);
+        let snapshot = layout.display_snapshot();
+        layout.close_tabs(std::iter::empty::<&str>()); // nothing to close
+        assert!(Arc::ptr_eq(&layout.root, &snapshot.root));
+        layout.close("chat:/already-closed");
+        assert!(Arc::ptr_eq(&layout.root, &snapshot.root));
+        assert!(layout.closed_ids().next().is_none());
+
+        layout.close_tabs(["chat:/already-closed", "chat:/right"]);
+        assert_eq!(layout.pane_count(), 1);
+        assert_eq!(layout.closed_ids().collect::<Vec<_>>(), ["chat:/right"]);
+        assert!(snapshot.contains("chat:/right"));
+        assert_eq!(layout.validate(), Ok(()));
+    }
+
+    #[test]
     fn closed_record_budget_keeps_reopen_and_duplicate_order_after_wrapping() {
         let mut layout = TabLayout::default();
         let id = |n| format!("fixture:{n}");
@@ -165,6 +263,110 @@ mod capacity_tests {
         assert_eq!(closed.id, refreshed);
         assert!(closed.pinned);
         assert_eq!(layout.closed_ids().next(), Some("fixture:17"));
+        assert_eq!(layout.validate(), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod bulk_close_tests {
+    use super::*;
+
+    #[test]
+    fn bulk_close_with_preview_and_full_reopen_stack_matches_ordered_close() {
+        check_bulk_close(116);
+        check_bulk_close(MAX_CLOSED + 128);
+    }
+
+    fn check_bulk_close(count: usize) {
+        for (left, keep_pinned) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut layout = TabLayout::default();
+            for n in 0..MAX_CLOSED {
+                layout.closed.push_back(ClosedTab {
+                    id: format!("fixture:{n}"),
+                    pane: PaneId(0),
+                    index: n,
+                    pinned: false,
+                });
+            }
+            let keep = "fixture:keep";
+            for n in 0..count {
+                layout.open(&format!("fixture:{n}"), |_| false);
+                if n == 36 {
+                    layout.open(keep, |_| false);
+                }
+            }
+            for id in ["fixture:8", "fixture:15", "fixture:18"] {
+                layout.set_pinned(id, true);
+            }
+            layout.set_pinned(keep, keep_pinned);
+            // Previously closed as a kept tab; closing the preview should not
+            // erase that older visit unless the bounded stack evicts it.
+            layout.open("fixture:preview", |_| false);
+            layout.close("fixture:preview");
+            layout.open_preview("fixture:preview", |_| false);
+
+            let mut oracle = layout.clone();
+            let tabs = if left {
+                oracle.others(keep)
+            } else {
+                oracle.right_of(keep)
+            };
+            let pane = oracle.pane_of(keep).unwrap();
+            oracle.activate(pane, keep);
+            oracle.close_tabs(tabs);
+            if left {
+                layout.close_others(keep);
+            } else {
+                layout.close_right(keep);
+            }
+            assert_eq!(layout, oracle);
+            assert_eq!(
+                layout.closed_ids().any(|id| id == "fixture:preview"),
+                count < MAX_CLOSED
+            );
+            assert_eq!(layout.validate(), Ok(()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod reopen_depth_tests {
+    use super::*;
+
+    #[test]
+    fn deep_reopen_keeps_deferred_order_and_skips_open_duplicate_records() {
+        let mut layout = TabLayout::default();
+        let pane = layout.root_mut().pane_mut(PaneId(0)).unwrap();
+        pane.tabs = (0..350).map(|n| format!("open-{n}")).collect();
+        pane.active = pane.tabs.first().cloned();
+        let id = |n| format!("closed-{n}");
+        for (n, name) in ["ready".into()]
+            .into_iter()
+            .chain((0..120).map(id))
+            .chain(["open-349".into(), "unavailable".into()])
+            .enumerate()
+        {
+            layout.closed.push_back(ClosedTab {
+                id: name,
+                pane: PaneId(0),
+                index: n,
+                pinned: n == 0,
+            });
+        }
+        let found = layout
+            .take_closed_preserving(
+                |id| id == "ready" || id == "open-349",
+                |id| id.starts_with("closed-"),
+            )
+            .unwrap();
+        assert_eq!(
+            (found.id.as_str(), found.index, found.pinned),
+            ("ready", 0, true)
+        );
+        assert_eq!(
+            layout.closed_ids().collect::<Vec<_>>(),
+            (0..120).map(id).collect::<Vec<_>>()
+        );
         assert_eq!(layout.validate(), Ok(()));
     }
 }

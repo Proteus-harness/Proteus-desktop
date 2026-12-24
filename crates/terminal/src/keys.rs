@@ -46,9 +46,8 @@ enum Sequence<'a> {
     ShiftTab,
 }
 
-/// Ghostty encodes its own bytes. Use the legacy key policy without
+/// Deferred terminal encoding can apply the legacy key policy without
 /// constructing, formatting or allocating a legacy escape sequence.
-#[cfg(any(test, all(feature = "ghostty-vt", unix)))]
 pub(super) fn accepts(key: Key<'_>) -> bool {
     sequence(key, false).is_some()
 }

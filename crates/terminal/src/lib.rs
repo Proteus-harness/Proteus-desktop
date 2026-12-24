@@ -95,6 +95,10 @@ impl Terminal {
         }
     }
     pub fn paste(&self, text: &str) {
+        // An empty clipboard should not become a bracketed paste event.
+        if text.is_empty() {
+            return;
+        }
         match self {
             Self::Alacritty(term) => term.paste(text),
             #[cfg(all(feature = "ghostty-vt", unix))]

@@ -92,6 +92,7 @@ pub(super) struct ChatScroller {
     wheel: WheelScroll,
     middle: MiddleScroll,
     history_edges: (bool, bool),
+    pub(super) history_probe: super::history_probe::Probe,
     /// Extra raw rows in clipped tool runs at either edge. Prefetch only.
     clipped_run_excess: (usize, usize),
     startup_fill: StartupFill,
@@ -218,6 +219,7 @@ impl ChatScroller {
             wheel: WheelScroll::default(),
             middle: MiddleScroll::default(),
             history_edges: (false, false),
+            history_probe: Default::default(),
             clipped_run_excess: (0, 0),
             startup_fill: StartupFill::Waiting,
             archived: false,
@@ -353,6 +355,14 @@ impl ChatScroller {
     /// Collect wheel movement after nested scrollers have handled their input.
     /// The frame step applies it and checks whether the user reached a history edge.
     fn user_scroll(&mut self, delta: Point<Pixels>) -> Option<bool> {
+        self.queue_scroll(delta, true)
+    }
+
+    fn held_scroll(&mut self, delta: Point<Pixels>) -> Option<bool> {
+        self.queue_scroll(delta, false)
+    }
+
+    fn queue_scroll(&mut self, delta: Point<Pixels>, retry_edge: bool) -> Option<bool> {
         if delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
             return None;
         }
@@ -367,16 +377,21 @@ impl ChatScroller {
         // The page request must follow the net distance, including when
         // the final event in the batch points away from the loaded edge.
         let older = self.wheel.pending() < px(0.);
-        self.scroll_direction = Some(if older {
+        self.history_probe.wheel(older);
+        let direction = Some(if older {
             Direction::Older
         } else {
             Direction::Newer
         });
+        // A new gesture can retry a failed page. A held velocity sample is
+        // not a fresh gesture; keep the latch unless the reader reverses.
+        if retry_edge || direction != self.scroll_direction {
+            self.history_edges = (false, false);
+        }
+        self.scroll_direction = direction;
         // An explicit gesture takes over from a disclosure's stationary
         // anchor. Scrolling down ends at content, not retained empty room.
         self.hold = None;
-        // A fresh gesture can retry a page that failed at the same edge.
-        self.history_edges = (false, false);
         if older {
             self.following = false;
         } else {
@@ -403,6 +418,7 @@ impl ChatScroller {
         let prepend = range.end == 0 && count > 0;
         let trim_tail = range.end == total && count == 0;
         let start = range.start;
+        self.history_probe.clear_rows();
         self.list.splice(range, count);
         self.turn_revision = self.turn_revision.wrapping_add(1);
         self.history_edges = (false, false);
@@ -528,6 +544,7 @@ impl ChatScroller {
     /// Keep the last displayed position when the reader comes back.
     pub(super) fn on_hidden(state: &Entity<Self>, cx: &mut App) {
         let current = state.read(cx);
+        current.history_probe.reset();
         if current.middle.origin().is_some() || current.wheel.pending() != px(0.) {
             state.update(cx, |scroller, cx| {
                 scroller.frame_step_window = None;
@@ -562,6 +579,13 @@ impl ChatScroller {
             } else {
                 self.scrollbar.document_start() > 0
             };
+        let check_older = if document {
+            more && self.scroll_direction == Some(Direction::Older)
+        } else {
+            // Opaque Codex histories can expose both edges at once. A
+            // downward gesture must not fetch the older page first.
+            self.scroll_direction != Some(Direction::Newer)
+        };
         let prefetch = if more && (pending.abs() >= OVERDRAW || step >= OVERDRAW / 2.) {
             PAGE_ROWS
         } else if more && step >= OVERDRAW / 4. {
@@ -606,7 +630,7 @@ impl ChatScroller {
                                 && travel <= viewport.size.height + OVERDRAW)
                     });
                 let older = !self.following
-                    && (!document || (more && self.scroll_direction == Some(Direction::Older)))
+                    && check_older
                     && (at_head || (!short_trip && start.saturating_sub(leading) < prefetch));
                 let threshold = count.saturating_sub(trailing).saturating_sub(prefetch);
                 // An unmeasured suffix has only an estimated gap.
@@ -678,6 +702,7 @@ impl ChatScroller {
     }
 
     fn prepare_jump(&mut self, cx: &mut Context<Self>) {
+        self.history_probe.reset();
         self.startup_fill = StartupFill::Done;
         self.stop_middle(cx);
         self.following = false;
@@ -895,6 +920,7 @@ impl ChatScroller {
 
     /// Bring the latest row into view; follows again when autoscroll is on.
     pub(super) fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        self.history_probe.reset();
         // Returning from an archive can expose a shorter live page than
         // the one we left. Don't wait for a new SSE baseline to fill it.
         self.startup_fill = if !self.archived && self.scrollbar.document_start() > 0 {
@@ -1633,6 +1659,13 @@ impl RenderOnce for ChatList {
                                 // reuse its rows for scroll-only frames.
                                 let (edges, jump_visibility, startup_fill) = laid_out_scroller
                                     .read_with(cx, |state, _| {
+                                        state.history_probe.after_layout(|inserted| {
+                                            state.list.with_item_bounds(|start, viewport, bounds| {
+                                                let end = inserted.min(state.row_count());
+                                                !measured_timeline_rows(start..end, viewport, bounds)
+                                                    .is_empty()
+                                            })
+                                        });
                                         let edges = state.scroll_fades();
                                         (
                                             edges,

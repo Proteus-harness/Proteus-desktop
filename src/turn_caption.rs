@@ -1,6 +1,7 @@
 //! Identical turn fields and formatting on desktop and phone. No view state,
 //! fallback to the active model or accumulation across turns belongs here.
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 
 /// Stable serialized identifiers; the switch and its position are independent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,25 +26,38 @@ impl TurnField {
     ];
 }
 
-pub(crate) fn speed(rate: f64) -> String {
+fn next_field(text: &mut String) -> &mut String {
+    if !text.is_empty() {
+        text.push_str("  ·  ");
+    }
+    text
+}
+
+fn push_speed(text: &mut String, rate: f64) {
+    let text = next_field(text);
     if rate > 0. && rate < 0.05 {
-        "<0,1 TPS".into()
+        text.push_str("<0,1 TPS");
     } else {
-        format!("{rate:.1} TPS").replace('.', ",")
+        let start = text.len();
+        write!(text, "{rate:.1} TPS").unwrap();
+        if let Some(dot) = text[start..].find('.') {
+            text.replace_range(start + dot..start + dot + 1, ",");
+        }
     }
 }
 
-pub(crate) fn cache_hit(hit: u64, input: u64) -> Option<String> {
+fn push_cache_hit(text: &mut String, hit: u64, input: u64) {
     if input == 0 || hit > input {
-        return None;
+        return;
     }
     let tenths = (u128::from(hit) * 1000 + u128::from(input) / 2) / u128::from(input);
-    Some(match tenths {
-        0 if hit != 0 => "Cache hit <0,1 %".into(),
-        1000 if hit < input => "Cache hit >99,9 %".into(),
-        n if n % 10 == 0 => format!("Cache hit {} %", n / 10),
-        n => format!("Cache hit {},{} %", n / 10, n % 10),
-    })
+    let text = next_field(text);
+    match tenths {
+        0 if hit != 0 => text.push_str("Cache hit <0,1 %"),
+        1000 if hit < input => text.push_str("Cache hit >99,9 %"),
+        n if n % 10 == 0 => write!(text, "Cache hit {} %", n / 10).unwrap(),
+        n => write!(text, "Cache hit {},{} %", n / 10, n % 10).unwrap(),
+    }
 }
 
 impl TurnField {
@@ -78,46 +92,40 @@ impl Caption {
     ) -> (String, bool) {
         let mut text = String::new();
         let mut rate_shown = false;
-        let mut add = |value: &str| {
-            if !value.is_empty() {
-                if !text.is_empty() {
-                    text.push_str("  ·  ");
-                }
-                text.push_str(value);
-            }
-        };
         for field in order {
             if !enabled(field) {
                 continue;
             }
             match field {
                 TurnField::Time => {
-                    if let Some(t) = self.time.as_deref() {
-                        add(t);
+                    if let Some(t) = self.time.as_deref().filter(|t| !t.is_empty()) {
+                        next_field(&mut text).push_str(t);
                     }
                 }
                 TurnField::Tps => {
                     if let Some(rate) = self.tps {
-                        add(&speed(rate));
+                        push_speed(&mut text, rate);
                         rate_shown = true;
                     }
                 }
-                TurnField::Model => models(&mut add),
+                TurnField::Model => models(&mut |label| {
+                    if !label.is_empty() {
+                        next_field(&mut text).push_str(label);
+                    }
+                }),
                 TurnField::Cache => {
-                    if let Some((hit, total)) = self.cached.zip(self.input)
-                        && let Some(label) = cache_hit(hit, total)
-                    {
-                        add(&label);
+                    if let Some((hit, total)) = self.cached.zip(self.input) {
+                        push_cache_hit(&mut text, hit, total);
                     }
                 }
                 TurnField::Input => {
                     if let Some(n) = self.input {
-                        add(&format!("Вход {n}"));
+                        write!(next_field(&mut text), "Вход {n}").unwrap();
                     }
                 }
                 TurnField::Output => {
                     if let Some(n) = self.output {
-                        add(&format!("Выход {n}"));
+                        write!(next_field(&mut text), "Выход {n}").unwrap();
                     }
                 }
             }

@@ -518,6 +518,49 @@ fn tool_rename_remeasures_the_row_without_changing_its_identity() {
 }
 
 #[test]
+fn snapshot_tool_argument_corrections_repaint_the_existing_row() {
+    let mut transcript = Transcript::default();
+    let mut row = message("system", None, "");
+    row.tool = Some(AppTranscriptTool {
+        parent_call_id: None,
+        terminal: None,
+        call_id: "same-call".into(),
+        name: "read_file".into(),
+        args: serde_json::json!({"path": "old.txt"}),
+        effective_args: None,
+        status: "done".into(),
+        result: Some("same result".into()),
+        metadata: serde_json::Value::Null,
+    });
+    transcript.reset(vec![row.clone()]);
+    let key = transcript.entries()[0].key;
+    for (path, resolved) in [
+        ("new.txt", false),
+        ("active.txt", true),
+        ("corrected.txt", true),
+    ] {
+        let tool = row.tool.as_mut().unwrap();
+        if resolved {
+            tool.effective_args = Some(serde_json::json!({"path": path}));
+        } else {
+            tool.args = serde_json::json!({"path": path});
+        }
+        let frozen = transcript.clone();
+        let (_, display, _) = transcript.reset_with_display_changes(vec![row.clone()], true);
+        assert_eq!(display, [Change::Updated(0)], "{path}");
+        assert_eq!(
+            window_changes(frozen.entries(), transcript.entries()),
+            [Change::Updated(0)]
+        );
+        assert_eq!(transcript.entries()[0].key, key);
+    }
+
+    // After resolution the raw input is no longer displayed.
+    row.tool.as_mut().unwrap().args = serde_json::json!({"path": "historical.txt"});
+    assert_eq!(transcript.reset(vec![row]), Change::None);
+}
+
+#[test]
 fn rootless_snapshot_keeps_turn_started_bootstrap_and_later_turn_switching() {
     let mut transcript = Transcript::default();
     transcript.set_root_thread(Some(Uuid::from_u128(99)));
@@ -628,6 +671,36 @@ fn canonical_page_dates_override_live_fallback_but_unknown_dates_stay_unknown() 
     let mut fresh = Transcript::default();
     fresh.reset(vec![unknown]);
     assert_eq!(fresh.entries()[0].time, None);
+}
+
+#[test]
+fn many_untimed_snapshot_rows_keep_only_matching_provisional_clocks() {
+    let mut transcript = Transcript::default();
+    let mut old: Vec<_> = (1..=1_000)
+        .map(|row| message("assistant", Some(Uuid::from_u128(row)), "settled"))
+        .collect();
+    for time in [17, 42] {
+        let mut provisional = message("user", None, "same draft");
+        provisional.timestamp_ms = Some(time);
+        old.push(provisional);
+    }
+    // The old suffix is settled too; no canonical row is a local fallback.
+    let mut settled = message("assistant", Some(Uuid::from_u128(1_001)), "missing");
+    settled.timestamp_ms = Some(53);
+    old.push(settled);
+    transcript.reset(old);
+    let mut incoming: Vec<_> = (2_000..2_020)
+        .map(|row| message("assistant", Some(Uuid::from_u128(row)), "missing"))
+        .collect();
+    incoming.push(message("user", Some(Uuid::from_u128(2_021)), "same draft"));
+    let mut dated = message("user", Some(Uuid::from_u128(2_022)), "same draft");
+    dated.timestamp_ms = Some(71);
+    incoming.push(dated);
+    transcript.reset(incoming);
+    let rows = transcript.entries();
+    assert!(rows[..20].iter().all(|row| row.time.is_none()));
+    assert_eq!(rows[20].time, Some(42), "newest matching optimistic clock");
+    assert_eq!(rows[21].time, Some(71), "server timestamp wins");
 }
 
 #[test]
@@ -1032,4 +1105,43 @@ fn only_the_explicit_compaction_summary_is_disclosed_and_survives_reload() {
             .iter()
             .all(|e| e.compaction().is_none())
     );
+}
+
+#[test]
+fn snapshot_updates_visible_subagent_caption_without_changing_the_row_key() {
+    let mut transcript = Transcript::default();
+    let mut row = message("system", None, "");
+    row.subagent = Some(proteus_contracts::app_protocol::AppTranscriptSubagent {
+        child_thread_id: "same-child".into(),
+        session: None,
+        role: "reviewer".into(),
+        description: None,
+        status: "running".into(),
+        iterations: None,
+        tools: vec![],
+    });
+    transcript.reset(vec![row.clone()]);
+    let key = transcript.entries()[0].key;
+    let splice = Change::Spliced {
+        start: 0,
+        removed: 1,
+        inserted: 1,
+    };
+    for change_role in [true, false] {
+        let frozen = transcript.clone();
+        let agent = row.subagent.as_mut().unwrap();
+        if change_role {
+            agent.role = "developer".into();
+        } else {
+            agent.description = Some("Check stale search results".into());
+        }
+        let (change, display, _) = transcript.reset_with_display_changes(vec![row.clone()], true);
+        assert_eq!((change, display), (splice, vec![Change::Updated(0)]));
+        assert_eq!(
+            window_changes(frozen.entries(), transcript.entries()),
+            [Change::Updated(0)]
+        );
+        assert_eq!(transcript.entries()[0].key, key);
+        assert_eq!(transcript.reset(vec![row.clone()]), Change::None);
+    }
 }

@@ -190,6 +190,57 @@ impl DisclosureMeasurements {
     }
 }
 
+/// Re-measure each contiguous run of changed rows once. Stable rows between
+/// runs keep their geometry and do not participate in the disclosure.
+fn disclosure_ranges(
+    count: usize,
+    mut change: impl FnMut(usize) -> bool,
+    mut remeasure: impl FnMut(std::ops::Range<usize>),
+) -> bool {
+    let mut start = None;
+    let mut changed = false;
+    for index in 0..count {
+        if change(index) {
+            start.get_or_insert(index);
+            changed = true;
+        } else if let Some(start) = start.take() {
+            remeasure(start..index);
+        }
+    }
+    if let Some(start) = start {
+        remeasure(start..count);
+    }
+    changed
+}
+
+#[cfg(test)]
+mod disclosure_range_tests {
+    use super::disclosure_ranges;
+
+    #[::core::prelude::v1::test]
+    fn fold_all_batches_contiguous_rows_without_invalidating_stable_gaps() {
+        let mut ranges = Vec::new();
+        assert!(disclosure_ranges(2048, |_| true, |rows| ranges.push(rows)));
+        assert_eq!(ranges, [0..2048]);
+
+        ranges.clear();
+        assert!(disclosure_ranges(
+            2049,
+            |index| (100..300).contains(&index) || index >= 400,
+            |rows| ranges.push(rows),
+        ));
+        assert_eq!(ranges, [100..300, 400..2049]);
+
+        ranges.clear();
+        assert!(!disclosure_ranges(
+            2049,
+            |_| false,
+            |rows| ranges.push(rows)
+        ));
+        assert!(ranges.is_empty());
+    }
+}
+
 pub(in crate::ui) struct DiffView {
     patch: PatchSource,
     info: Vec<FileInfo>,
@@ -364,8 +415,14 @@ impl DiffView {
         let same_style = revision.is_some()
             && self.syntax_revision == revision
             && std::sync::Arc::ptr_eq(&self.syntax_theme, &theme);
-        widths::retain_unchanged_files(&self.files, &mut files, &mut indices);
-        self.measured.reuse(&indices);
+        let width_remap = widths::retain_unchanged_files(
+            &self.files,
+            &mut files,
+            &mut indices,
+            |index| self.measured.has_width(index),
+            |index| same_style && self.syntax[index].ready.get().is_some(),
+        );
+        self.measured.reuse(&width_remap);
         self.patch = input.into_source(&files);
         self.files = files;
         self.remeasure_disclosures.files_replaced();
@@ -431,20 +488,31 @@ impl DiffView {
         }
     }
 
-    fn toggle(&mut self, index: usize, open: bool, cx: &mut Context<Self>) {
+    fn change_disclosure(&mut self, index: usize, open: bool, cx: &mut Context<Self>) -> bool {
         let Some(file) = self.files.get(index) else {
-            return;
+            return false;
         };
-        if open {
-            self.folded.remove(&file.path);
+        let changed = if open {
+            self.folded.remove(&file.path)
         } else {
-            self.folded.insert(file.path.clone());
+            self.folded.insert(file.path.clone())
+        };
+        if changed {
+            motion::toggled_in(cx.entity_id(), self.key(index, cx), open, cx);
+            if self.list.is_some() {
+                self.remeasure_disclosures.start(&file.path);
+            }
         }
-        motion::toggled_in(cx.entity_id(), self.key(index, cx), open, cx);
+        changed
+    }
+
+    fn toggle(&mut self, index: usize, open: bool, cx: &mut Context<Self>) {
+        if !self.change_disclosure(index, open, cx) {
+            return;
+        }
         // Do not reveal/scroll the whole file: the clicked header stays put.
         if let Some(list) = &self.list {
             list.remeasure_items(index..index + 1);
-            self.remeasure_disclosures.start(&file.path);
         } else {
             cx.emit(DiffHeightChanged::UserChange { animated: true });
         }
@@ -453,10 +521,21 @@ impl DiffView {
 
     fn fold_all(&mut self, cx: &mut Context<Self>) {
         let open = !self.folded.is_empty();
-        for index in 0..self.files.len() {
-            if self.folded.contains(&self.files[index].path) == open {
-                self.toggle(index, open, cx);
+        let list = self.list.clone();
+        let changed = disclosure_ranges(
+            self.files.len(),
+            |index| self.change_disclosure(index, open, cx),
+            |rows| {
+                if let Some(list) = &list {
+                    list.remeasure_items(rows);
+                }
+            },
+        );
+        if changed {
+            if list.is_none() {
+                cx.emit(DiffHeightChanged::UserChange { animated: true });
             }
+            cx.notify();
         }
     }
 

@@ -7,6 +7,16 @@ use std::{
     rc::{Rc, Weak},
 };
 
+thread_local! {
+    static READINESS_EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+fn changed() {
+    // A token can outlive the observation and be released during thread
+    // teardown. No layout can read the cache once its thread has exited.
+    let _ = READINESS_EPOCH.try_with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
+}
+
 /// Readiness of one content view, initially waiting for its current source.
 #[derive(Default)]
 struct Readiness {
@@ -31,17 +41,23 @@ impl Token {
     pub(crate) fn branch() -> Self {
         Self(Rc::new(Readiness {
             branch: true,
-            ..Readiness::default()
+            ready: Cell::new(false),
+            descendants_active: Cell::new(false),
+            parent: RefCell::default(),
         }))
     }
 
     pub(crate) fn set_ready(&self, ready: bool) {
-        self.0.ready.set(ready);
+        if self.0.ready.replace(ready) != ready {
+            changed();
+        }
     }
 
     /// A source/error fallback hides its retained nested content views.
     pub(crate) fn set_descendants_active(&self, active: bool) {
-        self.0.descendants_active.set(active);
+        if self.0.descendants_active.replace(active) != active {
+            changed();
+        }
     }
 
     /// Only a weak dependency is retained. Reject cycles rather than letting
@@ -62,7 +78,14 @@ impl Token {
             readiness: Rc::downgrade(&parent.0),
             branch: parent.0.branch,
         };
+        changed();
         true
+    }
+}
+
+impl Drop for Readiness {
+    fn drop(&mut self) {
+        changed();
     }
 }
 
@@ -90,22 +113,79 @@ impl Readiness {
     }
 }
 
+#[derive(Clone, Default)]
+struct TokenList {
+    tokens: Vec<Weak<Readiness>>,
+    checked: Cell<Option<(u64, bool)>>,
+    pruned: Cell<Option<u64>>,
+}
+
 /// Bounded by the content views participating in one resident row's layout.
 /// Released views leave dead weak references, removed on the next observation.
+/// Reused measurement layouts share their token list until membership changes.
 #[derive(Clone, Default)]
 pub(crate) struct Observation {
-    tokens: Vec<Weak<Readiness>>,
+    tokens: Option<Rc<TokenList>>,
     pending: bool,
 }
 
 impl Observation {
+    fn tokens(&self) -> &[Weak<Readiness>] {
+        self.tokens.as_ref().map_or(&[], |list| list.tokens.as_slice())
+    }
+
+    fn push(&mut self, token: Weak<Readiness>) {
+        let list = Rc::make_mut(self.tokens.get_or_insert_with(Rc::default));
+        list.tokens.push(token);
+        list.checked.set(None);
+    }
+
+    fn remove_retired(&mut self) {
+        let Some(list) = &mut self.tokens else {
+            return;
+        };
+        let epoch = (list.tokens.len() >= INDEX_AT).then(|| READINESS_EPOCH.with(Cell::get));
+        if epoch.is_some() && list.pruned.get() == epoch {
+            return;
+        }
+        if list.tokens.iter().any(|token| token.strong_count() == 0) {
+            Rc::make_mut(list).tokens.retain(|token| token.strong_count() > 0);
+            if list.tokens.is_empty() {
+                self.tokens = None;
+                return;
+            }
+        }
+        list.pruned.set(epoch);
+    }
+
     pub(crate) fn is_ready(&self) -> bool {
-        !self.pending
-            && self
-                .tokens
+        if self.pending {
+            return false;
+        }
+        let Some(list) = &self.tokens else {
+            return true;
+        };
+        let ready = || {
+            list.tokens
                 .iter()
                 .filter_map(Weak::upgrade)
                 .all(|ready| ready.effective_ready())
+        };
+        if list.tokens.len() < INDEX_AT {
+            return ready();
+        }
+        // Cached measurements revisit large trees even on scroll-only
+        // frames. Parent visibility, readiness changes and weak retirement
+        // invalidate this result; adding a token clears this list's cache.
+        let epoch = READINESS_EPOCH.with(Cell::get);
+        if let Some((known, result)) = list.checked.get()
+            && known == epoch
+        {
+            return result;
+        }
+        let result = ready();
+        list.checked.set(Some((epoch, result)));
+        result
     }
 }
 
@@ -116,22 +196,37 @@ const INDEX_AT: usize = 96;
 struct ActiveObservation {
     observation: Observation,
     known: Option<HashSet<*const Readiness>>,
+    /// Dense cached observations often revisit the same views in paint order.
+    replay: Option<usize>,
 }
 
 impl ActiveObservation {
     fn track(&mut self, token: &Rc<Readiness>) {
         let key = Rc::as_ptr(token);
-        let new = if self.observation.tokens.len() < INDEX_AT {
+        if let Some(at) = self.replay {
+            let tokens = self.observation.tokens();
+            if tokens.get(at).is_some_and(|cached| cached.as_ptr() == key) {
+                self.replay = Some(at + 1);
+                return;
+            }
+            if at > 0 && tokens[at - 1].as_ptr() == key {
+                return;
+            }
+            // A different traversal is valid. Fall back to exact indexed
+            // membership for the whole observation, including replayed rows.
+            self.replay = None;
+        }
+        let new = if self.observation.tokens().len() < INDEX_AT {
             !self
                 .observation
-                .tokens
+                .tokens()
                 .iter()
                 .any(|other| other.as_ptr() == key)
         } else {
             self.insert_indexed(key)
         };
         if new {
-            self.observation.tokens.push(Rc::downgrade(token));
+            self.observation.push(Rc::downgrade(token));
         }
     }
 
@@ -140,7 +235,7 @@ impl ActiveObservation {
         // Raw addresses are only membership keys. The weak references
         // keep their allocations distinct until this active scope ends.
         self.known
-            .get_or_insert_with(|| self.observation.tokens.iter().map(Weak::as_ptr).collect())
+            .get_or_insert_with(|| self.observation.tokens().iter().map(Weak::as_ptr).collect())
             .insert(key)
     }
 }
@@ -156,7 +251,7 @@ struct Scope {
 
 impl Scope {
     fn new(mut observation: Observation) -> Self {
-        observation.tokens.retain(|token| token.strong_count() > 0);
+        observation.remove_retired();
         // Anonymous markers belong to this layout only. Retained asynchronous
         // state is represented by the independently updated tokens instead.
         observation.pending = false;
@@ -164,6 +259,7 @@ impl Scope {
             let mut scopes = scopes.borrow_mut();
             let depth = scopes.len();
             scopes.push(ActiveObservation {
+                replay: (observation.tokens().len() >= INDEX_AT).then_some(0),
                 observation,
                 known: None,
             });
@@ -260,7 +356,7 @@ mod tests {
         drop(token);
         assert!(cached.is_ready());
         let (_, pruned) = observe(cached, || ());
-        assert!(pruned.tokens.is_empty());
+        assert!(pruned.tokens().is_empty());
     }
 
     #[::core::prelude::v1::test]
@@ -272,13 +368,45 @@ mod tests {
                 track(&token);
                 track(&token);
             });
-            assert_eq!(inner.tokens.len(), 1);
+            assert_eq!(inner.tokens().len(), 1);
             assert!(!inner.is_ready());
         });
-        assert_eq!(outer.tokens.len(), 1);
+        assert_eq!(outer.tokens().len(), 1);
         assert!(!outer.is_ready());
         token.set_ready(true);
         assert!(outer.is_ready());
+    }
+
+    #[::core::prelude::v1::test]
+    fn warm_dense_layout_replays_tokens_without_rebuilding_the_membership_index() {
+        let tokens: Vec<_> = (0..512).map(|_| Token::default()).collect();
+        let (_, cold) = observe(Observation::default(), || tokens.iter().for_each(track));
+        assert_eq!(cold.tokens().len(), tokens.len());
+        let (_, warm) = observe(cold, || {
+            for token in &tokens {
+                track(token);
+                track(token); // An adjacent nested observation may report it too.
+            }
+            SCOPES.with(|scopes| {
+                assert!(scopes.borrow().last().unwrap().known.is_none());
+            });
+        });
+        assert_eq!(warm.tokens().len(), tokens.len());
+
+        let extra = Token::default();
+        let (_, reordered) = observe(warm, || {
+            tokens.iter().rev().for_each(track);
+            track(&extra);
+            track(&extra);
+            SCOPES.with(|scopes| {
+                assert!(scopes.borrow().last().unwrap().known.is_some());
+            });
+        });
+        assert_eq!(reordered.tokens().len(), tokens.len() + 1);
+        tokens.iter().for_each(|token| token.set_ready(true));
+        assert!(!reordered.is_ready());
+        extra.set_ready(true);
+        assert!(reordered.is_ready());
     }
 
     #[::core::prelude::v1::test]
@@ -290,7 +418,7 @@ mod tests {
         let (_, first) = observe(Observation::default(), || {
             tokens.iter().for_each(track);
         });
-        assert_eq!(first.tokens.len(), 96);
+        assert_eq!(first.tokens().len(), 96);
         let retired = tokens.remove(20);
         drop(retired);
         let replacement = Token::default();
@@ -302,8 +430,8 @@ mod tests {
                 tokens.iter().for_each(track);
             })
         });
-        assert_eq!(inner.tokens.len(), 96);
-        assert_eq!(outer.tokens.len(), 96);
+        assert_eq!(inner.tokens().len(), 96);
+        assert_eq!(outer.tokens().len(), 96);
         assert!(!inner.is_ready());
         assert!(!outer.is_ready());
         replacement.set_ready(true);
@@ -429,5 +557,32 @@ mod tests {
         });
         assert!(!outer.is_ready());
         assert!(observe(Observation::default(), || ()).1.is_ready());
+    }
+
+    #[::core::prelude::v1::test]
+    fn cached_layout_shares_its_live_token_list_until_the_next_real_edit() {
+        let tokens: Vec<_> = (0..128).map(|_| Token::default()).collect();
+        for token in &tokens {
+            token.set_ready(true);
+        }
+        let (_, original) = observe(Observation::default(), || {
+            for token in &tokens {
+                track(token);
+            }
+        });
+        let (_, repeated) = observe(original.clone(), || track(&tokens[47]));
+        assert_eq!(original.tokens().as_ptr(), repeated.tokens().as_ptr());
+        assert!(repeated.is_ready());
+
+        let waiting = Token::default();
+        let (_, expanded) = observe(repeated, || track(&waiting));
+        assert_eq!(original.tokens().len(), 128);
+        assert_eq!(expanded.tokens().len(), 129);
+        assert!(!expanded.is_ready());
+        drop(waiting);
+        let (_, pruned) = observe(expanded.clone(), || {});
+        assert_eq!(pruned.tokens().len(), 128);
+        assert_eq!(expanded.tokens().len(), 129);
+        assert!(pruned.is_ready());
     }
 }

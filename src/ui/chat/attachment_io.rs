@@ -16,6 +16,30 @@ pub(super) enum Source {
     Bytes(String, Vec<u8>),
 }
 
+pub(super) enum ClipboardReject {
+    Budget,
+    Unsupported(String),
+}
+
+impl Budget {
+    /// Stage an image from borrowed clipboard data, without copying rejected bytes.
+    pub(super) fn copy_clipboard(
+        &mut self,
+        name: String,
+        bytes: &[u8],
+    ) -> Result<Source, ClipboardReject> {
+        if self.slots == 0 || bytes.len() > self.bytes {
+            return Err(ClipboardReject::Budget);
+        }
+        if image_mime_type(bytes).is_none() {
+            return Err(ClipboardReject::Unsupported(name));
+        }
+        self.slots -= 1;
+        self.bytes -= bytes.len();
+        Ok(Source::Bytes(name, bytes.to_vec()))
+    }
+}
+
 pub(super) struct Prepared {
     pub name: String,
     pub mime_type: &'static str,
@@ -41,10 +65,19 @@ pub(super) fn prepare(name: String, bytes: Vec<u8>) -> Result<Prepared, String> 
     })
 }
 
-pub(super) fn read_batch(sources: Vec<Source>, mut budget: Budget) -> Batch {
+pub(super) fn read_batch(
+    sources: Vec<Source>,
+    mut budget: Budget,
+    canceled: impl Fn() -> bool,
+) -> Option<Batch> {
     let mut batch = Batch::default();
     let mut omitted_errors = 0;
     for source in sources {
+        // The open file may finish in the background, but a closed composer
+        // must not keep opening further paths or retaining its partial batch.
+        if canceled() {
+            return None;
+        }
         // Check before metadata/open/read: the rest of a large drop is not
         // loaded merely to be rejected by the UI afterwards.
         if budget.slots == 0 || budget.bytes == 0 {
@@ -79,7 +112,7 @@ pub(super) fn read_batch(sources: Vec<Source>, mut budget: Budget) -> Batch {
             .errors
             .push(format!("Ещё отклонённых файлов: {omitted_errors}"));
     }
-    batch
+    (!canceled()).then_some(batch)
 }
 
 fn read_file(path: &Path, limit: usize) -> Result<Prepared, String> {
@@ -122,15 +155,32 @@ fn read_limited(
     if image_mime_type(&bytes).is_none() {
         return Err("поддерживаются PNG, JPEG, WebP и GIF".into());
     }
-    // The raw Vec becomes the preview in the draft. Avoid carrying the
-    // growing reader's spare capacity into that long-lived image.
-    bytes.reserve_exact(expected.min(limit).saturating_sub(bytes.len()));
-    reader
-        .take(limit.saturating_add(1).saturating_sub(bytes.len()) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() > limit {
-        return Err("изображения сообщения вместе больше 5 МиБ".into());
+    // Append in stages whose capacities fit the draft budget. A file that
+    // grows past the stat size by one byte must not double a multi-MiB Vec
+    // past the limit before we can detect EOF. Probe growth on the stack.
+    let mut target = expected.min(limit).max(bytes.len());
+    bytes.reserve_exact(target - bytes.len());
+    loop {
+        reader
+            .by_ref()
+            .take((target - bytes.len()) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() < target {
+            break;
+        }
+        let mut next = [0];
+        match reader.read_exact(&mut next) {
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(error) => return Err(error.to_string()),
+            Ok(()) if target == limit => {
+                return Err("изображения сообщения вместе больше 5 МиБ".into());
+            }
+            Ok(()) => {}
+        }
+        target = target.saturating_mul(2).min(limit);
+        bytes.reserve_exact(target - bytes.len());
+        bytes.push(next[0]);
     }
     if bytes.len() != expected {
         // The file changed since metadata; retain only the bytes actually read.
@@ -148,6 +198,34 @@ mod tests {
         let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
         bytes.resize(size.max(bytes.len()), 0);
         bytes
+    }
+
+    #[::core::prelude::v1::test]
+    fn unsupported_clipboard_image_does_not_copy_or_preempt_the_valid_image() {
+        let mut budget = Budget {
+            slots: 1,
+            bytes: 4 * 1024 * 1024,
+        };
+        let mut bmp = vec![0; budget.bytes];
+        bmp[..2].copy_from_slice(b"BM");
+        assert!(matches!(
+            budget.copy_clipboard("clipboard.bmp".into(), &bmp),
+            Err(ClipboardReject::Unsupported(name)) if name == "clipboard.bmp"
+        ));
+        assert_eq!(budget.slots, 1);
+        assert_eq!(budget.bytes, bmp.len());
+
+        let png = png(16);
+        assert!(matches!(
+            budget.copy_clipboard("clipboard.png".into(), &png),
+            Ok(Source::Bytes(name, bytes)) if name == "clipboard.png" && bytes == png
+        ));
+        assert_eq!(budget.slots, 0);
+        assert_eq!(budget.bytes, bmp.len() - png.len());
+        assert!(matches!(
+            budget.copy_clipboard("clipboard.png".into(), &png),
+            Err(ClipboardReject::Budget)
+        ));
     }
 
     #[test]
@@ -173,6 +251,29 @@ mod tests {
         }
     }
 
+    #[::core::prelude::v1::test]
+    fn closing_the_composer_discards_a_partially_prepared_batch() {
+        let polls = std::cell::Cell::new(0);
+        let batch = read_batch(
+            vec![
+                Source::Bytes("first.png".into(), png(16)),
+                Source::Bytes("second.png".into(), png(16)),
+                Source::Bytes("third.png".into(), png(16)),
+            ],
+            Budget {
+                slots: 3,
+                bytes: 48,
+            },
+            || {
+                let count = polls.get() + 1;
+                polls.set(count);
+                count > 1
+            },
+        );
+        assert!(batch.is_none());
+        assert_eq!(polls.get(), 2, "stop at the next source, not at completion");
+    }
+
     #[test]
     fn accepted_bytes_and_file_sources_share_one_remaining_budget() {
         let root =
@@ -190,7 +291,9 @@ mod tests {
                 slots: 2,
                 bytes: 32,
             },
-        );
+            || false,
+        )
+        .unwrap();
         assert_eq!(batch.images.len(), 2);
         assert_eq!(
             batch

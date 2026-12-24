@@ -21,9 +21,14 @@ pub(super) struct Queue {
     active: [Option<(u64, Key)>; MAX_RUNNING],
     pending: VecDeque<Request>,
     capacity_wakeup_needed: bool,
+    deferred_drain: bool,
 }
 
 impl Queue {
+    pub(super) fn defer_drain(&mut self) -> bool {
+        !std::mem::replace(&mut self.deferred_drain, true)
+    }
+
     fn prune_pending(&mut self) {
         self.pending
             .retain(|request| request.owner.strong_count() > 0);
@@ -39,16 +44,20 @@ impl Queue {
     }
 
     pub fn push(&mut self, request: Request) -> bool {
-        self.prune_pending();
         if self.pending.len() >= MAX_PENDING {
-            self.capacity_wakeup_needed = true;
-            return false;
+            // A render can queue many image rows at once. Scan for weak
+            // owners only if that work could free a needed slot.
+            self.prune_pending();
+            if self.pending.len() >= MAX_PENDING {
+                self.capacity_wakeup_needed = true;
+                return false;
+            }
         }
         self.pending.push_back(request);
         true
     }
 
-    fn take_capacity_wakeup(&mut self) -> bool {
+    pub(super) fn take_capacity_wakeup(&mut self) -> bool {
         if self.capacity_wakeup_needed && self.pending.len() < MAX_PENDING {
             self.capacity_wakeup_needed = false;
             true
@@ -100,6 +109,13 @@ fn fetch_preview(
     }
     let bytes = read();
     (owner.strong_count() != 0).then(|| bytes.and_then(|bytes| super::decode::prepare(bytes, edge)))
+}
+
+pub(super) fn after_render(cx: &mut App) {
+    // Only the deferred callback consumes this marker. A fetch completion
+    // may drain before it fires; it must not admit another deferred callback.
+    SHARED.with(|shared| shared.borrow_mut().queue.deferred_drain = false);
+    drain(cx);
 }
 
 pub(super) fn drain(cx: &mut App) {
@@ -328,6 +344,80 @@ mod tests {
             assert_eq!(queue.pending.capacity(), 0);
             assert_eq!(queue.active.iter().flatten().count(), MAX_RUNNING);
         });
+    }
+
+    #[::core::prelude::v1::test]
+    fn history_replacement_discards_waiting_previews_without_releasing_active_jobs() {
+        use super::super::{SentImages, Slot, Stored};
+        use std::{rc::Rc, sync::Arc};
+
+        let running = Arc::new(());
+        let retained = Arc::new(());
+        let mut images = SentImages::default();
+        let previous = SHARED.with_borrow_mut(|shared| {
+            let queue = &mut shared.queue;
+            let previous = std::mem::take(queue);
+            start_two(queue, &running);
+            assert!(queue.push(queued(&retained, "keep", 3)));
+            let owner = Arc::new(());
+            let request = queued(&owner, "evicted", 4);
+            images.by_id.insert(
+                request.key.id.clone(),
+                Slot {
+                    key: Rc::new(request.key.clone()),
+                    ticket: request.ticket,
+                    owner,
+                    rearm_on_failure: false,
+                    state: Stored::Loading,
+                },
+            );
+            assert!(queue.push(request));
+            for ticket in 5..MAX_PENDING as u64 + 3 {
+                assert!(queue.push(queued(&retained, "keep", ticket)));
+            }
+            assert_eq!(queue.pending.len(), MAX_PENDING);
+            assert!(!queue.push(queued(&retained, "retry later", u64::MAX)));
+            previous
+        });
+        let wake_waiter = images.retain(&[]);
+        let (pending, active, double_wake) = SHARED.with_borrow_mut(|shared| {
+            let mut queue = std::mem::replace(&mut shared.queue, previous);
+            let double_wake = queue.take_capacity_wakeup();
+            (
+                queue
+                    .pending
+                    .iter()
+                    .map(|req| req.ticket)
+                    .collect::<Vec<_>>(),
+                queue.active.iter().flatten().count(),
+                double_wake,
+            )
+        });
+        assert!(
+            pending
+                .into_iter()
+                .eq(std::iter::once(3).chain(5..MAX_PENDING as u64 + 3))
+        );
+        assert!(wake_waiter);
+        assert!(!double_wake);
+        assert_eq!(active, MAX_RUNNING);
+    }
+
+    #[::core::prelude::v1::test]
+    fn admission_prunes_abandoned_rows_only_when_a_slot_is_needed() {
+        let orphan = std::sync::Arc::new(());
+        let live = std::sync::Arc::new(());
+        let mut queue = Queue::default();
+        assert!(queue.push(queued(&orphan, "abandoned", 1)));
+        drop(orphan);
+        for i in 1..MAX_PENDING {
+            assert!(queue.push(queued(&live, "live", 1 + i as u64)));
+        }
+        // A whole render batch can enqueue without scanning the backlog.
+        assert_eq!(queue.pending.len(), MAX_PENDING);
+        assert!(queue.push(queued(&live, "incoming", u64::MAX)));
+        assert_eq!(queue.pending.len(), MAX_PENDING);
+        assert_eq!(queue.next().unwrap().ticket, 2);
     }
 
     #[::core::prelude::v1::test]

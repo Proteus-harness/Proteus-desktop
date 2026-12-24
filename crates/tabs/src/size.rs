@@ -16,29 +16,33 @@ impl Size {
         matches!(self, Size::Fixed(_))
     }
 
-    fn weight(self) -> f32 {
+    fn weight(self) -> f64 {
         match self {
-            Size::Weight(weight) => weight,
+            Size::Weight(weight) => f64::from(weight),
             Size::Fixed(_) => 0.,
         }
     }
 }
 
 struct ExtentScale {
-    fixed_scale: f32,
-    rest: f32,
-    weights: f32,
+    fixed_scale: f64,
+    rest: f64,
+    weights: f64,
 }
 
 impl ExtentScale {
     fn new(children: &[Child], total: f32) -> Self {
-        let fixed: f32 = children
-            .iter()
-            .map(|child| match child.size {
-                Size::Fixed(px) => px,
-                Size::Weight(_) => 0.,
-            })
-            .sum();
+        // Persisted sizes are finite f32 values individually, not in sum.
+        // Keep intermediate geometry wide before rounding final pixels.
+        let total = f64::from(total);
+        let mut fixed = 0.;
+        let mut weights = 0.;
+        for child in children {
+            match child.size {
+                Size::Fixed(px) => fixed += f64::from(px),
+                Size::Weight(weight) => weights += f64::from(weight),
+            }
+        }
         let fixed_scale = if fixed > total && fixed > 0. {
             total / fixed
         } else {
@@ -47,14 +51,14 @@ impl ExtentScale {
         Self {
             fixed_scale,
             rest: (total - fixed).max(0.),
-            weights: children.iter().map(|child| child.size.weight()).sum(),
+            weights,
         }
     }
 
     fn pixels(&self, size: Size) -> f32 {
         match size {
-            Size::Fixed(px) => px * self.fixed_scale,
-            Size::Weight(weight) => self.rest * weight / self.weights,
+            Size::Fixed(px) => (f64::from(px) * self.fixed_scale) as f32,
+            Size::Weight(weight) => (self.rest * f64::from(weight) / self.weights) as f32,
         }
     }
 }
@@ -108,11 +112,22 @@ pub(super) fn balance(children: &mut [Child]) {
         }
     }
     let weighted = children.iter().filter(|c| !c.size.is_fixed()).count();
-    let total: f32 = children.iter().map(|child| child.size.weight()).sum();
+    let total: f64 = children.iter().map(|child| child.size.weight()).sum();
     for child in children {
         if let Size::Weight(weight) = &mut child.size {
-            *weight = *weight * weighted as f32 / total;
+            *weight = stored_weight(f64::from(*weight) * weighted as f64 / total);
         }
+    }
+}
+
+// Keep the persisted f32 representation, including a positive share when
+// an otherwise valid ratio is too small to represent exactly.
+fn stored_weight(weight: f64) -> f32 {
+    let rounded = weight as f32;
+    if rounded == 0. && weight > 0. {
+        f32::from_bits(1)
+    } else {
+        rounded
     }
 }
 
@@ -152,12 +167,12 @@ pub(super) fn hand_over<T>(
 pub(super) fn merge(outer: Size, inner: Vec<Child>) -> impl Iterator<Item = Child> {
     enum MergeScale {
         Pixels(ExtentScale),
-        Weights { share: f32, weights: f32 },
+        Weights { share: f64, weights: f64 },
     }
     let scale = match outer {
         Size::Fixed(px) => MergeScale::Pixels(ExtentScale::new(&inner, px)),
         Size::Weight(share) => MergeScale::Weights {
-            share,
+            share: f64::from(share),
             weights: inner.iter().map(|child| child.size.weight()).sum(),
         },
     };
@@ -165,7 +180,7 @@ pub(super) fn merge(outer: Size, inner: Vec<Child>) -> impl Iterator<Item = Chil
         let size = match (&scale, child.size) {
             (_, fixed @ Size::Fixed(_)) => fixed,
             (MergeScale::Weights { share, weights }, Size::Weight(weight)) => {
-                Size::Weight(share * weight / weights)
+                Size::Weight(stored_weight(share * f64::from(weight) / weights))
             }
             (MergeScale::Pixels(scale), Size::Weight(_)) => {
                 Size::Fixed(scale.pixels(child.size).max(1.))
@@ -176,4 +191,148 @@ pub(super) fn merge(outer: Size, inner: Vec<Child>) -> impl Iterator<Item = Chil
             node: child.node,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Axis, Node, Pane, PaneId, TabLayout, shape::Split};
+
+    fn pane(index: u32, size: Size) -> Child {
+        let mut pane = Pane::new(PaneId(index));
+        let tab = format!("tab-{index}");
+        pane.tabs.push(tab.clone());
+        pane.active = Some(tab);
+        Child {
+            size,
+            node: Node::Pane(pane),
+        }
+    }
+
+    #[test]
+    fn closing_a_pane_keeps_extreme_saved_weight_ratios_valid() {
+        for (weights, expected) in [
+            ([f32::MAX, f32::MAX], [150., 150.]),
+            ([f32::MAX, f32::from_bits(1)], [300., 0.]),
+        ] {
+            let mut layout = TabLayout {
+                root: Node::Split(Split {
+                    axis: Axis::Row,
+                    children: vec![
+                        pane(0, Size::Weight(weights[0])),
+                        pane(1, Size::Weight(weights[1])),
+                        pane(2, Size::Fixed(20.)),
+                    ],
+                })
+                .into(),
+                next_id: 3,
+                ..TabLayout::default()
+            };
+            layout.validate().unwrap();
+            layout.close("tab-2");
+            layout
+                .validate()
+                .expect("closing keeps the retained split valid");
+            let widths: Vec<_> = layout
+                .rects_in(300., 200.)
+                .into_iter()
+                .map(|(_, rect)| rect.w)
+                .collect();
+            assert_eq!(widths.len(), expected.len());
+            for (width, target) in widths.into_iter().zip(expected) {
+                assert!((width - target).abs() < 0.001, "{width} vs {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn closing_a_nested_pane_flattens_large_weights_without_losing_a_column() {
+        let merge = Child {
+            size: Size::Weight(1.),
+            node: Node::Split(Split {
+                axis: Axis::Row,
+                children: vec![pane(0, Size::Weight(3.)), pane(1, Size::Weight(1.))],
+            }),
+        };
+        let nested = Child {
+            size: Size::Weight(f32::MAX),
+            node: Node::Split(Split {
+                axis: Axis::Column,
+                children: vec![merge, pane(2, Size::Fixed(20.))],
+            }),
+        };
+        let mut layout = TabLayout {
+            root: Node::Split(Split {
+                axis: Axis::Row,
+                children: vec![nested, pane(3, Size::Weight(f32::MAX))],
+            })
+            .into(),
+            next_id: 4,
+            ..TabLayout::default()
+        };
+        layout.validate().unwrap();
+        layout.close("tab-2");
+        layout
+            .validate()
+            .expect("flattening keeps the saved shares valid");
+        let widths: Vec<_> = layout
+            .rects_in(300., 200.)
+            .into_iter()
+            .map(|(_, rect)| rect.w)
+            .collect();
+        assert_eq!(widths, [112.5, 37.5, 150.]);
+    }
+
+    #[test]
+    fn finite_saved_split_sizes_fill_the_available_pane_strip() {
+        for (sizes, expected) in [
+            (
+                [
+                    Size::Weight(f32::MAX),
+                    Size::Weight(f32::MAX),
+                    Size::Fixed(20.),
+                ],
+                [140., 140., 20.],
+            ),
+            (
+                [
+                    Size::Fixed(f32::MAX),
+                    Size::Fixed(f32::MAX),
+                    Size::Weight(1.),
+                ],
+                [150., 150., 0.],
+            ),
+        ] {
+            let children = sizes
+                .into_iter()
+                .enumerate()
+                .map(|(index, size)| {
+                    let mut pane = Pane::new(PaneId(index as u32));
+                    let tab = format!("tab-{index}");
+                    pane.tabs.push(tab.clone());
+                    pane.active = Some(tab);
+                    Child {
+                        size,
+                        node: Node::Pane(pane),
+                    }
+                })
+                .collect();
+            let layout = TabLayout {
+                root: Node::Split(Split {
+                    axis: Axis::Row,
+                    children,
+                })
+                .into(),
+                next_id: 3,
+                ..TabLayout::default()
+            };
+            layout.validate().expect("finite, valid persisted sizes");
+            let widths: Vec<_> = layout
+                .rects_in(300., 200.)
+                .into_iter()
+                .map(|(_, rect)| rect.w)
+                .collect();
+            assert_eq!(widths, expected);
+        }
+    }
 }

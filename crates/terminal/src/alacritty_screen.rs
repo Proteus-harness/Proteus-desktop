@@ -1,7 +1,8 @@
 //! Immutable snapshot of the visible terminal screen with resolved colors.
 
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::index::Line;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Term, point_to_viewport};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
@@ -14,45 +15,81 @@ where
 {
     let content = term.renderable_content();
     let columns = term.columns();
-    let mut rows: Vec<Vec<Run>> = vec![Vec::new(); term.screen_lines()];
-    for indexed in content.display_iter {
-        let cell = indexed.cell;
-        if cell
-            .flags
-            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-        {
-            continue;
-        }
-        let Some(point) = point_to_viewport(content.display_offset, indexed.point) else {
-            continue;
-        };
-        let Some(row) = rows.get_mut(point.line) else {
-            continue;
-        };
-        let style = style(cell.fg, cell.bg, cell.flags, content.colors, &base);
-        let width = if cell.flags.contains(Flags::WIDE_CHAR) {
-            2
+    let mut rows = Vec::with_capacity(term.screen_lines());
+    let grid = term.grid();
+    let padding = Cell::default();
+    // Resolve the default color once per screen, including any current
+    // terminal palette override. Styled cells still take the normal path.
+    let plain = style(padding.fg, padding.bg, padding.flags, content.colors, &base);
+    let trim_padding = plain.background.is_none();
+    // The palette is fixed within a snapshot. Contiguous highlighted cells
+    // need not resolve the same RGB, inverse and dim flags independently.
+    let mut previous_style = None;
+    for line in 0..term.screen_lines() {
+        let cells = &grid[Line(line as i32 - content.display_offset as i32)];
+        // The ordinary blank suffix paints nothing. Do not build its text
+        // or run allocations just to throw them away in trim. Leave all
+        // unusual cells (styles, wide spacers, combining text) to the
+        // existing projection and final semantic trim.
+        let end = if trim_padding {
+            cells
+                .into_iter()
+                .rposition(|cell| cell != &padding)
+                .map_or(0, |i| i + 1)
         } else {
-            1
+            columns
         };
-        let append_cell = |text: &mut String| {
-            text.push(if cell.flags.contains(Flags::HIDDEN) {
-                ' '
-            } else {
-                cell.c
-            });
-            if let Some(extra) = cell.zerowidth() {
-                text.extend(extra);
+        let mut row = Vec::<Run>::new();
+        for (column, cell) in cells.into_iter().take(end).enumerate() {
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
             }
-        };
-        push_cell(row, point.column.0, width, style, 0, append_cell);
-    }
-    for row in &mut rows {
-        trim(row);
+            let style = if cell.fg == padding.fg && cell.bg == padding.bg && cell.flags.is_empty() {
+                plain
+            } else {
+                let key = (cell.fg, cell.bg, cell.flags);
+                match previous_style {
+                    Some((previous, resolved)) if previous == key => resolved,
+                    _ => {
+                        let resolved = style(cell.fg, cell.bg, cell.flags, content.colors, &base);
+                        previous_style = Some((key, resolved));
+                        resolved
+                    }
+                }
+            };
+            let width = if cell.flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else {
+                1
+            };
+            let append_cell = |text: &mut String| {
+                if cell.flags.contains(Flags::HIDDEN) {
+                    // A concealed wide glyph still occupies two columns.
+                    // Match the run's grid geometry and trailing-blank trim.
+                    text.push_str(if width == 2 { "  " } else { " " });
+                } else {
+                    text.push(cell.c);
+                    // Combining marks are part of the same glyph and
+                    // must disappear with its concealed base.
+                    if let Some(extra) = cell.zerowidth() {
+                        text.extend(extra);
+                    }
+                }
+            };
+            push_cell(&mut row, column, width, style, 0, append_cell);
+        }
+        trim(&mut row);
+        rows.push(row);
     }
     let cursor = (content.cursor.shape != CursorShape::Hidden)
         .then(|| point_to_viewport(content.display_offset, content.cursor.point))
         .flatten()
+        // Alacritty's conversion rejects points above the viewport, but a
+        // live cursor may also sit below the last painted scrollback row.
+        .filter(|point| point.line < rows.len() && point.column.0 < columns)
         .map(|point| (point.line, point.column.0));
     Screen {
         columns,
@@ -66,7 +103,11 @@ where
 fn style(fg: Color, bg: Color, flags: Flags, colors: &Colors, base: &Base) -> Style {
     let mut foreground = resolve(fg, colors, base);
     let mut background = match bg {
-        Color::Named(NamedColor::Background) => None,
+        // Keep the host-painted background unless OSC 11 changed it.
+        // This also makes inverse cells use the configured background as ink.
+        Color::Named(NamedColor::Background) => colors[NamedColor::Background]
+            .map(rgb_array)
+            .filter(|rgb| *rgb != base.background),
         color => Some(resolve(color, colors, base)),
     };
     if flags.contains(Flags::DIM) {
@@ -158,6 +199,33 @@ mod tests {
     }
 
     #[test]
+    fn terminal_default_background_recolors_existing_cells_and_inverse() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let base = Base::DEFAULT;
+        let mut term = Term::new(Default::default(), &crate::Grid::new(8, 2), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"A\x1b[7mB\x1b[0m");
+        let original = snapshot(&term, base);
+        assert_eq!(original.rows[0][0].style.background, None);
+        assert_eq!(original.rows[0][1].style.foreground, base.background);
+
+        parser.advance(&mut term, b"\x1b]11;#234567\x07");
+        let changed = snapshot(&term, base);
+        let rgb = [0x23, 0x45, 0x67];
+        assert_eq!(changed.rows[0][0].style.background, Some(rgb));
+        assert_eq!(changed.rows[0][1].style.foreground, rgb);
+        assert_eq!(changed.rows[0][1].style.background, Some(base.foreground));
+        // Untouched blank cells also paint the terminal-provided backdrop.
+        assert_eq!(changed.rows[1][0].style.background, Some(rgb));
+        assert_eq!(changed.rows[1][0].width, 8);
+
+        parser.advance(&mut term, b"\x1b]111\x07");
+        assert_eq!(snapshot(&term, base), original);
+    }
+
+    #[test]
     fn merged_cells_preserve_glyphs_widths_and_styled_spaces() {
         use alacritty_terminal::event::VoidListener;
         use alacritty_terminal::vte::ansi::Processor;
@@ -181,6 +249,112 @@ mod tests {
         );
         assert!(runs[1].style.underline);
         assert_eq!(screen.cursor, Some((0, 9)));
+    }
+
+    #[test]
+    fn wide_concealed_cell_keeps_its_grid_width_in_the_snapshot() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let mut term = Term::new(Default::default(), &crate::Grid::new(18, 3), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(
+            &mut term,
+            "a\x1b[8m界\x1b[0mb\r\nx\x1b[8m界\x1b[0m\r\n\x1b[8;41m界\x1b[0m!"
+                .as_bytes(),
+        );
+        let screen = snapshot(&term, Base::DEFAULT);
+        let first = &screen.rows[0][0];
+        assert_eq!((first.column, first.width, first.text.as_str()), (0, 4, "a  b"));
+        let second = &screen.rows[1][0];
+        assert_eq!((second.column, second.width, second.text.as_str()), (0, 1, "x"));
+        let [painted, following] = screen.rows[2].as_slice() else {
+            panic!("expected painted blank and following text");
+        };
+        assert_eq!((painted.column, painted.width, painted.text.as_str()), (0, 2, "  "));
+        assert_eq!(painted.style.background, Some(Base::DEFAULT.ansi[1]));
+        assert_eq!((following.column, following.text.as_str()), (2, "!"));
+        assert_eq!(screen.cursor, Some((2, 3)));
+    }
+
+    #[test]
+    fn concealed_graphemes_leave_only_their_painted_cell_geometry() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let mut term = Term::new(Default::default(), &crate::Grid::new(18, 3), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(
+            &mut term,
+            "a\x1b[8me\u{301}\u{323}\x1b[0mb\r\nx\x1b[8me\u{301}\x1b[0m\r\n\x1b[8;41m界\u{301}\x1b[0m!"
+                .as_bytes(),
+        );
+        let screen = snapshot(&term, Base::DEFAULT);
+        let [middle] = screen.rows[0].as_slice() else {
+            panic!("expected one text run");
+        };
+        assert_eq!((middle.column, middle.width, middle.text.as_str()), (0, 3, "a b"));
+        let [trailing] = screen.rows[1].as_slice() else {
+            panic!("expected one trimmed text run");
+        };
+        assert_eq!((trailing.column, trailing.width, trailing.text.as_str()), (0, 1, "x"));
+        let [painted, following] = screen.rows[2].as_slice() else {
+            panic!("expected painted blank and following text");
+        };
+        assert_eq!((painted.column, painted.width, painted.text.as_str()), (0, 2, "  "));
+        assert_eq!(painted.style.background, Some(Base::DEFAULT.ansi[1]));
+        assert_eq!((following.column, following.text.as_str()), (2, "!"));
+    }
+
+    #[test]
+    fn sparse_scrollback_keeps_styled_padding_and_document_coordinates() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::grid::Scroll;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let mut term = Term::new(Default::default(), &crate::Grid::new(32, 3), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(
+            &mut term,
+            "first\r\n\r\n界e\u{301}\x1b[41m \x1b[0m\r\nlatest\x1b[?25l".as_bytes(),
+        );
+        term.scroll_display(Scroll::Delta(1));
+
+        let screen = snapshot(&term, Base::DEFAULT);
+        assert_eq!((screen.scrolled, screen.history), (1, 1));
+        assert_eq!(screen.rows[0][0].text, "first");
+        assert!(screen.rows[1].is_empty());
+        let [text, painted] = screen.rows[2].as_slice() else {
+            panic!("expected text and one painted blank");
+        };
+        assert_eq!((text.column, text.width, text.text.as_str()), (0, 3, "界e\u{301}"));
+        assert_eq!((painted.column, painted.width, painted.text.as_str()), (3, 1, " "));
+        assert_eq!(painted.style.background, Some(Base::DEFAULT.ansi[1]));
+        assert_eq!(screen.cursor, None);
+    }
+
+    #[test]
+    fn scrolled_snapshot_only_reports_a_cursor_inside_the_viewport() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::grid::Scroll;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let mut term = Term::new(Default::default(), &crate::Grid::new(18, 2), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"first\r\nsecond\r\nlatest\x1b[2;4H");
+        assert_eq!(snapshot(&term, Base::DEFAULT).cursor, Some((1, 3)));
+        term.scroll_display(Scroll::Delta(1));
+        let past = snapshot(&term, Base::DEFAULT);
+        assert_eq!(past.scrolled, 1);
+        assert_eq!(past.cursor, None, "live cursor is below this viewport");
+        term.scroll_display(Scroll::Bottom);
+        assert_eq!(snapshot(&term, Base::DEFAULT).cursor, Some((1, 3)));
+
+        // An application can leave its cursor on an earlier live row. If
+        // that row still intersects the history viewport, keep the cursor.
+        parser.advance(&mut term, b"\x1b[1;2H");
+        term.scroll_display(Scroll::Delta(1));
+        assert_eq!(snapshot(&term, Base::DEFAULT).cursor, Some((1, 1)));
     }
 
     #[test]
@@ -214,5 +388,58 @@ mod tests {
         assert_eq!(row.len(), 1);
         assert_eq!(row[0].text, "ab");
         assert_eq!(row[0].width, 2);
+    }
+}
+
+#[cfg(test)]
+mod default_style_tests {
+    use super::*;
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::vte::ansi::Processor;
+
+    #[test]
+    fn configured_background_paints_blank_cells_and_supplies_inverse_ink() {
+        let mut term = Term::new(Default::default(), &crate::Grid::new(8, 2), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"a\x1b[7mb\x1b[0m\x1b[41mc\x1b[0m");
+        let before = snapshot(&term, Base::DEFAULT);
+        assert_eq!(before.rows[0][0].style.background, None);
+        assert!(before.rows[1].is_empty());
+
+        parser.advance(&mut term, b"\x1b]11;#224466\x07");
+        let overridden = snapshot(&term, Base::DEFAULT);
+        let [plain, inverse, red, padding] = overridden.rows[0].as_slice() else {
+            panic!("default background must paint written cells and trailing padding");
+        };
+        assert_eq!(plain.style.background, Some([34, 68, 102]));
+        assert_eq!(inverse.style.foreground, [34, 68, 102]);
+        assert_eq!(inverse.style.background, Some(Base::DEFAULT.foreground));
+        assert_eq!(red, &before.rows[0][2]);
+        assert_eq!((padding.column, padding.width), (3, 5));
+        assert_eq!(padding.style.background, plain.style.background);
+        assert_eq!(overridden.rows[1][0].width, 8);
+
+        parser.advance(&mut term, b"\x1b]111\x07");
+        assert_eq!(snapshot(&term, Base::DEFAULT), before);
+    }
+
+    #[test]
+    fn default_foreground_changes_per_snapshot_without_affecting_explicit_styles() {
+        let mut term = Term::new(Default::default(), &crate::Grid::new(40, 2), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"plain\x1b[31mred\x1b[0mend");
+        let before = snapshot(&term, Base::DEFAULT);
+        assert_eq!(
+            before.rows[0]
+                .iter()
+                .map(|run| run.text.as_str())
+                .collect::<Vec<_>>(),
+            ["plain", "red", "end"]
+        );
+        parser.advance(&mut term, b"\x1b]10;#224466\x07");
+        let after = snapshot(&term, Base::DEFAULT);
+        assert_eq!(after.rows[0][0].style.foreground, [34, 68, 102]);
+        assert_eq!(after.rows[0][2].style.foreground, [34, 68, 102]);
+        assert_eq!(after.rows[0][1], before.rows[0][1]);
     }
 }

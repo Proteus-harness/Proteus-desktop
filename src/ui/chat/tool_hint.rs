@@ -173,8 +173,8 @@ impl Preview {
         true
     }
 
-    fn quoted(&mut self, text: &str) {
-        let end = prefix_end(text, self.remaining);
+    fn quoted(&mut self, text: &str, limit: usize) {
+        let end = prefix_end(text, self.remaining.min(limit));
         self.push(&serde_json::to_string(&text[..end]).unwrap_or_default());
         if end < text.len() {
             self.push("…");
@@ -183,7 +183,8 @@ impl Preview {
 
     fn key(&mut self, key: &str, depth: usize) {
         if self.node(depth) {
-            self.quoted(&key[..prefix_end(key, KEY_CHARS)]);
+            // Keep the original length so shortening a key is visible.
+            self.quoted(key, KEY_CHARS);
         }
     }
 
@@ -192,7 +193,7 @@ impl Preview {
             return;
         }
         match value {
-            Value::String(text) => self.quoted(text),
+            Value::String(text) => self.quoted(text, self.remaining),
             Value::Array(values) => {
                 self.push("[");
                 for (index, value) in values.iter().take(3).enumerate() {
@@ -252,6 +253,23 @@ mod tests {
                 .chars()
                 .count()
                 <= 80
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn nested_key_preview_marks_omitted_unicode_suffixes() {
+        let prefix = "я".repeat(super::KEY_CHARS);
+        let exact = json!({prefix.clone(): true});
+        assert_eq!(preview(&exact, 220), format!("{{\"{prefix}\": true}}"));
+        let long = json!({format!("{prefix}A"): true, format!("{prefix}B"): false});
+        assert_eq!(
+            preview(&long, 220),
+            format!("{{\"{prefix}\"…: true, \"{prefix}\"…: false}}")
+        );
+        let escaped = format!("{}\n", "界".repeat(super::KEY_CHARS - 1));
+        assert_eq!(
+            preview(&json!({format!("{escaped}Z"): null}), 120),
+            format!("{{{}…: null}}", serde_json::to_string(&escaped).unwrap())
         );
     }
 

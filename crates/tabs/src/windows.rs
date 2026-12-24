@@ -9,10 +9,27 @@ impl TabLayout {
     /// Adds tabs from another window without changing this window's focus.
     /// Duplicate ids remain a single tab and pinned tabs stay pinned.
     pub fn include_window(&mut self, other: &Self) {
+        let incoming = self.new_tabs_from(other);
+        self.include_planned(other, incoming);
+    }
+
+    /// Persisted windows often share their parked chat areas. Preflight the
+    /// tabs and command context before cloning a whole shared layout.
+    pub(super) fn include_shared_window(target: &mut Arc<Self>, other: &Self) {
+        let incoming = target.new_tabs_from(other);
+        if incoming.is_empty()
+            && target.active_chat_ref(None) == target.last_chat.as_deref()
+            && (target.active(target.focused).is_some() || other.active(other.focused).is_none())
+        {
+            return;
+        }
+        Arc::make_mut(target).include_planned(other, incoming);
+    }
+
+    fn include_planned(&mut self, other: &Self, incoming: Vec<(&str, bool)>) {
         let focused = self.focused;
         let had_active_tab = self.active(focused).is_some();
         let command_chat = self.active_chat(None).or_else(|| other.active_chat(None));
-        let incoming = self.new_tabs_from(other);
         if !incoming.is_empty() {
             // Opening imported tabs consults the active tab, not its visit
             // history. Park the original histories and discard import visits.
@@ -138,6 +155,21 @@ mod tests {
         source.include_window(&unrelated_snapshot);
         assert!(Arc::ptr_eq(&source.root, &frozen.root));
         assert_eq!(source, frozen);
+    }
+
+    #[test]
+    fn window_checkpoint_with_no_new_tabs_can_still_repair_its_command_target() {
+        let mut layout = TabLayout::default();
+        layout.open("chat:/retained", |_| false);
+        layout.open("fixture:focused-document", |_| false);
+        layout.last_chat = Some("chat:/not-open".into());
+        let mut target = Arc::new(layout);
+        let snapshot = target.clone();
+        TabLayout::include_shared_window(&mut target, &snapshot);
+        assert_eq!(target.last_chat.as_deref(), Some("chat:/retained"));
+        assert_eq!(target.active(target.focused), Some("fixture:focused-document"));
+        assert!(Arc::ptr_eq(&target.root, &snapshot.root));
+        assert_eq!(snapshot.last_chat.as_deref(), Some("chat:/not-open"));
     }
 
     #[test]

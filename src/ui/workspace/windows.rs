@@ -216,7 +216,13 @@ impl WindowGroup {
         keys: &std::collections::HashSet<crate::tabs::ChatKey>,
         cx: &mut App,
     ) {
-        let views = self.0.borrow().view_snapshot(Some(source));
+        let views = {
+            let mut group = self.0.borrow_mut();
+            for dir in keys.iter().filter_map(crate::tabs::ChatKey::proteus_dir) {
+                group.activity.forget_deleted(dir);
+            }
+            group.view_snapshot(Some(source))
+        };
         Self::forget_in_views(views, keys, cx);
     }
 

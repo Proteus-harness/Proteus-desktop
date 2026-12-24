@@ -949,12 +949,16 @@ impl Workspace {
         layout_override: Option<&TabLayout>,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.chats.retain(|id, chat| {
-            self.spaces.needs_chat(id)
-                || (self.spaces.owner_of_chat(id) == Some(id.as_str())
-                    && chat.view.read(cx).has_unfinished_work(cx))
-        });
-        self.opening_views.retain(|id, _| self.spaces.contains(id));
+        {
+            let membership = self
+                .spaces
+                .membership(self.chats.len().saturating_add(self.opening_views.len()));
+            self.chats.retain(|id, chat| {
+                membership.needs_chat(id)
+                    || (membership.owns_root(id) && chat.view.read(cx).has_unfinished_work(cx))
+            });
+            self.opening_views.retain(|id, _| membership.contains(id));
+        }
         let layout = layout_override.unwrap_or(&self.layout);
         self.release_hidden_chat_activities(layout, cx);
         // A load owns its subscription until its acknowledgement arrives.

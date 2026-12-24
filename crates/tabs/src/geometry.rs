@@ -56,12 +56,26 @@ impl Split {
         height: f32,
         gap: f32,
     ) -> impl ExactSizeIterator<Item = f32> {
-        let gaps = gap * self.children.len().saturating_sub(1) as f32;
-        let total = match self.axis {
+        self.partition(width, height, gap).1
+    }
+
+    fn partition(
+        &self,
+        width: f32,
+        height: f32,
+        gap: f32,
+    ) -> (f32, impl ExactSizeIterator<Item = f32>) {
+        let length = match self.axis {
             Axis::Row => width,
             Axis::Column => height,
-        } - gaps;
-        extents(&self.children, total)
+        }
+        .max(0.);
+        let dividers = self.children.len().saturating_sub(1) as f32;
+        // A window can be temporarily smaller than the divider strip.
+        // Clip the strip to its space, not the children's sizes below zero.
+        let gap = gap.max(0.).min(length / dividers.max(1.));
+        let total = (length - gap * dividers).max(0.);
+        (gap, extents(&self.children, total))
     }
 }
 
@@ -69,7 +83,7 @@ fn place(node: &Node, rect: Rect, gap: f32, out: &mut Vec<(PaneId, Rect)>) {
     match node {
         Node::Pane(pane) => out.push((pane.id, rect)),
         Node::Split(split) => {
-            let lengths = split.lengths(rect.w, rect.h, gap);
+            let (actual_gap, lengths) = split.partition(rect.w, rect.h, gap);
             let mut offset = 0.;
             for (child, len) in split.children.iter().zip(lengths) {
                 let part = match split.axis {
@@ -84,7 +98,7 @@ fn place(node: &Node, rect: Rect, gap: f32, out: &mut Vec<(PaneId, Rect)>) {
                         ..rect
                     },
                 };
-                offset += len + gap;
+                offset += len + actual_gap;
                 place(&child.node, part, gap, out);
             }
         }
@@ -203,13 +217,25 @@ impl TabLayout {
     /// `at` pixels into the split, which has `total` pixels for its
     /// children. Each pane keeps at least `min` pixels.
     pub fn resize(&mut self, path: &[usize], index: usize, at: f32, total: f32, min: f32) {
-        let Some(split) = self.root_mut().split_at_mut(path) else {
+        let Some(split) = self.root.split_at(path) else {
             return;
         };
-        if index + 1 >= split.children.len() {
+        if index >= split.children.len().saturating_sub(1) {
             return;
         }
-        let mut lengths: Vec<_> = extents(&split.children, total).collect();
+        // Divider motion runs for every drag sample; ordinary splits fit
+        // inline. Preserve the exact same length calculations for wide ones.
+        let mut inline = [0.; 8];
+        let mut overflow;
+        let lengths = if let Some(lengths) = inline.get_mut(..split.children.len()) {
+            for (slot, length) in lengths.iter_mut().zip(extents(&split.children, total)) {
+                *slot = length;
+            }
+            lengths
+        } else {
+            overflow = extents(&split.children, total).collect::<Vec<_>>();
+            overflow.as_mut_slice()
+        };
         let start: f32 = lengths[..index].iter().sum();
         let before = lengths[index];
         let requested = at - (start + before);
@@ -222,9 +248,15 @@ impl TabLayout {
         } else {
             start + pair * min_a / (min_a + min_b)
         };
+        // A stationary or fully clamped pointer does not change geometry.
+        // Reuse the saved tree instead of copying every pane's tabs and visits.
+        if at == start + before {
+            return;
+        }
         lengths[index] = at - start;
         lengths[index + 1] = pair - lengths[index];
-        if set_extents(&mut split.children, &lengths, &[index, index + 1]) {
+        let split = self.root_mut().split_at_mut(path).expect("split already checked");
+        if set_extents(&mut split.children, lengths, &[index, index + 1]) {
             return;
         }
 
@@ -275,7 +307,7 @@ impl TabLayout {
     /// Puts back sizes taken by [`Self::sizes`]; ignored when the split
     /// changed meanwhile.
     pub fn set_sizes(&mut self, path: &[usize], sizes: &[Size]) {
-        let Some(split) = self.root_mut().split_at_mut(path) else {
+        let Some(split) = self.root.split_at(path) else {
             return;
         };
         let fits = split.children.len() == sizes.len()
@@ -286,9 +318,11 @@ impl TabLayout {
                 .iter()
                 .zip(sizes)
                 .all(|(child, size)| child.size.is_fixed() == size.is_fixed());
-        if !fits {
+        if !fits || split.children.iter().zip(sizes).all(|(child, size)| child.size == *size) {
             return;
         }
+        // Check before copy-on-write: stale or unchanged restores need no new tree.
+        let split = self.root_mut().split_at_mut(path).expect("split already checked");
         for (child, size) in split.children.iter_mut().zip(sizes) {
             child.size = *size;
         }

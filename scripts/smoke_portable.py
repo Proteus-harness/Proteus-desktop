@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Relocate the actual release archive and exercise only synthetic local sessions."""
 import argparse
+import codecs
 from configparser import ConfigParser
 from contextlib import closing, contextmanager
 import hashlib
@@ -40,6 +41,16 @@ MAX_READY_BYTES = 64 * 1024
 def log_tail(path):
     # Count decoded characters, not bytes: preserve replacement and newline handling.
     with path.open(errors="replace") as stream:
+        if codecs.lookup(stream.encoding).name == "utf-8" and stream.seekable():
+            # Four bytes per character, plus a full character of margin for
+            # a split UTF-8 sequence or CRLF at the beginning of the slice.
+            window = 4 * (DIAGNOSTIC_CHARS + 1)
+            raw = stream.buffer
+            end = raw.seek(0, os.SEEK_END)
+            start = max(0, end - window)
+            raw.seek(start)
+            text = raw.read(end - start).decode("utf-8", errors="replace")
+            return text.replace("\r\n", "\n").replace("\r", "\n")[-DIAGNOSTIC_CHARS:]
         tail = ""
         while chunk := stream.read(DIAGNOSTIC_CHARS):
             tail = (tail + chunk)[-DIAGNOSTIC_CHARS:]
@@ -288,6 +299,17 @@ def relocated_settings(portable, work, command):
     }, "relocated settings transfer did not restore preferences and keep destination tabs"
 
 
+def relocated_profile_fixture(portable, config_home, command):
+    """Seed stock assets into the isolated home, without launching Desktop."""
+    command([sys.executable, portable / "share/system_proxy.py", "--seed-profiles",
+             config_home, sys.executable, "-c", "pass"])
+    # Keep the overlay at the shipped fixture depth; inherited relative
+    # prompts resolve from the private copy next to it.
+    config = config_home / "configs/fixtures/release-smoke.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    return config
+
+
 def verify_menu_entry(entry, launcher, app_id):
     # Desktop keys are case-sensitive and cannot inherit from another group.
     config = ConfigParser(interpolation=None, default_section=None, delimiters=("=",))
@@ -418,8 +440,7 @@ def probe(archive, extensions):
         for executable in ("proteus", "proteus-native"):
             output = command([portable / "bin" / executable, "--version"])
             check_release_version(output, source_manifest["version"])
-        # The real launcher installs profiles under an isolated configuration home;
-        # --version exits before opening a window or starting a server.
+        # The real launcher also reports its version without touching the profile.
         check_release_version(command([portable / "proteus-native", "--version"]), source_manifest["version"])
         checks.append("relocated_cli_desktop_launcher_versions")
         verify_release_notices(portable / "share/licenses")
@@ -435,10 +456,7 @@ def probe(archive, extensions):
         check_wire_output(command([sys.executable, extensions / "tests/wire.py", "--wire", "--packages",
                                    portable / "share/extensions"]))
         checks.append("packaged_extensions_wire")
-        # The fixture stays out of the launcher's profile list. Keep this
-        # overlay at the same depth so its inherited prompt paths resolve.
-        config = work / "config/configs/fixtures/release-smoke.toml"
-        config.parent.mkdir(parents=True, exist_ok=True)
+        config = relocated_profile_fixture(portable, Path(env["PROTEUS_CONFIG_HOME"]), command)
         hook = work / "release-hook.mjs"
         hook.write_text(r"""export default function setup(hooks) {
   hooks.on("after_tool", ({ result }) => ({

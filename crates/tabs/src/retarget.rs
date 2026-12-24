@@ -1,5 +1,5 @@
 //! Rename a document identity without reopening its pane or navigation state.
-use super::{ChatSpaces, TabLayout};
+use super::TabLayout;
 
 impl TabLayout {
     /// Another native window already owns the destination. Remove the source
@@ -8,7 +8,9 @@ impl TabLayout {
         if from == to || super::is_chat(from) || super::is_chat(to) {
             return;
         }
-        self.extract(from);
+        if self.contains(from) {
+            self.extract(from);
+        }
         self.retarget_closed(from, to);
     }
 
@@ -25,19 +27,43 @@ impl TabLayout {
                 self.activate(pane, to);
             }
         } else {
-            self.root_mut().for_each_pane_mut(&mut |pane| {
-                for tab in pane.tabs.iter_mut().chain(pane.history.iter_mut()) {
-                    replace(tab, from, to);
-                }
-                if let Some(active) = &mut pane.active {
-                    replace(active, from, to);
-                }
-            });
+            if self.panes_reference(from) {
+                self.root_mut().for_each_pane_mut(&mut |pane| {
+                    for tab in pane.tabs.iter_mut().chain(pane.history.iter_mut()) {
+                        replace(tab, from, to);
+                    }
+                    if let Some(active) = &mut pane.active {
+                        replace(active, from, to);
+                    }
+                });
+            }
             if let Some(preview) = &mut self.preview {
                 replace(preview, from, to);
             }
         }
         self.retarget_closed(from, to);
+    }
+
+    fn panes_reference(&self, from: &str) -> bool {
+        self.root()
+            .find_pane(&|pane| {
+                pane.active.as_deref() == Some(from)
+                    || pane.has(from)
+                    || pane.history.iter().any(|id| id == from)
+            })
+            .is_some()
+    }
+
+    pub(super) fn references_for_retarget(&self, from: &str, to: &str, elsewhere: bool) -> bool {
+        from != to
+            && !super::is_chat(from)
+            && !super::is_chat(to)
+            && (self.closed.iter().any(|tab| tab.id == from)
+                || (if elsewhere {
+                    self.contains(from)
+                } else {
+                    self.preview.as_deref() == Some(from) || self.panes_reference(from)
+                }))
     }
 
     fn retarget_closed(&mut self, from: &str, to: &str) {
@@ -71,26 +97,6 @@ impl TabLayout {
     }
 }
 
-impl ChatSpaces {
-    pub fn retarget_document_to_existing(&mut self, root: &str, from: &str, to: &str) -> bool {
-        let Some(layout) = self.root_layout_mut(root) else {
-            return false;
-        };
-        layout.retarget_document_to_existing(from, to);
-        true
-    }
-
-    /// Exact retained session area only; another session with identical
-    /// document arguments is independent.
-    pub fn retarget_document(&mut self, root: &str, from: &str, to: &str) -> bool {
-        let Some(layout) = self.root_layout_mut(root) else {
-            return false;
-        };
-        layout.retarget_document(from, to);
-        true
-    }
-}
-
 fn replace(value: &mut String, from: &str, to: &str) {
     if value == from {
         *value = to.to_owned();
@@ -100,7 +106,56 @@ fn replace(value: &mut String, from: &str, to: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Edge, PaneId};
+    use crate::{ChatSpaces, Edge, PaneId};
+
+    #[test]
+    fn parked_rename_preserves_shared_layout_when_absent_and_panes_when_closed() {
+        const ROOT: &str = "chat:/parked";
+        const CLOSED: &str = "fixture:closed";
+        const RENAMED: &str = "fixture:renamed";
+        let mut shared_areas = 0;
+        let mut shared_trees = 0;
+        for destination_elsewhere in [false, true] {
+            let mut spaces = ChatSpaces::default();
+            spaces.select(ROOT);
+            let mut layout = spaces.active_layout().clone();
+            for index in 0..64 {
+                let id = format!("fixture:document-{index}");
+                layout.open(&id, |_| false);
+                layout.split(&id, PaneId(0), Edge::Right);
+            }
+            layout.open(CLOSED, |_| false);
+            layout.set_pinned(CLOSED, true);
+            layout.close(CLOSED);
+            spaces.save_active(layout);
+            let saved = spaces.active_layout_snapshot();
+            spaces.select("chat:/foreground");
+            let rename = |spaces: &mut ChatSpaces, from, to| {
+                if destination_elsewhere {
+                    spaces.retarget_document_to_existing(ROOT, from, to)
+                } else {
+                    spaces.retarget_document(ROOT, from, to)
+                }
+            };
+            assert!(rename(&mut spaces, "fixture:already-gone", RENAMED));
+            spaces.select(ROOT);
+            shared_areas += usize::from(std::sync::Arc::ptr_eq(
+                &saved,
+                &spaces.active_layout_snapshot(),
+            ));
+            spaces.select("chat:/foreground");
+            assert!(rename(&mut spaces, CLOSED, RENAMED));
+            spaces.select(ROOT);
+            let parked = spaces.active_layout();
+            shared_trees += usize::from(std::ptr::eq(parked.root(), saved.root()));
+            assert_eq!(parked.pane_count(), saved.pane_count());
+            let mut expected = saved.closed.clone();
+            expected.back_mut().unwrap().id = RENAMED.to_owned();
+            assert_eq!(parked.closed, expected);
+            assert_eq!(spaces.validate(), Ok(()));
+        }
+        assert_eq!((shared_areas, shared_trees), (2, 2));
+    }
 
     #[test]
     fn retarget_keeps_the_newest_closed_record_without_reordering_neighbors() {

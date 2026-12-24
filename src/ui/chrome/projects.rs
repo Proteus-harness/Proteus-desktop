@@ -127,7 +127,13 @@ pub(in crate::ui) fn recent_labels(paths: &[&Path]) -> Vec<String> {
             while labels.contains(&label) {
                 label.insert(0, '#');
             }
-            labels[i] = label;
+            // Disambiguate the path rather than the row. A repeated entry
+            // from loaded preferences must keep the same caption.
+            for (path, caption) in paths.iter().zip(&mut labels) {
+                if *path == paths[i] {
+                    caption.clone_from(&label);
+                }
+            }
         }
     }
     labels
@@ -165,6 +171,24 @@ mod tests {
             recent_labels(&paths),
             ["/", "notes", "notes", "work/app", "other/app", "logs"]
         );
+    }
+
+    #[cfg(unix)]
+    #[::core::prelude::v1::test]
+    fn repeated_native_path_keeps_one_caption_after_collision() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let first = Path::new(OsStr::from_bytes(b"app\xFF"));
+        let paths = [
+            first,
+            Path::new(OsStr::from_bytes(b"app\xFE")),
+            first,
+            Path::new(r#""app\xFF""#),
+        ];
+        let labels = recent_labels(&paths);
+        assert_eq!(labels[0], labels[2], "same path, same caption");
+        assert_ne!(labels[0], labels[1]);
+        assert_ne!(labels[0], labels[3]);
+        assert_eq!(labels[3], r#""app\xFF""#);
     }
 
     #[cfg(unix)]

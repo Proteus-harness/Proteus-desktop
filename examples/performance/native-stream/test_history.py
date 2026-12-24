@@ -98,6 +98,14 @@ class HistoryTests(unittest.TestCase):
                     snapshot = json.loads(line[6:])["event"]["snapshot"]
                     self.assertEqual(snapshot["transcript"], fixture.transcript[-PAGE:])
                     self.assertEqual(snapshot["history"]["before"], 550)
+                    identity = {"session_dir": fixture.session, "revision": REVISION}
+                    with get("/history/turns", identity) as response:
+                        self.assertEqual(json.load(response), {"revision": REVISION, "total": 600,
+                                                               "user_rows": list(range(0, 600, 5))})
+                    with get("/history/page", dict(identity, before=550, limit=100)) as response:
+                        page = json.load(response)
+                    self.assertEqual(page["start"], 450)
+                    self.assertEqual(page["messages"], fixture.transcript[450:550])
                     for before in (325, 126, 50):
                         with get("/history/page", {"session_dir": fixture.session,
                                                   "revision": REVISION, "before": before}) as response:

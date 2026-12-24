@@ -73,6 +73,15 @@ impl MiddleScroll {
     /// Always sample velocity, but only invalidate the owner when its marker
     /// changes. The running scroll frame already consumes the latest distance.
     pub(in crate::ui) fn moved(&mut self, pointer_y: Pixels, button: Option<MouseButton>) -> bool {
+        self.moved_with_clock(pointer_y, button, Instant::now)
+    }
+
+    fn moved_with_clock(
+        &mut self,
+        pointer_y: Pixels,
+        button: Option<MouseButton>,
+        now: impl FnOnce() -> Instant,
+    ) -> bool {
         if button != Some(MouseButton::Middle) {
             return self.stop();
         }
@@ -81,7 +90,13 @@ impl MiddleScroll {
         };
         let arrow = gesture.arrow();
         gesture.pointer_y = pointer_y;
-        arrow != gesture.arrow()
+        let next = gesture.arrow();
+        if arrow == Arrow::Both && next != Arrow::Both {
+            // Neutral holds have no active frame loop. The first moving
+            // frame should integrate only time since leaving the deadzone.
+            gesture.last_frame = now();
+        }
+        arrow != next
     }
 
     pub(in crate::ui) fn stop(&mut self) -> bool {
@@ -421,6 +436,14 @@ impl<E: InteractiveElement + ParentElement + IntoElement + 'static> Area<E> {
                     };
                     if distance != px(0.) {
                         self.target.slide(distance, cx);
+                    }
+                    // Even if the first moving frame arrived at the exact
+                    // same instant, keep stepping while outside the deadzone.
+                    if hold
+                        .middle
+                        .marker()
+                        .is_some_and(|(_, arrow)| arrow != Arrow::Both)
+                    {
                         cx.notify();
                     }
                 });
@@ -458,7 +481,7 @@ mod tests {
             (260., Arrow::Down),
             (200., Arrow::Both),
         ] {
-            middle.moved(px(y), Some(MouseButton::Middle));
+            middle.moved_with_clock(px(y), Some(MouseButton::Middle), || now);
             assert_eq!(middle.marker(), Some((origin, arrow)));
             now += Duration::from_millis(16);
             let step = middle.step(now, true).unwrap();
@@ -489,7 +512,7 @@ mod tests {
         let now = Instant::now();
         let mut middle = MiddleScroll::default();
         middle.begin(point(px(0.), px(0.)), px(12.), now);
-        assert!(middle.moved(px(50.), Some(MouseButton::Middle)));
+        assert!(middle.moved_with_clock(px(50.), Some(MouseButton::Middle), || now));
         let near = middle.step(now + Duration::from_millis(16), true).unwrap();
         for y in 51..=100 {
             assert!(!middle.moved(px(y as f32), Some(MouseButton::Middle)));
@@ -500,6 +523,27 @@ mod tests {
         assert!(middle.moved(px(-10000.), Some(MouseButton::Middle)));
         let delayed = middle.step(now + Duration::from_secs(60), true).unwrap();
         assert!((delayed + px(300.)).abs() < px(0.01));
+    }
+
+    #[::core::prelude::v1::test]
+    fn normal_middle_hold_rebases_each_departure_from_the_neutral_zone() {
+        let mut middle = MiddleScroll::default();
+        let origin = point(px(0.), px(0.));
+        let begin = Instant::now();
+        middle.begin(origin, px(12.), begin);
+        let first = begin + Duration::from_secs(5);
+        assert!(middle.moved_with_clock(px(10_000.), Some(MouseButton::Middle), || first));
+        assert_eq!(middle.step(first, true), Some(px(0.)));
+        let motion = middle.step(first + Duration::from_millis(4), true).unwrap();
+        assert!((motion - px(36.)).abs() < px(0.01));
+
+        assert!(middle.moved_with_clock(px(0.), Some(MouseButton::Middle), || {
+            panic!("no new frame clock is needed while neutral")
+        }));
+        let restart = first + Duration::from_secs(10);
+        assert!(middle.moved_with_clock(px(-10_000.), Some(MouseButton::Middle), || restart));
+        let motion = middle.step(restart + Duration::from_millis(6), true).unwrap();
+        assert!((motion + px(54.)).abs() < px(0.01));
     }
 
     #[test]

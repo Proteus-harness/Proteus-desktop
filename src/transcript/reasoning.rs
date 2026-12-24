@@ -8,6 +8,13 @@ impl Transcript {
         offset: Option<usize>,
         text: &str,
     ) -> Change {
+        // Empty deltas never create, extend or settle a reasoning row.
+        // Unlike an empty authoritative completion, they don't need to
+        // find a resident ID, even if their offset targets older history.
+        if offset.is_some() && text.is_empty() {
+            return Change::None;
+        }
+        let blank_completion = offset.is_none() && text.trim_start().is_empty();
         let mut answer = None;
         let existing = self.entries.iter().enumerate().find_map(|(index, entry)| {
             if entry.message_id != Some(message_id) {
@@ -23,7 +30,7 @@ impl Transcript {
             }
         });
         if let Some(index) = existing {
-            if offset.is_none() && text.trim().is_empty() {
+            if blank_completion {
                 return self.remove(index..index + 1);
             }
             let entry = &mut self.entries[index];
@@ -39,15 +46,16 @@ impl Transcript {
                     return Change::None;
                 }
                 let missing = &text[overlap..];
+                // Core ignores exact retransmissions. They carry no new
+                // text and cannot make a settled reasoning row live again.
                 if missing.is_empty() {
-                    false
-                } else {
-                    let mut value = String::with_capacity(entry.text.len() + missing.len());
-                    value.push_str(&entry.text);
-                    value.push_str(missing);
-                    entry.text = value.into();
-                    true
+                    return Change::None;
                 }
+                let mut value = String::with_capacity(entry.text.len() + missing.len());
+                value.push_str(&entry.text);
+                value.push_str(missing);
+                entry.text = value.into();
+                true
             } else if *entry.text == *text {
                 false
             } else {
@@ -61,10 +69,7 @@ impl Transcript {
             entry.streaming = streaming;
             return Change::Updated(index);
         }
-        if text.is_empty()
-            || offset.is_some_and(|offset| offset != 0)
-            || offset.is_none() && text.trim().is_empty()
-        {
+        if blank_completion || offset.is_some_and(|offset| offset != 0) {
             return Change::None;
         }
         // A provider may disclose reasoning only in the authoritative response.

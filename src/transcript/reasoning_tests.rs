@@ -196,6 +196,52 @@ fn reasoning_replay_preserves_later_suffix_and_rejects_conflicts_gaps_and_bad_ut
 }
 
 #[test]
+fn retransmitted_reasoning_bytes_do_not_reopen_a_completed_display_row() {
+    let thread = Uuid::from_u128(10);
+    let id = Uuid::from_u128(20);
+    let text = "Мысль";
+    for from_snapshot in [false, true] {
+        let mut transcript = Transcript::default();
+        transcript.set_root_thread(Some(thread));
+        if from_snapshot {
+            transcript.reset(vec![row("reasoning", id, text)]);
+        } else {
+            transcript.apply_runtime(thread, &reasoning(id, 0, "Мы"));
+            transcript.apply_runtime(
+                thread,
+                &Event::AssistantReasoningMessageCompleted {
+                    message_id: id,
+                    text: text.into(),
+                },
+            );
+        }
+        let original = transcript.entries()[0].text.clone();
+        let key = transcript.entries()[0].key;
+        for (offset, retransmission) in [(0, "Мы"), ("Мы".len(), "сль"), (text.len(), "")] {
+            assert_eq!(
+                transcript.apply_runtime(thread, &reasoning(id, offset, retransmission)),
+                Change::None
+            );
+            let row = &transcript.entries()[0];
+            assert!(!row.streaming);
+            assert_eq!(row.key, key);
+            assert!(std::sync::Arc::ptr_eq(&row.text, &original));
+        }
+
+        // A valid matching overlap can also contain genuinely new bytes.
+        // Core resumes only for that new suffix.
+        assert_eq!(
+            transcript.apply_runtime(thread, &reasoning(id, "Мы".len(), "сль.")),
+            Change::Updated(0)
+        );
+        let row = &transcript.entries()[0];
+        assert!(row.streaming);
+        assert_eq!(row.text.as_ref(), "Мысль.");
+        assert_eq!(row.key, key);
+    }
+}
+
+#[test]
 fn late_reasoning_precedes_the_answer_and_keeps_inserted_time_and_snapshot_identity() {
     for completed_answer in [false, true] {
         let thread = Uuid::from_u128(10);

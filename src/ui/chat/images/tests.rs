@@ -208,7 +208,9 @@ fn real_owner_changes_release_thumbnails_without_a_text_row_sweep() {
         );
         assert!(bitmap.upgrade().is_some());
         match mode {
-            0 => images.retain(&[]),
+            0 => {
+                images.retain(&[]);
+            }
             1 => drop(images),
             _ => {
                 assert_eq!(
@@ -219,6 +221,51 @@ fn real_owner_changes_release_thumbnails_without_a_text_row_sweep() {
         }
         assert!(bitmap.upgrade().is_none(), "{id}");
     }
+}
+
+#[::core::prelude::v1::test]
+fn resized_thumbnail_leaves_other_views_live_until_the_last_owner_goes() {
+    let id = "shared-resize";
+    let mut first = SentImages::default();
+    let mut second = SentImages::default();
+    let first_slot = retry_slot(id, Stored::Waiting);
+    let second_slot = retry_slot(id, Stored::Waiting);
+    let key = first_slot.key.as_ref().clone();
+    let bitmap = SHARED.with(|shared| {
+        let preview = decode::Preview {
+            image: Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )])),
+            pixels: 1,
+        };
+        let mut shared = shared.borrow_mut();
+        let bitmap = shared
+            .cache
+            .insert(key.clone(), preview, &first_slot.owner, None);
+        assert!(Arc::ptr_eq(
+            &bitmap,
+            &shared.cache.get(&key, &second_slot.owner).unwrap()
+        ));
+        Arc::downgrade(&bitmap)
+    });
+    first.by_id.insert(id.into(), first_slot);
+    second.by_id.insert(id.into(), second_slot);
+    for view in [&mut first, &mut second] {
+        assert!(
+            view.missing(&[reference(id)], key.connection, &key.dir, key.edge)
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        first.missing(&[reference(id)], key.connection, &key.dir, key.edge + 1),
+        [id]
+    );
+    assert!(bitmap.upgrade().is_some());
+    assert_eq!(
+        second.missing(&[reference(id)], key.connection, &key.dir, key.edge + 1),
+        [id]
+    );
+    assert!(bitmap.upgrade().is_none());
 }
 
 #[::core::prelude::v1::test]
@@ -422,4 +469,21 @@ fn queued_preview_joins_only_a_live_exact_cache_entry() {
     }
     drop(next);
     assert!(!retry_slot("same", Stored::Loading).use_cached(&mut cache));
+}
+
+#[::core::prelude::v1::test]
+fn duplicate_thumbnail_demands_keep_one_fetch_per_image_in_row_order() {
+    let mut store = SentImages::default();
+    for count in [3, 63] {
+        let ids: Vec<_> = (0..count).map(|n| format!("image-{n}")).collect();
+        let references: Vec<_> = ids
+            .iter()
+            .chain(ids.iter().rev())
+            .map(|id| reference(id))
+            .collect();
+        assert_eq!(
+            store.missing(&references, 1, std::path::Path::new("session"), 96),
+            ids,
+        );
+    }
 }

@@ -30,7 +30,7 @@ pub use identity::{ChatKey, chat_key, codex};
 pub use layout::TabLayout;
 pub use pane::Pane;
 pub use size::Size;
-pub use spaces::ChatSpaces;
+pub use spaces::{ChatSpaces, TabMembership};
 pub use tree::{Axis, Edge, Node, PaneId};
 
 /// Prefix of chat tab ids.

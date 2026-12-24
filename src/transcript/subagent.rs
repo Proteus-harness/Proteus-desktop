@@ -25,6 +25,9 @@ pub fn progress_row(entries: &[super::Entry], tool: &AppTranscriptTool) -> Optio
 pub(crate) struct ProgressRows {
     scanned: usize,
     positions: Vec<usize>,
+    lookups: u8,
+    revisits: usize,
+    indexed: bool,
 }
 
 impl ProgressRows {
@@ -34,6 +37,48 @@ impl ProgressRows {
         tool: &AppTranscriptTool,
     ) -> Option<usize> {
         let child = task_child(tool)?;
+        // A visible task can match before reaching a long ordinary suffix,
+        // leaving a dense cached prefix to scan again for every task card.
+        // Finish discovery and index only after revisits have already cost
+        // at least one pass over that remaining suffix. Short passes stay lazy.
+        if self.lookups >= 32
+            && self.positions.len() >= 32
+            && self.revisits >= entries.len() - self.scanned
+        {
+            if self.scanned < entries.len() {
+                self.positions.extend(
+                    (self.scanned..entries.len()).filter(|&row| entries[row].subagent.is_some()),
+                );
+                self.scanned = entries.len();
+            }
+            let agent = |row: usize| {
+                entries[row]
+                    .subagent
+                    .as_deref()
+                    .expect("indexed progress row")
+            };
+            if !self.indexed {
+                self.positions.sort_unstable_by(|&a, &b| {
+                    agent(a)
+                        .child_thread_id
+                        .cmp(&agent(b).child_thread_id)
+                        .then_with(|| a.cmp(&b))
+                });
+                self.indexed = true;
+            }
+            let first = self
+                .positions
+                .partition_point(|&row| agent(row).child_thread_id.as_str() < child);
+            let rest = &self.positions[first..];
+            let count = rest.partition_point(|&row| agent(row).child_thread_id.as_str() == child);
+            return find_progress(
+                tool,
+                child,
+                rest[..count].iter().map(|&row| (row, agent(row))),
+            );
+        }
+        self.lookups = self.lookups.saturating_add(1);
+        let known = self.positions.len();
         let mut index = 0;
         let candidates = std::iter::from_fn(|| {
             let row = match self.positions.get(index) {
@@ -56,7 +101,9 @@ impl ProgressRows {
             index += 1;
             Some((row, entries[row].subagent.as_deref()?))
         });
-        find_progress(tool, child, candidates)
+        let matched = find_progress(tool, child, candidates);
+        self.revisits = self.revisits.saturating_add(index.min(known));
+        matched
     }
 }
 
@@ -185,6 +232,60 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn many_late_progress_hits_index_even_before_visiting_the_ordinary_tail() {
+        use crate::transcript::{Entry, Role};
+        use std::sync::Arc;
+
+        let rows: Vec<_> = (0..4096usize)
+            .map(|row| Entry {
+                key: row as u64,
+                message_id: None,
+                role: if row < 128 { Role::System } else { Role::Assistant },
+                text: "".into(),
+                images: Vec::new(),
+                tool: None::<Arc<AppTranscriptTool>>,
+                subagent: (row < 128).then(|| Arc::new(AppTranscriptSubagent {
+                    child_thread_id: format!("child-{row}"),
+                    session: None,
+                    role: "worker".into(),
+                    description: None,
+                    status: "running".into(),
+                    iterations: None,
+                    tools: Vec::new(),
+                })),
+                turn_metrics: None,
+                streaming: false,
+                time: None,
+            })
+            .collect();
+        let mut tool = AppTranscriptTool {
+            parent_call_id: None,
+            terminal: None,
+            call_id: "call".into(),
+            name: "task".into(),
+            args: json!({}),
+            effective_args: None,
+            status: "done".into(),
+            result: None,
+            metadata: json!({"tool":"task","child_thread_id":"child-127"}),
+        };
+        let mut lookup = ProgressRows::default();
+        for _ in 0..8 {
+            assert_eq!(lookup.row(&rows, &tool), Some(127));
+        }
+        assert_eq!(lookup.scanned, 128, "a short draw still stops at its match");
+        assert!(!lookup.indexed);
+
+        for _ in 8..80 {
+            assert_eq!(lookup.row(&rows, &tool), Some(127));
+        }
+        assert!(lookup.indexed, "busy draw should stop repeating dense scans");
+        assert_eq!(lookup.scanned, rows.len());
+        tool.metadata["child_thread_id"] = json!("child-4");
+        assert_eq!(lookup.row(&rows, &tool), Some(4));
+    }
+
+    #[test]
     fn a_conflicting_overlay_does_not_hide_a_later_compatible_one() {
         use crate::transcript::{Entry, Role};
         use std::sync::Arc;
@@ -236,6 +337,62 @@ mod tests {
         assert_eq!(lookup.row(&rows, &tool), Some(1));
         tool.metadata["subagent_session"]["session_dir"] = json!("relative");
         assert_eq!(lookup.row(&rows, &tool), None);
+    }
+
+    #[test]
+    fn dense_progress_pass_preserves_first_compatible_overlay_after_indexing() {
+        let bound = |n| AppSubagentSession {
+            session_id: uuid::Uuid::from_u128(n),
+            session_dir: format!("/fixture/session-{n}").into(),
+        };
+        let row = |n: usize, matching: bool| super::super::Entry {
+            key: n as u64,
+            message_id: None,
+            role: super::super::Role::System,
+            text: "".into(),
+            images: Vec::new(),
+            tool: None,
+            subagent: Some(std::sync::Arc::new(AppTranscriptSubagent {
+                child_thread_id: if matching {
+                    "shared".into()
+                } else {
+                    format!("child-{n}")
+                },
+                session: matching.then(|| bound(n as u128)),
+                role: "worker".into(),
+                description: None,
+                status: "running".into(),
+                iterations: None,
+                tools: Vec::new(),
+            })),
+            turn_metrics: None,
+            streaming: false,
+            time: None,
+        };
+        let rows: Vec<_> = (0..256).map(|n| row(n, n == 81 || n == 99)).collect();
+        let mut tool = AppTranscriptTool {
+            parent_call_id: None,
+            terminal: None,
+            call_id: "call".into(),
+            name: "task".into(),
+            args: json!({}),
+            effective_args: None,
+            status: "done".into(),
+            result: None,
+            metadata: json!({"tool":"task","child_thread_id":"missing"}),
+        };
+        let mut lookup = ProgressRows::default();
+        for _ in 0..32 {
+            assert_eq!(lookup.row(&rows, &tool), None);
+        }
+        tool.metadata["child_thread_id"] = json!("shared");
+        assert_eq!(lookup.row(&rows, &tool), Some(81));
+        assert_eq!(lookup.row(&rows, &tool), progress_row(&rows, &tool));
+        tool.metadata["subagent_session"] = json!(bound(99));
+        assert_eq!(lookup.row(&rows, &tool), Some(99));
+        assert_eq!(lookup.row(&rows, &tool), progress_row(&rows, &tool));
+        tool.metadata["child_thread_id"] = json!("child-16");
+        assert_eq!(lookup.row(&rows, &tool), Some(16));
     }
 
     #[test]

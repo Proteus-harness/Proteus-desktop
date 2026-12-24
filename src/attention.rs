@@ -62,6 +62,11 @@ impl Tracker {
         Attention::between(previous, status)
     }
 
+    /// A confirmed deletion retires the old notification baseline.
+    pub(crate) fn forget_deleted(&mut self, dir: &Path) {
+        self.seen.remove(dir);
+    }
+
     /// Takes a status from a full listing without reporting it.
     pub fn baseline(&mut self, dir: &Path, status: Status) {
         self.seen.entry(dir.to_path_buf()).or_insert(status);
@@ -94,6 +99,22 @@ mod tests {
             Some(Attention::Finished)
         );
         assert_eq!(tracker.on_connection(11).observe(dir, Status::Idle), None);
+    }
+
+    #[test]
+    fn confirmed_deletion_retires_only_its_notification_baseline() {
+        let mut tracker = Tracker::default();
+        let deleted = Path::new("/workspace/old");
+        let retained = Path::new("/workspace/other");
+        tracker.on_connection(10).baseline(deleted, Status::Running);
+        tracker.on_connection(10).baseline(retained, Status::Running);
+        tracker.forget_deleted(deleted);
+        assert_eq!(tracker.seen.len(), 1);
+        assert_eq!(tracker.observe(deleted, Status::Idle), None);
+        assert_eq!(
+            tracker.observe(retained, Status::Idle),
+            Some(Attention::Finished)
+        );
     }
 
     #[test]

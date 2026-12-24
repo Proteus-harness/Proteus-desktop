@@ -50,19 +50,23 @@ impl Pane {
     /// Puts a tab in front of `before`, or at the end of its group: pinned
     /// tabs stay among the pinned ones, others after them.
     pub(super) fn insert(&mut self, id: &str, before: Option<&str>, pinned: bool) {
+        let at = self.insertion_index(before, pinned);
+        self.tabs.insert(at, id.to_string());
+        if pinned {
+            self.pinned += 1;
+        }
+    }
+
+    pub(super) fn insertion_index(&self, before: Option<&str>, pinned: bool) -> usize {
         let (start, end) = if pinned {
             (0, self.pinned)
         } else {
             (self.pinned, self.tabs.len())
         };
-        let at = before
+        before
             .and_then(|before| self.position(before))
             .unwrap_or(end)
-            .clamp(start, end);
-        self.tabs.insert(at, id.to_string());
-        if pinned {
-            self.pinned += 1;
-        }
+            .clamp(start, end)
     }
 
     /// Takes a tab out; the previously shown one, else its left neighbor,
@@ -73,16 +77,23 @@ impl Pane {
         if pinned {
             self.pinned -= 1;
         }
-        self.history.retain(|tab| tab != &id);
+        // Visits are unique: the active tab is usually the most recent
+        // visit, so its removal need not walk the whole visit history.
+        if self.history.last() == Some(&id) {
+            self.history.pop();
+        } else {
+            self.history.retain(|tab| tab != &id);
+        }
         if self.active.as_ref() == Some(&id) {
-            let next = self
-                .history
-                .last()
-                .cloned()
-                .or_else(|| self.tabs.get(ix.saturating_sub(1)).cloned());
-            self.active = None;
-            if let Some(next) = next {
-                self.show(&next);
+            if let Some(previous) = self.history.last() {
+                // This visit is already last. Going through show() would
+                // remove/reinsert it and scan the same history again.
+                self.active = self.has(previous).then(|| previous.clone());
+            } else {
+                self.active = self.tabs.get(ix.saturating_sub(1)).cloned();
+                if let Some(next) = &self.active {
+                    self.history.push(next.clone());
+                }
             }
         }
         (id, pinned)

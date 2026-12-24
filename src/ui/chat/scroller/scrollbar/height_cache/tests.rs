@@ -143,3 +143,65 @@ fn structural_growth_in_a_full_active_pool_keeps_the_new_total() {
     });
     assert_accounted(&pool, &[&a, &b]);
 }
+
+#[::core::prelude::v1::test]
+fn full_map_does_not_compact_for_an_unknown_or_aligned_invalidation() {
+    let pool = Rc::new(Budget::new(4 * SPAN_BYTES, 5));
+    let layout = cache(&pool);
+    layout.mutate(0..100, 4, |map, allowed| {
+        assert!(map.set_limited(3, 40., allowed, 0..100));
+        assert!(map.set_limited(4, 40., allowed, 0..100));
+        assert!(map.set_limited(10, 60., allowed, 0..100));
+    });
+    assert_eq!(layout.read(HeightMap::span_count), 5);
+    assert_eq!(pool.registry.borrow().bytes, pool.limit);
+    let revision = layout.revision();
+    layout.invalidate_document(30..40, 6..9);
+    assert_eq!(layout.revision(), revision);
+    layout.invalidate_document(30..40, 3..5);
+    assert_eq!(layout.read(|map| map.lookup(3)), Some((40., false)));
+    assert_eq!(layout.read(|map| map.lookup(10)), Some((60., true)));
+    assert_accounted(&pool, &[&layout]);
+}
+
+#[::core::prelude::v1::test]
+fn late_disk_reply_cannot_evict_the_native_prefix_it_no_longer_covers() {
+    let pool = Rc::new(Budget::new(6 * SPAN_BYTES, 7));
+    let layout = cache(&pool);
+    layout.mutate(0..6, 6, |map, allowed| {
+        for row in 0..6 {
+            assert!(map.set_limited(row, 240., allowed, 0..6));
+        }
+    });
+    assert_eq!(layout.read(|map| map.lookup(2)), Some((240., true)));
+    let before = layout.revision();
+    let key = Key {
+        identity: [1; 32],
+        revision: [2; 32],
+        layout: [3; 32],
+        prefix: 6,
+        base: None,
+    };
+    *layout.0.persistence.borrow_mut() = Some(Persisted {
+        key: key.clone(),
+        exported: before,
+        last_export: Instant::now(),
+    });
+    let snapshot = height_store::fixture_snapshot(
+        key,
+        (0..6)
+            .map(|row| super::super::height_map::ColdSpan {
+                rows: 1,
+                pixels: 30. + row as f64,
+                kind: 1,
+            })
+            .collect(),
+    );
+    let imported = layout.import(snapshot, 100, 0..0);
+    layout.unbind();
+
+    assert_eq!(layout.read(|map| map.lookup(2)), Some((240., true)));
+    assert!(!imported);
+    assert_eq!(layout.revision(), before);
+    assert_accounted(&pool, &[&layout]);
+}
