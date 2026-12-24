@@ -32,6 +32,7 @@ fn first_turn_child_errors_and_tool_results_cannot_change_parent_thinking() {
     };
     session.runtime_feedback(&envelope(root, started(root)));
     assert_eq!(session.root_thread, Some(root));
+    assert_eq!(session.activity().unwrap().text, "Готовлю контекст…");
     assert!(session.thinking());
     session.runtime_feedback(&envelope(
         child,
@@ -65,21 +66,23 @@ fn first_turn_child_errors_and_tool_results_cannot_change_parent_thinking() {
     );
     session.runtime_feedback(&envelope(child, started(child)));
     assert_eq!(session.root_thread, Some(root));
-    session.runtime_feedback(&envelope(
-        root,
-        Event::ModelRequestPrepared {
-            model: ModelRef::new("synthetic", "synthetic"),
-        },
-    ));
-    assert!(session.thinking());
-    assert_eq!(session.activity().unwrap().text, "Запрос к модели №1");
-    let next = || Event::ModelRequestPrepared {
+    let request = || Event::ModelRequestPrepared {
         model: ModelRef::new("synthetic", "synthetic"),
     };
-    assert!(!session.runtime_feedback(&envelope(child, next())));
-    assert_eq!(session.activity().unwrap().text, "Запрос к модели №1");
-    assert!(session.runtime_feedback(&envelope(root, next())));
-    assert_eq!(session.activity().unwrap().text, "Запрос к модели №2");
+    assert!(!session.runtime_feedback(&envelope(child, request())));
+    assert!(session.runtime_feedback(&envelope(root, request())));
+    assert!(session.thinking());
+    assert_eq!(session.activity().unwrap().text, "Соединение…");
+    // A retry must not change or restart the caption.
+    assert!(!session.runtime_feedback(&envelope(root, request())));
+    assert_eq!(session.activity().unwrap().text, "Соединение…");
+    assert!(session.runtime_feedback(&envelope(
+        root,
+        Event::ModelResponseReceived {
+            finish_reason: proteus_contracts::model_standard::FinishReason::Stop,
+        },
+    )));
+    assert_eq!(session.activity().unwrap().text, "Работаю…");
     session.runtime_feedback(&envelope(
         root,
         Event::HistoryCompactionStarted {
@@ -185,7 +188,7 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
     session.feedback.runtime(&Event::ModelRequestPrepared {
         model: ModelRef::new("test", "test"),
     });
-    assert_eq!(session.activity().unwrap().text, "Запрос к модели…");
+    assert_eq!(session.activity().unwrap().text, "Соединение…");
     session.feedback.runtime(&Event::AssistantReasoningDelta {
         text: "summary".into(),
     });

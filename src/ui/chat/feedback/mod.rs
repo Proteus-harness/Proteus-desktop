@@ -21,10 +21,6 @@ pub(super) struct Feedback {
     pub queued_images: std::collections::HashMap<MessageId, Attachments>,
     run: Option<(String, Instant)>,
     phase: Phase,
-    // Count prepared requests (including workflow retries), not network POSTs.
-    // A client attaching mid-turn does not know the preceding count.
-    model_requests: Option<u32>,
-    model_caption: String,
 }
 
 pub(super) struct PendingSend {
@@ -216,7 +212,6 @@ impl Feedback {
             .filter(|run| run.status == AppRunStatus::Running);
         let id = active.map(|run| run.run_id.as_str());
         if self.run.as_ref().map(|(id, _)| id.as_str()) != id {
-            self.model_requests = None;
             self.phase = if id.is_some() {
                 Phase::Running
             } else {
@@ -235,23 +230,14 @@ impl Feedback {
     pub fn runtime(&mut self, event: &Event) -> bool {
         let before = self.phase;
         self.phase = match event {
-            Event::TurnStarted { .. } => {
-                self.model_requests = Some(0);
-                Phase::Preparing
-            }
-            Event::ContextBuilt { .. }
+            Event::TurnStarted { .. }
+            | Event::ContextBuilt { .. }
             | Event::ToolFinished { .. }
             | Event::HistoryCompactionCompleted { .. } => Phase::Preparing,
             Event::HistoryCompactionStarted { .. } => Phase::Compacting,
-            Event::ModelRequestPrepared { .. } => {
-                // BeforeModel and the adapter still run after this event.
-                // It does not mean a connection has already been established.
-                if let Some(count) = &mut self.model_requests {
-                    *count = count.saturating_add(1);
-                    self.model_caption = format!("Запрос к модели №{count}");
-                }
-                Phase::Model
-            }
+            // One pending caption across hooks, transport retries and the wait for output.
+            Event::ModelRequestPrepared { .. } => Phase::Model,
+            Event::ModelResponseReceived { .. } if before == Phase::Model => Phase::Running,
             Event::AssistantReasoningDelta { .. }
             | Event::AssistantReasoningTextDelta { .. }
             | Event::AssistantReasoningMessageCompleted { .. } => Phase::Thinking,
@@ -265,9 +251,6 @@ impl Feedback {
             _ => before,
         };
         before != self.phase
-            || (self.phase == Phase::Model
-                && self.model_requests.is_some()
-                && matches!(event, Event::ModelRequestPrepared { .. }))
     }
 
     #[cfg(test)]
@@ -283,13 +266,12 @@ impl Feedback {
             && self.phase != Phase::Idle
     }
 
-    pub fn preparation_caption(&self) -> Option<&str> {
+    pub fn preparation_caption(&self) -> Option<&'static str> {
         match self.phase {
             Phase::Running => Some("Работаю…"),
             Phase::Preparing => Some("Готовлю контекст…"),
             Phase::Compacting => Some("Сжимаю историю…"),
-            Phase::Model if self.model_requests.is_some() => Some(&self.model_caption),
-            Phase::Model => Some("Запрос к модели…"),
+            Phase::Model => Some("Соединение…"),
             _ => None,
         }
     }
@@ -301,7 +283,6 @@ impl Feedback {
     pub fn clear_activity(&mut self) {
         self.phase = Phase::Idle;
         self.run = None;
-        self.model_requests = None;
     }
 
     pub fn fail_activity(&mut self) {
