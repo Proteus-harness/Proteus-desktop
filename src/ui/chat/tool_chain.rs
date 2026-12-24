@@ -131,10 +131,16 @@ pub(super) fn render_chain_header(
     let muted = theme.chat_secondary_foreground;
     let summary = summary::summarize(entries, connected);
     let status = summary.status;
-    let excluded = entries
-        .iter()
-        .filter(|row| projection.excludes(row))
-        .count();
+    // Open chains decorate each member. A mixed chain must not look as
+    // though every call was removed just because its first one was.
+    let excluded = if open {
+        0
+    } else {
+        entries
+            .iter()
+            .filter(|row| projection.excludes(row))
+            .count()
+    };
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))
         .font_family(cx.theme().font_family.clone())
@@ -152,7 +158,8 @@ pub(super) fn render_chain_header(
                 .truncate()
                 .child(summary.label()),
         )
-        .when(excluded > 0 && !open, |row| {
+        .when(excluded == entries.len(), super::projection::dim)
+        .when(excluded > 0, |row| {
             row.child(super::projection::marker(format!("Вне контекста последнего запроса: {excluded}. Раскройте цепочку, чтобы увидеть отметки.")))
         })
         .when_some(elapsed, |row, clock| {

@@ -12,8 +12,6 @@ use std::{
     time::Duration,
 };
 
-pub(super) const GROUP: &str = "turn-footer-owner";
-
 fn footer_row(always: bool, cx: &App) -> Div {
     h_flex()
         .font_family(cx.theme().font_family.clone())
@@ -21,7 +19,8 @@ fn footer_row(always: bool, cx: &App) -> Div {
         .gap_1()
         .items_center()
         .when(!always, |row| {
-            row.invisible().group_hover(GROUP, |style| style.visible())
+            row.invisible()
+                .group_hover(super::thread::ROW_GROUP, |style| style.visible())
         })
         .text_color(cx.theme().chat_secondary_foreground)
 }

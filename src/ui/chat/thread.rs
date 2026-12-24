@@ -20,6 +20,8 @@ use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, fade_in_if};
 use crate::ui::{format, prefs};
 
+pub(super) const ROW_GROUP: &str = "chat-row";
+
 enum ChainRender {
     Folded(FoldedChain),
     // A run of plain reasoning or the ungrouped tail of a tool run.
@@ -386,6 +388,7 @@ impl Chat {
                 render_subagent(
                     entry.key,
                     SubagentSource::Task(tool),
+                    self.projection.mark(entry),
                     self.session.connected,
                     cx,
                 )
@@ -396,14 +399,18 @@ impl Chat {
             (_, Role::System, None, Some(agent)) => render_subagent(
                 entry.key,
                 SubagentSource::Progress(agent),
+                None,
                 self.session.connected,
                 cx,
             ),
             (_, Role::System, None, None) => match entry.compaction() {
-                Some((title, summary)) => {
-                    self.render_summary(entry.key, title, summary, expanded, cx)
-                }
-                None => render_note(entry, cx),
+                Some(notice) => match notice.summary {
+                    Some(summary) => {
+                        self.render_summary(entry.key, notice.title, summary, expanded, cx)
+                    }
+                    None => render_note(entry, format!("{} · Сводка недоступна", notice.title), cx),
+                },
+                None => render_note(entry, entry.display_text().to_owned(), cx),
             },
         };
         let body = if entry.role == Role::User {
@@ -423,7 +430,7 @@ impl Chat {
             self.fetch_images(missing, image_edge, cx);
         }
         let row = h_flex()
-            .group(super::turn_footer::GROUP)
+            .group(ROW_GROUP)
             .on_prepaint(move |bounds, window, _| {
                 #[cfg(debug_assertions)]
                 if let Some((head, chain_moving)) = trace_chain {
@@ -628,6 +635,7 @@ fn render_assistant(
     cx: &App,
 ) -> AnyElement {
     v_flex()
+        .when(mark.is_some(), super::projection::dim)
         .relative()
         // The left inset belongs to the interactive timeline. Use the inner
         // part of the 24px right inset, clear of the scrollbar and body text.
@@ -639,7 +647,7 @@ fn render_assistant(
         .into_any_element()
 }
 
-fn render_note(entry: &Entry, cx: &mut Context<Chat>) -> AnyElement {
+fn render_note(entry: &Entry, label: String, cx: &mut Context<Chat>) -> AnyElement {
     let raw = entry.text.clone();
     div()
         .id(row_id("note", entry.key))
@@ -652,7 +660,7 @@ fn render_note(entry: &Entry, cx: &mut Context<Chat>) -> AnyElement {
         .min_w_0()
         .whitespace_normal()
         .cursor_pointer()
-        .child(SharedString::from(entry.display_text().to_owned()))
+        .child(label)
         .on_click(cx.listener(move |chat, _, _, cx| {
             cx.stop_propagation();
             cx.write_to_clipboard(ClipboardItem::new_string(raw.to_string()));
@@ -669,6 +677,7 @@ enum SubagentSource<'a> {
 fn render_subagent(
     key: u64,
     source: SubagentSource<'_>,
+    mark: Option<Div>,
     connected: bool,
     cx: &mut Context<Chat>,
 ) -> AnyElement {
@@ -723,6 +732,7 @@ fn render_subagent(
     };
     h_flex()
         .id(row_id("subagent", key))
+        .when(mark.is_some(), super::projection::dim)
         .flex_initial()
         .self_start()
         .max_w_full()
@@ -761,5 +771,6 @@ fn render_subagent(
         .when_some(description, |row, description| {
             row.child(div().flex_1().min_w_0().child(faded(description)))
         })
+        .children(mark)
         .into_any_element()
 }

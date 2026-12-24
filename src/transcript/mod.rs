@@ -636,16 +636,23 @@ impl Transcript {
     }
 }
 
+pub(crate) struct Compaction<'a> {
+    pub title: &'a str,
+    pub summary: Option<&'a str>,
+}
+
 impl Entry {
-    /// Only a system notice with an explicit second line has a disclosure.
-    pub(crate) fn compaction(&self) -> Option<(&str, &str)> {
+    /// A provider checkpoint may have a caption but no public summary.
+    pub(crate) fn compaction(&self) -> Option<Compaction<'_>> {
         if self.role != Role::System || self.tool.is_some() || self.subagent.is_some() {
             return None;
         }
-        let (title, body) = self.text.split_once('\n')?;
-        (matches!(title, "Контекст сжат" | "Контекст автоматически сжат")
-            && !body.trim().is_empty())
-        .then_some((title, body))
+        let mut lines = self.text.splitn(2, '\n');
+        let title = lines.next()?;
+        matches!(title, "Контекст сжат" | "Контекст автоматически сжат").then(|| Compaction {
+            title,
+            summary: lines.next().filter(|body| !body.trim().is_empty()),
+        })
     }
 
     /// Preserve the raw row for reconciliation, search and diagnostics.
@@ -654,8 +661,8 @@ impl Entry {
             return &self.text;
         }
         // Secondary surfaces such as mobile should only see the caption.
-        if let Some((title, _)) = self.compaction() {
-            return title;
+        if let Some(notice) = self.compaction() {
+            return notice.title;
         }
         match self.text.as_ref() {
             text if text.starts_with("AppServer canceled: ") => "Ответ остановлен",

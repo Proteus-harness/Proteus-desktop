@@ -178,6 +178,8 @@ pub(super) fn render_tool(
         key,
         tool.call_id.clone(),
     );
+    let mark = chat.projection.mark(entry);
+    let row = v_flex().when(mark.is_some(), super::projection::dim);
     let header = h_flex()
         .gap_2()
         .font_family(cx.theme().font_family.clone())
@@ -217,10 +219,10 @@ pub(super) fn render_tool(
                         .child(format!("Вызовов: {count}"))
                 }),
         )
-        .children(chat.projection.mark(entry))
+        .children(mark)
         .child(chevron(row_id("tool-chevron", key), expanded, muted, cx))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_expanded(key, cx)));
-    v_flex().child(header).children(details).into_any_element()
+    row.child(header).children(details).into_any_element()
 }
 
 /// Long blocks of one row are shown cut, with a fade, until the user asks

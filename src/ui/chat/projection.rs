@@ -96,6 +96,13 @@ impl ContextProjection {
     }
 }
 
+/// Fade the whole surface (including formatted output), not the turn footer.
+/// Restore contrast for reading and selection without removing the archive icon.
+pub(super) fn dim<T: Styled + InteractiveElement>(row: T) -> T {
+    row.opacity(0.65)
+        .group_hover(super::thread::ROW_GROUP, |style| style.opacity(1.))
+}
+
 pub(super) fn marker(hint: impl Into<SharedString>) -> Div {
     h_flex()
         .flex_none()
@@ -139,5 +146,78 @@ mod tests {
         assert!(projection.excludes(&assistant));
         assistant.message_id = None;
         assert!(!projection.excludes(&assistant));
+    }
+
+    #[::core::prelude::v1::test]
+    fn context_marks_refresh_without_moving_the_summary_or_interfering_with_copy() {
+        use crate::ui::{chat::Session, prefs};
+        use ::gpui::{TestAppContext, VisualTestContext};
+        use std::rc::Rc;
+
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+            cx.set_reduce_motion(true);
+        });
+        let visual = app.add_empty_window();
+        visual.simulate_resize(size(px(480.), px(480.)));
+        let id = uuid::Uuid::new_v4();
+        let summary = "## Задача\n1. Первый шаг\n2. Дальше\n";
+        let chat = visual.update(|window, cx| {
+            let mut session = Session::new("/synthetic/summary".into());
+            let change = session.transcript.reset(serde_json::from_value(serde_json::json!([
+                {"role":"assistant", "message_id":id, "text":"answer", "images":[], "streaming":false},
+                {"role":"system", "text":format!("Контекст автоматически сжат\n{summary}"), "images":[], "streaming":false},
+                {"role":"system", "text":"Контекст сжат", "images":[], "streaming":false}
+            ])).unwrap());
+            let chat = cx.new(|cx| {
+                let mut chat = Chat::base(None, WeakEntity::new_invalid(), session,
+                    Rc::new(|_, _, _| None), window, cx);
+                chat.apply_change(change, cx);
+                chat
+            });
+            window.replace_root(cx, |window, cx| Root::new(chat.clone(), window, cx));
+            chat
+        });
+        fn draw(visual: &mut VisualTestContext) {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            visual.run_until_parked();
+        }
+        draw(visual);
+        assert!(visual.debug_bounds("chat-outside-context").is_none());
+        let header = visual.debug_bounds("chat-compaction").unwrap();
+        let note = visual.debug_bounds("chat-note").unwrap();
+        chat.update(visual, |chat, cx| {
+            chat.set_projection(
+                ContextProjection {
+                    revision: uuid::Uuid::new_v4(),
+                    messages: [id].into(),
+                    tools: Default::default(),
+                },
+                cx,
+            );
+        });
+        draw(visual);
+        assert!(visual.debug_bounds("chat-outside-context").is_some());
+        assert_eq!(visual.debug_bounds("chat-compaction").unwrap(), header);
+        let copy = visual.debug_bounds("chat-compaction-copy").unwrap();
+        assert!(copy.left() >= header.right() && copy.right() <= px(480.));
+        visual.simulate_click(copy.center(), Default::default());
+        draw(visual);
+        assert_eq!(
+            visual.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+            summary
+        );
+        assert_eq!(visual.debug_bounds("chat-note").unwrap(), note);
+        visual.simulate_click(header.center(), Default::default());
+        draw(visual);
+        assert!(visual.debug_bounds("chat-note").unwrap().top() > note.top());
+        chat.update(visual, |chat, cx| chat.reset_projection(cx));
+        draw(visual);
+        assert!(visual.debug_bounds("chat-outside-context").is_none());
+        visual.simulate_click(header.center(), Default::default());
+        draw(visual);
+        assert_eq!(visual.debug_bounds("chat-note").unwrap(), note);
     }
 }
