@@ -99,7 +99,7 @@ impl ContextProjection {
 /// Fade the whole surface (including formatted output), not the turn footer.
 /// Restore contrast for reading and selection without removing the archive icon.
 pub(super) fn dim<T: Styled + InteractiveElement>(row: T) -> T {
-    row.opacity(0.65)
+    row.opacity(crate::ui::shared::OUTSIDE_CONTEXT_OPACITY)
         .group_hover(super::thread::ROW_GROUP, |style| style.opacity(1.))
 }
 

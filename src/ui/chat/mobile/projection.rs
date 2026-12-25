@@ -1,6 +1,7 @@
 use proteus_contracts::{
     app_protocol::{AppApprovalRequest, AppServerEvent, AppTranscriptTool},
     contracts::UserInputRequest,
+    domain::Event,
 };
 use proteus_remote::{Choice, Error, Message, Prompt, Question, Role, State, Updates};
 use std::{borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
@@ -8,12 +9,12 @@ use std::{borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
 use super::super::{
     patch::{MEASURE_CACHE_MIN_BYTES, ToolScalarCache, displayed_patch},
     session::Session,
-    stamp::{TurnEnd, turn_end},
+    stamp::{TurnEnd, compact_receipt, turn_end},
     stream_batch::{self, BatchItem},
 };
 use super::Address;
 use crate::{
-    api::Api,
+    api::{Api, ContextProjection},
     connection::{self, PumpItem},
     transcript::{Change, Entry, Role as LocalRole},
 };
@@ -117,6 +118,8 @@ struct View {
     epoch: Uuid,
     baseline: bool,
     tool_stats: Option<ToolCountsCache>,
+    context: Arc<ContextProjection>,
+    refresh_context: bool,
 }
 
 impl View {
@@ -142,6 +145,7 @@ impl View {
                 self.history = snapshot.history.clone();
                 session.apply_tail_snapshot(*snapshot, previous);
                 self.baseline = true;
+                self.refresh_context = true;
             }
             AppServerEvent::EventStreamLagged { .. } => {
                 // Pending requests have their own complete snapshots and
@@ -149,9 +153,16 @@ impl View {
                 self.baseline = false;
                 return Ok(false);
             }
-            AppServerEvent::ExecutionUpdated { execution } => session.execution = execution,
+            AppServerEvent::ExecutionUpdated { execution } => {
+                self.refresh_context |= session.running() && execution.active.is_none();
+                session.execution = execution;
+            }
             AppServerEvent::Runtime { envelope } => {
                 session.runtime_feedback(&envelope);
+                self.refresh_context |= matches!(envelope.event, Event::TokenUsageUpdated { .. })
+                    && session
+                        .root_thread
+                        .is_none_or(|root| root == envelope.thread_id);
                 let change = session
                     .transcript
                     .apply_runtime_owned(envelope.thread_id, envelope.event);
@@ -196,14 +207,14 @@ impl View {
         if cursor.before <= self.start() {
             let mut at = self.history.clone().ok_or(Error::Stale)?;
             at.before = cursor.before;
-            return Ok(Source::Archive(at));
+            return Ok(Source::Archive(at, self.context.clone()));
         }
         let entries = self.session.transcript.entries();
         let end = cursor.before - self.start();
         if end > entries.len() {
             return Err(Error::Stale);
         }
-        older_page(entries, end, cursor, false).map(Source::Loaded)
+        older_page(entries, end, cursor, false, &self.context).map(Source::Loaded)
     }
 
     #[cfg(test)]
@@ -266,6 +277,7 @@ impl View {
                     role: Role::User,
                     text: format!("{prefix}{text}"),
                     streaming: false,
+                    outside_context: false,
                     prefix: None,
                     timestamp_ms: None,
                     tool_name: None,
@@ -291,7 +303,8 @@ impl View {
             }
             let mut bytes = remaining;
             let mut short = false;
-            let Some(mut msg) = message(row, &mut bytes, &mut short) else {
+            let Some(mut msg) = message(entries, index, &self.context, &mut bytes, &mut short)
+            else {
                 first = index;
                 continue;
             };
@@ -353,13 +366,14 @@ pub(super) struct Read {
 }
 pub(super) enum Source {
     Loaded(HistoryPage),
-    Archive(AppTranscriptCursor),
+    Archive(AppTranscriptCursor, Arc<ContextProjection>),
 }
 
 pub(super) fn archived(
     page: AppTranscriptPage,
     at: &AppTranscriptCursor,
     cursor: HistoryCursor,
+    context: &ContextProjection,
 ) -> Result<HistoryPage, Error> {
     if !super::super::history::page_matches(at, &page)
         || at.before != cursor.before
@@ -370,7 +384,7 @@ pub(super) fn archived(
     let mut transcript = crate::transcript::Transcript::default();
     transcript.replace_snapshot(page.messages);
     let entries = transcript.entries();
-    older_page(entries, entries.len(), cursor, true)
+    older_page(entries, entries.len(), cursor, true, context)
 }
 
 // A continuation must never turn a projected tool name or hidden reasoning
@@ -401,6 +415,7 @@ fn older_page(
     end: usize,
     cursor: HistoryCursor,
     archive: bool,
+    context: &ContextProjection,
 ) -> Result<HistoryPage, Error> {
     if end == 0 || end > entries.len() || cursor.before < end {
         return Err(Error::Stale);
@@ -415,7 +430,8 @@ fn older_page(
         let chunk = tail(text, TEXT_BUDGET, &mut partial);
         let mut empty = 0;
         let mut omitted = false;
-        let mut msg = message(row, &mut empty, &mut omitted).ok_or(Error::Stale)?;
+        let mut msg =
+            message(entries, end - 1, context, &mut empty, &mut omitted).ok_or(Error::Stale)?;
         if archive {
             msg.id = format!("saved-{}", cursor.before - 1);
         }
@@ -442,7 +458,7 @@ fn older_page(
         }
         let mut bytes = remaining;
         let mut short = false;
-        let Some(mut msg) = message(row, &mut bytes, &mut short) else {
+        let Some(mut msg) = message(entries, index, context, &mut bytes, &mut short) else {
             first = index;
             continue;
         };
@@ -471,20 +487,10 @@ fn older_page(
     }
     messages.reverse();
     indices.reverse();
-    // Older pages derive turn completion per row below, not from live state.
     project_details(entries, &indices, &mut messages, None, None);
-    for (&index, msg) in indices.iter().zip(&mut messages) {
-        let row = &entries[index];
-        if let Some(boundary) =
-            turn_end(entries, index + 1, row.turn_metrics.is_some(), |_, row| {
-                row.role == LocalRole::Reasoning
-            })
-        {
-            msg.timestamp_ms = boundary.time;
-            msg.turn = Some(turn_info(&boundary));
-        }
-        if archive {
-            let base = cursor.before - end;
+    if archive {
+        let base = cursor.before - end;
+        for (&index, msg) in indices.iter().zip(&mut messages) {
             msg.id = format!("saved-{}", base + index);
             if let Some(layout) = &mut msg.tool_layout {
                 // The scratch transcript starts at key 1 on each page.
@@ -611,17 +617,21 @@ fn project_details(
     let mut end = 0;
     let mut chain = None;
     for (&ix, message) in indices.iter().zip(messages) {
-        // The index/message pairs never include queue rows. Use Desktop's
-        // turn ending while skipping reasoning, which is hidden on this link.
-        if let Some(complete) = complete
-            && let Some(end) = turn_end(entries, ix + 1, complete, |_, row| {
-                row.role == LocalRole::Reasoning
-            })
-        {
+        // Queue rows have no index. At an archive edge, only recorded metrics
+        // (possibly on a hidden receipt) can confirm the end of the turn.
+        let entry = &entries[ix];
+        let complete = complete.unwrap_or_else(|| {
+            entry.turn_metrics.is_some()
+                || entries.get(ix + 1).is_some_and(|row| {
+                    row.turn_metrics.is_some() && compact_receipt(entries, ix + 1)
+                })
+        });
+        if let Some(end) = turn_end(entries, ix + 1, complete, |index, row| {
+            row.role == LocalRole::Reasoning || compact_receipt(entries, index)
+        }) {
             message.timestamp_ms = end.time;
             message.turn = Some(turn_info(&end));
         }
-        let entry = &entries[ix];
         if entry.role == LocalRole::User {
             calls.clear();
         }
@@ -664,7 +674,17 @@ fn tail<'a>(value: &'a str, remaining: usize, truncated: &mut bool) -> &'a str {
     &value[value.ceil_char_boundary(start)..]
 }
 
-fn message(entry: &Entry, remaining: &mut usize, truncated: &mut bool) -> Option<Message> {
+fn message(
+    entries: &[Entry],
+    index: usize,
+    context: &ContextProjection,
+    remaining: &mut usize,
+    truncated: &mut bool,
+) -> Option<Message> {
+    if compact_receipt(entries, index) {
+        return None;
+    }
+    let entry = &entries[index];
     let (role, text) = if let Some(tool) = &entry.tool {
         // Tool outputs can contain files, environment values or large structured
         // data. Only display the step's name and lifecycle on this surface.
@@ -703,6 +723,7 @@ fn message(entry: &Entry, remaining: &mut usize, truncated: &mut bool) -> Option
         role,
         text: visible.to_owned(),
         streaming: entry.streaming,
+        outside_context: context.excludes(entry),
         prefix: None,
         timestamp_ms: entry.time,
         tool_name: tool.map(|t| t.name.clone()),
@@ -712,6 +733,63 @@ fn message(entry: &Entry, remaining: &mut usize, truncated: &mut bool) -> Option
     })
 }
 
+// A watch ends on disconnect. Keep blocking context reads off its event/history
+// loop and coalesce bursts into at most one in-flight and one pending refresh.
+fn watch_context(
+    api: Api,
+    dir: PathBuf,
+) -> (
+    async_channel::Sender<()>,
+    async_channel::Receiver<ContextProjection>,
+) {
+    let (refresh, requests) = async_channel::bounded(1);
+    let (changes, projections) = async_channel::bounded(1);
+    let _ = std::thread::Builder::new()
+        .name("proteus-mobile-context".into())
+        .spawn(move || {
+            let mut supported = false;
+            let mut since = Uuid::nil();
+            let mut due = std::time::Instant::now();
+            while requests.recv_blocking().is_ok() {
+                // Rate-limit even a fast server emitting a burst of usage samples.
+                if let Some(delay) = due.checked_duration_since(std::time::Instant::now()) {
+                    std::thread::sleep(delay);
+                    let _ = requests.try_recv();
+                }
+                if requests.is_closed() {
+                    break;
+                }
+                due = std::time::Instant::now() + Duration::from_millis(500);
+                if !supported {
+                    // Old Core ignores the view query and returns the whole map.
+                    // Never ask it for projection data, even on later samples.
+                    let Ok(usage) = api.context_usage(&dir) else {
+                        continue;
+                    };
+                    let Some(revision) = usage.projection_revision else {
+                        break;
+                    };
+                    supported = true;
+                    if revision == since || requests.is_closed() {
+                        continue;
+                    }
+                }
+                let next = match api.context_projection(&dir, since) {
+                    Ok(Some(next)) => next,
+                    Ok(None) => continue, // Same revision, keep the cached sets.
+                    Err(_) => ContextProjection::default(), // Don't leave stale marks.
+                };
+                if next.revision != since {
+                    since = next.revision;
+                    if changes.send_blocking(next).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+    (refresh, projections)
+}
+
 pub(super) fn follow(
     api: &Api,
     dir: PathBuf,
@@ -719,6 +797,13 @@ pub(super) fn follow(
     updates: Updates,
     tools: &super::details::Watch,
 ) -> Result<(), Error> {
+    use futures_lite::StreamExt;
+    enum Input {
+        Projection(ContextProjection),
+        History(Read),
+        Event(PumpItem),
+    }
+    let (refresh, projections) = watch_context(api.clone(), dir.clone());
     let events = connection::spawn_pump(api.clone(), dir.clone());
     let mut view = View {
         address,
@@ -727,37 +812,44 @@ pub(super) fn follow(
         epoch: Uuid::new_v4(),
         baseline: false,
         tool_stats: None,
+        context: Arc::default(),
+        refresh_context: false,
     };
     // A history query borrows the exact live projection, not a second copy of
     // the transcript. The RPC worker, not this event loop, reads disk pages.
-    loop {
-        let Some(next) = updates.wait(futures_lite::future::or(
-            async { Ok(events.recv().await) },
-            async { Err(tools.requests.recv().await) },
-        )) else {
-            break;
-        };
-        let first = match next {
-            Ok(first) => first,
-            Err(Ok(read)) => {
+    let mut inputs = std::pin::pin!(
+        projections
+            .map(Input::Projection)
+            .or(tools.requests.clone().map(Input::History))
+            .or(events.clone().map(Input::Event))
+    );
+    while let Some(next) = updates.wait(inputs.next()) {
+        let mut changed = false;
+        match next.ok_or(Error::Unavailable)? {
+            Input::History(read) => {
                 let _ = read.reply.send(view.previous(read.cursor));
                 continue;
             }
-            Err(Err(_)) => break,
-        };
-        let mut changed = false;
-        let mut result = Ok(());
-        stream_batch::ready_batch(first.map_err(|_| Error::Unavailable)?, &events).for_each(
-            |item| {
-                if result.is_ok() {
-                    match view.apply(item) {
-                        Ok(visible) => changed |= visible,
-                        Err(err) => result = Err(err),
+            Input::Projection(context) => {
+                view.context = Arc::new(context);
+                changed = true;
+            }
+            Input::Event(first) => {
+                let mut result = Ok(());
+                stream_batch::ready_batch(first, &events).for_each(|item| {
+                    if result.is_ok() {
+                        match view.apply(item) {
+                            Ok(visible) => changed |= visible,
+                            Err(err) => result = Err(err),
+                        }
                     }
+                });
+                result?;
+                if view.baseline && std::mem::take(&mut view.refresh_context) {
+                    let _ = refresh.try_send(());
                 }
-            },
-        );
-        result?;
+            }
+        }
         if changed && view.baseline {
             if !updates.publish(view.snapshot(Some(tools))) {
                 break;
@@ -912,7 +1004,158 @@ mod tests {
             epoch: Uuid::new_v4(),
             baseline: false,
             tool_stats: None,
+            context: Arc::default(),
+            refresh_context: false,
         }
+    }
+
+    #[test]
+    fn context_reads_require_support_coalesce_and_reuse_the_last_revision() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::Instant;
+
+        fn wait<T>(mut read: impl FnMut() -> Option<T>) -> T {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(value) = read() {
+                    return value;
+                }
+                assert!(Instant::now() < deadline, "missing context update");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let api = Api::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "synthetic",
+        );
+        let reply = |query: &str, body: &str| {
+            let (mut socket, _) = wait(|| listener.accept().ok());
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut lines = BufReader::new(&socket).lines().map(Result::unwrap);
+            let request = lines.next().unwrap();
+            assert!(
+                request.starts_with("GET /context?") && request.contains(query),
+                "{request}"
+            );
+            assert!(lines.any(|line| line.is_empty()));
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+
+        let (legacy, _) = watch_context(api.clone(), "/mock".into());
+        legacy.try_send(()).unwrap();
+        reply("view=usage", "{}");
+        wait(|| legacy.is_closed().then_some(()));
+
+        let (refresh, changes) = watch_context(api, "/mock".into());
+        let revision = Uuid::new_v4();
+        refresh.try_send(()).unwrap();
+        reply(
+            "view=usage",
+            &format!(r#"{{"projection_revision":"{revision}"}}"#),
+        );
+        refresh.try_send(()).unwrap();
+        assert!(refresh.try_send(()).unwrap_err().is_full());
+        reply(
+            &format!("view=projection&since={}", Uuid::nil()),
+            &format!(r#"{{"revision":"{revision}","messages":[],"tools":["hidden"]}}"#),
+        );
+        let first = wait(|| changes.try_recv().ok());
+        assert!(first.tools.contains("hidden"));
+        let cached = format!("view=projection&since={revision}");
+        reply(&cached, "null");
+        refresh.try_send(()).unwrap();
+        reply(&cached, "invalid");
+        let reset = wait(|| changes.try_recv().ok());
+        assert!(reset.revision.is_nil() && reset.tools.is_empty());
+    }
+
+    #[test]
+    fn a_new_sample_changes_only_the_matching_assistant_without_exposing_ids() {
+        let mut v = view();
+        let id = Uuid::new_v4();
+        v.session.transcript.replace_snapshot(serde_json::from_value(serde_json::json!([
+            {"role":"user", "message_id":id, "text":"same", "images":[], "streaming":false},
+            {"role":"assistant", "text":"same", "images":[], "streaming":false},
+            {"role":"assistant", "message_id":id, "text":"same", "images":[], "streaming":false},
+            {"role":"system", "text":"Контекст сжат", "images":[], "streaming":false}
+        ])).unwrap());
+        assert!(v.state().messages.iter().all(|m| !m.outside_context));
+        let revision = Uuid::new_v4();
+        v.context = Arc::new(ContextProjection {
+            revision,
+            messages: [id].into(),
+            ..Default::default()
+        });
+        let state = v.state();
+        assert_eq!(
+            state
+                .messages
+                .iter()
+                .map(|m| m.outside_context)
+                .collect::<Vec<_>>(),
+            [false, false, true, false]
+        );
+        let wire = serde_json::to_string(&state).unwrap();
+        assert!(!wire.contains(&id.to_string()) && !wire.contains(&revision.to_string()));
+        v.context = Arc::default();
+        assert!(v.state().messages.iter().all(|m| !m.outside_context));
+    }
+
+    #[test]
+    fn only_paired_manual_receipts_are_hidden_in_live_and_older_rows() {
+        let mut v = view();
+        v.baseline = true;
+        let receipt = "Контекст сжат и сохранён.";
+        let rows = serde_json::from_value(serde_json::json!([
+            {"role":"assistant", "text":receipt, "images":[], "streaming":false},
+            {"role":"system", "text":"Контекст автоматически сжат", "images":[], "streaming":false},
+            {"role":"assistant", "text":receipt, "images":[], "streaming":false},
+            {"role":"system", "text":"Контекст сжат\nprivate summary", "images":[], "streaming":false},
+            {"role":"assistant", "text":receipt, "images":[], "streaming":false,
+             "turn_metrics":{"output_tokens":12,"models":[]}}
+        ])).unwrap();
+        v.session.transcript.replace_snapshot(rows);
+        let cursor = HistoryCursor {
+            watch: Uuid::new_v4(),
+            epoch: v.epoch,
+            before: 5,
+            text_end: None,
+        };
+        let Source::Loaded(older) = v.previous(cursor).unwrap() else {
+            panic!()
+        };
+        assert!(older.older.is_none());
+        for messages in [v.state().messages, older.messages] {
+            assert_eq!(
+                messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+                [
+                    receipt,
+                    "Контекст автоматически сжат",
+                    receipt,
+                    "Контекст сжат"
+                ]
+            );
+            assert_eq!(messages[3].turn.as_ref().unwrap().output_tokens, Some(12));
+        }
+        assert!(matches!(
+            v.previous(HistoryCursor {
+                text_end: Some(2),
+                ..cursor
+            }),
+            Err(Error::Stale)
+        ));
     }
 
     #[test]
@@ -971,9 +1214,15 @@ mod tests {
     #[test]
     fn archived_prefix_keeps_global_id_and_never_includes_reasoning() {
         let text = "д".repeat(TEXT_BUDGET);
+        let id = Uuid::new_v4();
+        let context = ContextProjection {
+            revision: Uuid::new_v4(),
+            messages: [id].into(),
+            ..Default::default()
+        };
         let message = |role: &str| {
             serde_json::from_value(serde_json::json!({
-                "role":role,"text":text,"images":[],"streaming":false
+                "role":role,"text":text,"message_id":id,"images":[],"streaming":false
             }))
             .unwrap()
         };
@@ -996,13 +1245,14 @@ mod tests {
                 base: None,
                 messages: vec![message(role)],
             };
-            archived(page, &at, cursor)
+            archived(page, &at, cursor, &context)
         };
         let page = read("assistant", None).unwrap();
         let m = &page.messages[0];
         assert_eq!(m.id, "saved-14");
         let before = read("assistant", m.prefix.unwrap().text_end).unwrap();
         assert_eq!(before.messages[0].id, m.id);
+        assert!(m.outside_context && before.messages[0].outside_context);
         assert_eq!(before.messages[0].text.clone() + &m.text, text);
         assert!(read("reasoning", Some(8)).is_err());
     }
@@ -1019,6 +1269,11 @@ mod tests {
         });
         let tools = super::super::details::Registry::default();
         let watch = tools.watch("test");
+        v.context = Arc::new(ContextProjection {
+            revision: Uuid::new_v4(),
+            tools: ["t1".into(), "t200".into()].into(),
+            ..Default::default()
+        });
         v.session.transcript.push_user(None, "Start", vec![]);
         for i in 0..225 {
             v.session.transcript.apply_runtime_owned(
@@ -1047,6 +1302,8 @@ mod tests {
             rows = page.messages;
         }
         assert_eq!(rows[0].text, "Start");
+        assert_eq!(rows.iter().filter(|row| row.outside_context).count(), 2);
+        assert!(rows[2].outside_context && rows[201].outside_context);
         assert_eq!(
             rows.iter()
                 .map(|m| &m.id)
@@ -1055,10 +1312,11 @@ mod tests {
             226
         );
         assert!(!serde_json::to_string(&rows).unwrap().contains("secret"));
-        let Source::Archive(at) = v.previous(cursor).unwrap() else {
+        let Source::Archive(at, context) = v.previous(cursor).unwrap() else {
             panic!()
         };
         assert_eq!(at.before, 3);
+        assert!(Arc::ptr_eq(&v.context, &context));
         let msg = |role: &str| {
             serde_json::from_value(
                 serde_json::json!({"role":role,"text":"older","images":[],"streaming":false}),
@@ -1072,12 +1330,12 @@ mod tests {
             base: None,
             messages: vec![msg("user"), msg("reasoning"), msg("assistant")],
         };
-        let older = archived(page.clone(), &at, cursor).unwrap();
+        let older = archived(page.clone(), &at, cursor, &context).unwrap();
         assert_eq!(older.messages.len(), 2);
         assert!(older.older.is_none());
         let mut stale = page;
         stale.revision = "changed".into();
-        assert!(archived(stale, &at, cursor).is_err());
+        assert!(archived(stale, &at, cursor, &context).is_err());
         v.epoch = Uuid::new_v4();
         assert!(v.previous(cursor).is_err());
     }
@@ -1153,9 +1411,15 @@ mod tests {
                 },
             );
         }
+        v.context = Arc::new(ContextProjection {
+            revision: Uuid::new_v4(),
+            tools: ["private-child".into()].into(),
+            ..Default::default()
+        });
         let state = v.state();
         let rows = &state.messages;
         assert_eq!(rows.len(), 3);
+        assert!(!rows[0].outside_context && !rows[1].outside_context && rows[2].outside_context);
         let layout = |n: usize| rows[n].tool_layout.as_ref().unwrap();
         assert_eq!(layout(0).chain.as_ref(), Some(&rows[0].id));
         assert_eq!(layout(2).chain, layout(0).chain);
@@ -1427,7 +1691,9 @@ mod tests {
             })))
         };
         assert!(view.apply(snapshot(2, "Ответ", Some(1))).unwrap());
+        assert!(std::mem::take(&mut view.refresh_context));
         assert!(!view.apply(snapshot(1, "Старый текст", None)).unwrap());
+        assert!(!view.refresh_context);
         let state = view.state();
         assert!(state.truncated);
         assert_eq!(state.messages.len(), 2);

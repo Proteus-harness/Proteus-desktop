@@ -78,6 +78,7 @@ impl Turn {
                 id: "1".into(),
                 role: Role::User,
                 text: "Проба".into(),
+                outside_context: false,
                 timestamp_ms: None,
                 tool_name: None,
                 tool_status: None,
@@ -89,6 +90,7 @@ impl Turn {
             messages.push(Message {
                 id: "2".into(),
                 role: Role::Assistant,
+                outside_context: !active,
                 timestamp_ms: None,
                 tool_name: None,
                 tool_status: None,
@@ -113,6 +115,7 @@ impl Turn {
         if self.queued {
             messages.push(Message {
                 id: "queued-3".into(),
+                outside_context: false,
                 role: Role::User,
                 text: if active {
                     "В очереди · Далее"
@@ -159,6 +162,7 @@ impl Backend for Fixture {
         let messages = (start..cursor.before)
             .map(|i| Message {
                 id: format!("saved-{i}"),
+                outside_context: i == 1,
                 role: if i == 0 { Role::User } else { Role::Tool },
                 text: if i == 0 {
                     "Начало чата".into()
@@ -496,6 +500,22 @@ async fn viewer_count(fixture: &Fixture, expected: usize) {
     .unwrap();
 }
 
+#[test]
+fn outside_context_is_an_optional_display_hint() {
+    let legacy = json!({"id":"1", "role":"assistant", "text":"answer", "streaming":false});
+    let mut message: Message = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(!message.outside_context);
+    assert_eq!(serde_json::to_value(&message).unwrap(), legacy);
+    message.outside_context = true;
+    let marked = serde_json::to_value(&message).unwrap();
+    assert_eq!(marked["outside_context"], true);
+    assert!(
+        serde_json::from_value::<Message>(marked)
+            .unwrap()
+            .outside_context
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     let client = local().await;
@@ -536,15 +556,26 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     let state = next_state(&mut stream).await;
     assert_eq!(state["requests"].as_array().unwrap().len(), 2);
     assert_eq!(state["messages"][1]["streaming"], true);
+    assert!(state["messages"][1].get("outside_context").is_none());
+    let history = rpc(
+        &peer,
+        json!({"op":"history", "chat":CHAT, "cursor":state["older"]}),
+    )
+    .await;
+    assert_eq!(history["page"]["messages"][0]["outside_context"], true);
+    assert!(
+        history["page"]["messages"][1]
+            .get("outside_context")
+            .is_none()
+    );
     assert_eq!(rpc(&peer, task.clone()).await["type"], "ok");
     task["text"] = "Другое".into();
     assert_eq!(rpc(&peer, task).await["code"], "invalid");
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
     assert_eq!(rpc(&peer, json!({"op":"cancel","id":"a771666e-8157-4458-9cfb-68d127a18545","chat":CHAT,"run_id":"turn"})).await["type"], "ok");
-    assert_eq!(
-        next_state(&mut stream).await["messages"][1]["text"],
-        "Остановлено"
-    );
+    let stopped = next_state(&mut stream).await;
+    assert_eq!(stopped["messages"][1]["text"], "Остановлено");
+    assert_eq!(stopped["messages"][1]["outside_context"], true);
     stream.stop(0u32.into()).unwrap();
     viewer_count(&fixture, 0).await;
     assert_eq!(service.status().devices[0].route, Route::Direct);

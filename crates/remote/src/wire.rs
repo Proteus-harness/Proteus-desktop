@@ -87,6 +87,9 @@ pub struct Message {
     pub role: Role,
     pub text: String,
     pub streaming: bool,
+    /// Core excluded this row from the last model request. A display hint only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_context: bool,
     /// Older clients see the original bounded suffix and ignore this capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<HistoryCursor>,

@@ -2,6 +2,8 @@
 //! the common GPUI surface; platform input and interaction stay with callers.
 use gpui_kit::{Div, ElementId, Hsla, InteractiveElement, Stateful, Styled, div, px, relative};
 
+pub(crate) const OUTSIDE_CONTEXT_OPACITY: f32 = 0.65;
+
 pub(crate) fn user_surface(
     id: ElementId,
     background: Hsla,

@@ -194,12 +194,12 @@ impl Backend for Chats {
         let (dir, _) = self.resolve(chat)?;
         match self.tools.history(chat, cursor)? {
             projection::Source::Loaded(page) => Ok(page),
-            projection::Source::Archive(at) => {
+            projection::Source::Archive(at, context) => {
                 let page = self
                     .api
                     .mobile_archive_page(&dir, &at)
                     .map_err(|_| Error::Unavailable)?;
-                projection::archived(page, &at, cursor)
+                projection::archived(page, &at, cursor, &context)
             }
         }
     }
