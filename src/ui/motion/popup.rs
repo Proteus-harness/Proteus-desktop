@@ -30,7 +30,6 @@ pub(in crate::ui) fn popup_inner_width(window: &Window) -> Pixels {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Effect {
     Reveal,
-    Float,
     Fade,
     None,
 }
@@ -59,14 +58,6 @@ pub(in crate::ui) struct PopupFrame {
 }
 
 impl PopupFrame {
-    /// Widget and selector surfaces enter at their full size.
-    pub fn floating(mut self) -> Self {
-        if self.effect == Effect::Reveal {
-            self.effect = Effect::Float;
-        }
-        self
-    }
-
     /// Change visibility without moving the surface or clipping its content.
     pub fn fade(mut self) -> Self {
         if self.effect != Effect::None {
@@ -285,10 +276,6 @@ pub(in crate::ui) fn popup(
 ) -> AnyElement {
     let id = id.into();
     let fixed = (!frame.open).then(|| frame.position.get()).flatten();
-    let position = frame.position.get();
-    let resolved_placement = position
-        .and_then(|position| position.placement)
-        .unwrap_or(frame.placement);
     let surface = crate::ui::kit::popup_surface(cx)
         .when_some(frame.border_color, |surface, color| {
             surface.border_color(color)
@@ -326,14 +313,6 @@ pub(in crate::ui) fn popup(
                 PopupOrigin::Anchor(frame.anchor)
             },
             surface.into_any_element(),
-        )
-        .into_any_element(),
-        Effect::Float => Appearance::floating(
-            id,
-            frame.progress,
-            surface,
-            frame.position.clone(),
-            resolved_placement,
         )
         .into_any_element(),
         Effect::Fade => surface.opacity(frame.progress).into_any_element(),
@@ -381,10 +360,10 @@ mod tests {
     use std::time::Duration;
 
     #[::core::prelude::v1::test]
-    fn floating_popup_keeps_the_motion_preference() {
+    fn selectors_fade_in_place_unless_motion_is_disabled() {
         let now = Instant::now();
-        for (effect, floating) in [
-            (Effect::Reveal, Effect::Float),
+        for (effect, expected) in [
+            (Effect::Reveal, Effect::Fade),
             (Effect::Fade, Effect::Fade),
             (Effect::None, Effect::None),
         ] {
@@ -392,7 +371,7 @@ mod tests {
             popup.show_at((), now);
             let frame = popup.frame_at(now, effect).unwrap();
             assert_eq!(frame.effect, effect);
-            assert_eq!(frame.floating().effect, floating);
+            assert_eq!(frame.fade().effect, expected);
         }
     }
 
@@ -401,20 +380,20 @@ mod tests {
         let now = Instant::now();
         let mut popup = Popup::default();
         popup.show_at("menu", now);
-        assert_eq!(popup.frame_at(now, Effect::Float).unwrap().progress, 0.);
+        assert_eq!(popup.frame_at(now, Effect::Fade).unwrap().progress, 0.);
         let middle = now + SLOW / 2;
-        let progress = popup.frame_at(middle, Effect::Float).unwrap().progress;
+        let progress = popup.frame_at(middle, Effect::Fade).unwrap().progress;
         assert!(progress > 0. && progress < 1.);
         assert!(popup.close_at(middle));
         assert!(!popup.is_open());
         assert_eq!(popup.current(), None);
         assert_eq!(popup.value(), Some(&"menu"));
         assert_eq!(
-            popup.frame_at(middle, Effect::Float).unwrap().progress,
+            popup.frame_at(middle, Effect::Fade).unwrap().progress,
             progress
         );
         assert!(!popup.close_at(middle + Duration::from_millis(10)));
-        assert!(popup.frame_at(middle + SLOW, Effect::Float).is_none());
+        assert!(popup.frame_at(middle + SLOW, Effect::Fade).is_none());
         assert_eq!(popup.value(), None);
     }
 
@@ -425,15 +404,15 @@ mod tests {
         let old = popup.show_at("old", now);
         popup.close_at(now + SLOW);
         let again = now + SLOW + SLOW / 2;
-        let progress = popup.frame_at(again, Effect::Float).unwrap().progress;
+        let progress = popup.frame_at(again, Effect::Fade).unwrap().progress;
         let new = popup.show_at("new", again);
         assert_ne!(new, old);
         assert!(!popup.close_if(old));
         assert_eq!(
-            popup.frame_at(again, Effect::Float).unwrap().progress,
+            popup.frame_at(again, Effect::Fade).unwrap().progress,
             progress
         );
-        let complete = popup.frame_at(again + SLOW * 2, Effect::Float).unwrap();
+        let complete = popup.frame_at(again + SLOW * 2, Effect::Fade).unwrap();
         assert_eq!(complete.progress, 1.);
         assert!(complete.open);
         assert_eq!(popup.current(), Some(&"new"));
@@ -463,7 +442,7 @@ mod tests {
         );
         assert_eq!(
             popup
-                .frame_at(now + SLOW / 2, Effect::Float)
+                .frame_at(now + SLOW / 2, Effect::Fade)
                 .unwrap()
                 .progress,
             1.
@@ -480,7 +459,7 @@ mod tests {
         let mut popup = Popup::default();
         popup.show_at(1, now);
         popup.update_anchor(a);
-        let open = popup.frame_at(now + SLOW, Effect::Float).unwrap();
+        let open = popup.frame_at(now + SLOW, Effect::Fade).unwrap();
         let resolved = ResolvedPosition {
             bounds: a,
             placement: Some(Placement::Top),
@@ -488,12 +467,12 @@ mod tests {
         open.position.set(Some(resolved));
         popup.close_at(now + SLOW);
         popup.update_anchor(b);
-        let closing = popup.frame_at(now + SLOW, Effect::Float).unwrap();
+        let closing = popup.frame_at(now + SLOW, Effect::Fade).unwrap();
         assert_eq!(closing.anchor, a);
         assert_eq!(closing.position.get(), Some(resolved));
         popup.show_at(2, now + SLOW);
         popup.update_anchor(b);
-        let reopened = popup.frame_at(now + SLOW, Effect::Float).unwrap();
+        let reopened = popup.frame_at(now + SLOW, Effect::Fade).unwrap();
         assert_eq!(reopened.anchor, b);
         assert!(reopened.position.get().is_none());
         open.position.set(Some(resolved));
@@ -529,11 +508,11 @@ mod tests {
         let mut popup = Popup::default();
         popup.show_at(1, now);
         popup.close_at(now);
-        assert!(popup.frame_at(now, Effect::Float).is_none());
+        assert!(popup.frame_at(now, Effect::Fade).is_none());
         let old = popup.show_at(2, now);
         popup.clear();
         assert!(!popup.close_if(old));
         assert!(popup.value().is_none());
-        assert!(popup.frame_at(now, Effect::Float).is_none());
+        assert!(popup.frame_at(now, Effect::Fade).is_none());
     }
 }

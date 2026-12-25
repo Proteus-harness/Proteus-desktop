@@ -23,7 +23,7 @@ mod catalog;
 mod picker;
 mod visual;
 
-use picker::config_selector;
+use picker::ConfigSelector;
 use visual::Action;
 
 pub(in crate::ui) type OpenAgent = Rc<dyn Fn(Option<PathBuf>, &mut Window, &mut App)>;
@@ -62,7 +62,10 @@ pub(in crate::ui) fn controls(
 
     let agent_file = kit::settings_row(
         file_label(agent, "По умолчанию"),
-        config_selector(agent.cloned(), open_agent, cx),
+        ConfigSelector {
+            current: agent.cloned(),
+            pick: open_agent,
+        },
         kit::RowFit::Fixed,
     );
     let visual_name = file_name(selected.map(PathBuf::as_path), "Встроенное");

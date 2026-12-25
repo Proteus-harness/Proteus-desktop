@@ -43,7 +43,7 @@ pub(crate) struct ContextMenu {
     right_click_filter: Option<RightClickFilter>,
     at_pointer: bool,
     settings_selector: bool,
-    floating: bool,
+    selector: bool,
     align_end: bool,
     widget_placement: Option<Placement>,
 }
@@ -87,6 +87,9 @@ impl ContextMenu {
         trigger: Trigger,
         build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) -> Self {
+        // Menus with a caret are selectors. Never reveal them as a growing
+        // strip: that moves/clips the choices while the pointer is already there.
+        let selector = matches!(trigger, Trigger::Button(_, true) | Trigger::Split(..));
         Self {
             id,
             trigger,
@@ -95,7 +98,7 @@ impl ContextMenu {
             right_click_filter: None,
             at_pointer: false,
             settings_selector: false,
-            floating: false,
+            selector,
             align_end: false,
             widget_placement: None,
         }
@@ -108,8 +111,9 @@ impl ContextMenu {
         self
     }
 
-    pub(crate) fn floating(mut self) -> Self {
-        self.floating = true;
+    /// A selector without a visible caret (e.g. the compact Codex controls).
+    pub(crate) fn selector(mut self) -> Self {
+        self.selector = true;
         self
     }
 
@@ -291,10 +295,8 @@ impl RenderOnce for ContextMenu {
             frame
                 .widget_panel(placement)
                 .border_color(super::kit::settings_selector_border(cx))
-        } else if contextual {
+        } else if contextual || self.selector {
             frame.fade()
-        } else if self.floating {
-            frame.floating()
         } else {
             frame
         };

@@ -158,7 +158,7 @@ impl Chat {
                 })
             },
         )
-        .floating();
+        .selector();
         let models = binding.models.clone();
         let selected = binding.effort.clone();
         let chat = cx.weak_entity();
@@ -211,7 +211,7 @@ impl Chat {
                 })
             },
         )
-        .floating();
+        .selector();
         let pending = self.render_codex_requests(window, cx);
         let error = self.session.link_error.clone();
         let plan = self

@@ -2,8 +2,7 @@
 //! The catalog is prepared only while its popover is open. The shared Picker
 //! owns search, keyboard navigation and virtualization; choosing is explicit.
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::Popover;
+use crate::ui::settings::picker_menu::{PickerMenu, PickerOwner};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -14,53 +13,59 @@ use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::picker::{Choice, Picker};
-use crate::ui::prefs;
 use crate::ui::tip::Tip as _;
+use crate::ui::{motion, prefs};
 
-pub(in crate::ui) fn config_selector(
-    current: Option<PathBuf>,
-    pick: OpenAgent,
-    cx: &App,
-) -> Popover {
-    Popover::new("config-choose")
-        .anchor(Anchor::TopRight)
-        .offset(px(4.))
-        .trigger(
-            kit::button("config-open-agent")
+#[derive(IntoElement, Clone)]
+pub(super) struct ConfigSelector {
+    pub(super) current: Option<PathBuf>,
+    pub(super) pick: OpenAgent,
+}
+
+impl RenderOnce for ConfigSelector {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let control = window.use_keyed_state("config-choose", cx, |_, cx| ConfigControl {
+            menu: PickerMenu::new(cx),
+            selector: self.clone(),
+        });
+        control.update(cx, |this, cx| {
+            this.selector = self;
+            let root = div().id("config-trigger").relative();
+            let button = kit::button("config-open-agent")
                 .settings_selector(cx)
                 .small()
-                .icon(Lucide::ChevronDown)
-                .faded_label("Сменить"),
-        )
-        .content(move |_, window, cx| {
-            let popup = cx.weak_entity();
-            let picker = window.use_keyed_state("config-choices", cx, |window, cx| {
-                let owner = popup.clone();
-                let picker = ConfigPicker::new(current, window, cx, move |path, window, cx| {
-                    let _ = owner.update(cx, |popup, cx| popup.dismiss(window, cx));
-                    window.refresh();
-                    pick(path, window, cx);
-                });
-                let focus = picker.picker.read(cx).search_focus(cx);
-                window.defer(cx, move |window, cx| {
-                    if popup
-                        .read_with(cx, |popup, _| popup.is_open())
-                        .unwrap_or(false)
-                    {
-                        focus.focus(window, cx);
-                    }
-                });
-                picker
-            });
-            let width = prefs::scaled(440.)
-                .to_pixels(window.rem_size())
-                .min((window.viewport_size().width - px(16.)).max(px(0.)));
-            kit::popup_surface(cx)
-                .border_color(kit::settings_selector_border(cx))
-                .w(width)
-                .p_2()
-                .child(picker)
+                .faded_label("Сменить");
+            this.render_menu(root, button, 440., window, cx)
         })
+    }
+}
+
+struct ConfigControl {
+    menu: PickerMenu,
+    selector: ConfigSelector,
+}
+
+impl PickerOwner for ConfigControl {
+    fn menu(&mut self) -> &mut PickerMenu {
+        &mut self.menu
+    }
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.weak_entity();
+        let current = self.selector.current.clone();
+        let pick = self.selector.pick.clone();
+        let content = cx.new(|cx| {
+            ConfigPicker::new(current, window, cx, move |path, window, cx| {
+                if owner.update(cx, |this, cx| this.close(window, cx)).is_ok() {
+                    pick(path, window, cx);
+                }
+            })
+        });
+        let picker = content.read(cx).picker.read(cx);
+        let search = picker.search_focus(cx);
+        let focus = cx.focus_handle();
+        search.focus(window, cx);
+        self.menu.show(content.into(), focus, search, cx);
+    }
 }
 
 /// Once ordered and indexed for search, a row only needs its face and its selection target.
@@ -115,6 +120,11 @@ impl ConfigPicker {
                     }))
                     .tip_text(row.path.display().to_string())
                     .into_any_element()
+            })
+            .height_limit(|window| {
+                (motion::popup_inner_height(window)
+                    - prefs::scaled(96.).to_pixels(window.rem_size()))
+                .max(px(0.))
             })
             .search_label("Поиск конфигов")
         });

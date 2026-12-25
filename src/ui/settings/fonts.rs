@@ -2,7 +2,7 @@
 //! Font selectors reuse the application's searchable picker and reversible
 //! popup. The installed-family inventory is collected once at startup.
 
-use std::{cell::Cell, rc::Rc};
+use super::picker_menu::{PickerMenu, PickerOwner};
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -12,8 +12,6 @@ use crate::preferences::{FontPreferences, Preferences};
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::picker::{Choice, Picker};
 use crate::ui::{fade, kit, motion, prefs, theme};
-
-type FontPicker = Picker<Option<SharedString>>;
 
 #[derive(Clone, Copy)]
 enum Target {
@@ -147,18 +145,9 @@ fn choices(
     options
 }
 
-#[derive(Clone)]
-struct FontPopup {
-    picker: Entity<FontPicker>,
-    focus: FocusHandle,
-}
-
 struct FontControl {
     target: Target,
-    focus: FocusHandle,
-    popup: motion::Popup<FontPopup>,
-    bounds: Rc<Cell<Bounds<Pixels>>>,
-    pressed_open: bool,
+    menu: PickerMenu,
 }
 
 struct FontChanged;
@@ -168,28 +157,17 @@ impl FontControl {
     fn new(target: Target, cx: &mut Context<Self>) -> Self {
         Self {
             target,
-            focus: cx.focus_handle(),
-            popup: motion::Popup::default(),
-            bounds: Rc::default(),
-            pressed_open: false,
+            menu: PickerMenu::new(cx),
         }
     }
+}
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(popup) = self.popup.current().cloned() else {
-            return;
-        };
-        self.popup.close();
-        motion::restore_focus(&popup.focus, Some(self.focus.clone()), window, cx);
-        cx.notify();
+impl PickerOwner for FontControl {
+    fn menu(&mut self) -> &mut PickerMenu {
+        &mut self.menu
     }
 
-    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pressed_open = std::mem::take(&mut self.pressed_open);
-        if self.popup.is_open() || (pressed_open && !window.last_input_was_keyboard()) {
-            self.close(window, cx);
-            return;
-        }
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = choices(
             theme::installed(cx),
             self.target.value(&prefs::visual(cx).fonts),
@@ -235,8 +213,8 @@ impl FontControl {
         });
         let focus = picker.read(cx).focus(cx);
         focus.focus(window, cx);
-        self.popup.show(FontPopup { picker, focus });
-        cx.notify();
+        let search = picker.read(cx).search_focus(cx);
+        self.menu.show(picker.into(), focus, search, cx);
     }
 }
 
@@ -255,130 +233,29 @@ impl Render for FontControl {
             .text_system()
             .shape_line(value.clone(), font_size, &[style.to_run(value.len())], None)
             .width();
-        let measured = self.bounds.clone();
-        let open = self.popup.is_open();
         let root = div()
             .id("font-selector")
             .relative()
             .min_w_0()
             .max_w_full()
-            .w(width + prefs::scaled(32.).to_pixels(window.rem_size()))
-            .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                if event.button == MouseButton::Left {
-                    this.pressed_open = open;
-                }
-            }))
-            .child(
-                kit::button("font-trigger")
-                    .settings_selector(cx)
-                    .open(open)
-                    .track_focus(&self.focus)
-                    .small()
-                    .faded_label(value)
-                    .render_label(move |label, clipped, _, _| {
-                        div()
-                            .text_sm()
-                            .min_w_0()
-                            .when_some(family.clone(), |label, family| label.font_family(family))
-                            .child(fade::faded(label).report_clipping(clipped))
-                            .into_any_element()
-                    })
-                    .accessibility_label(self.target.label())
-                    .px_1p5()
+            .w(width + prefs::scaled(32.).to_pixels(window.rem_size()));
+        let button = kit::button("font-trigger")
+            .settings_selector(cx)
+            .small()
+            .faded_label(value)
+            .render_label(move |label, clipped, _, _| {
+                div()
+                    .text_sm()
                     .min_w_0()
-                    .w_full()
-                    .child(motion::menu_chevron(
-                        "font-caret",
-                        open,
-                        cx.theme().muted_foreground,
-                        motion::moves(cx),
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.toggle(window, cx);
-                    })),
-            )
-            .child(
-                canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            );
-        let Some(frame) = self.popup.frame(self.bounds.get(), window, cx) else {
-            return root;
-        };
-        let popup = self.popup.value().unwrap().clone();
-        let focus = popup.focus.clone();
-        let generation = self.popup.generation();
-        let trigger = self.bounds.clone();
-        let owner = cx.weak_entity();
-        let room = window.viewport_size();
-        let width = prefs::scaled(300.)
-            .to_pixels(window.rem_size())
-            .min((room.width - prefs::scaled(16.).to_pixels(window.rem_size())).max(px(0.)));
-        let body = v_flex()
-            .relative()
-            .id("font-popup")
-            .track_focus(&focus)
-            .w(width)
-            .p_1p5()
-            .child(popup.picker)
-            .when(frame.open, |body| {
-                body.on_action(cx.listener(
-                    |this, _: &crate::ui::FocusSettingsSearch, window, cx| {
-                        if let Some(popup) = this.popup.current() {
-                            popup.picker.read(cx).search_focus(cx).focus(window, cx);
-                            window.refresh();
-                        }
-                        cx.stop_propagation();
-                    },
-                ))
-                .on_action(
-                    cx.listener(|this, _: &crate::ui::DismissSettings, window, cx| {
-                        this.close(window, cx);
-                        cx.stop_propagation();
-                    }),
-                )
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "tab" {
-                        if let Some(popup) = this.popup.current() {
-                            kit::cycle_focus(
-                                &popup.focus,
-                                !event.keystroke.modifiers.shift,
-                                window,
-                                cx,
-                            );
-                        }
-                        cx.stop_propagation();
-                    }
-                }))
-                .on_mouse_down_out(move |event, window, cx| {
-                    if !trigger.get().contains(&event.position) {
-                        let owner = owner.clone();
-                        window.defer(cx, move |window, cx| {
-                            let _ = owner.update(cx, |this, cx| {
-                                if this.popup.is_current(generation) {
-                                    this.close(window, cx);
-                                }
-                            });
-                        });
-                    }
-                })
-            });
-        let body = if frame.open {
-            body.focus_trap("font-popup-trap", &focus)
-                .into_any_element()
-        } else {
-            body.into_any_element()
-        };
-        root.child(motion::popup(
-            body,
-            "font-popup-motion",
-            frame
-                .floating()
-                .align_end()
-                .border_color(kit::settings_selector_border(cx)),
-            cx,
-        ))
+                    .when_some(family.clone(), |label, family| label.font_family(family))
+                    .child(fade::faded(label).report_clipping(clipped))
+                    .into_any_element()
+            })
+            .accessibility_label(self.target.label())
+            .px_1p5()
+            .min_w_0()
+            .w_full();
+        self.render_menu(root, button, 300., window, cx)
     }
 }
 

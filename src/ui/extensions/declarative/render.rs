@@ -243,7 +243,6 @@ impl DeclarativeView {
                             })
                     },
                 )
-                .floating()
                 .when(self.settings_page(), |menu| menu.settings_selector())
                 .min_w_0()
                 .max_w_full()

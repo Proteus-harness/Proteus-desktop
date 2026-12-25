@@ -31,6 +31,7 @@ mod nav;
 mod packages;
 mod params;
 mod phone;
+mod picker_menu;
 mod provider_auth;
 mod provider_creation;
 mod providers;
