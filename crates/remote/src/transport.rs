@@ -235,6 +235,24 @@ impl Host {
                 })
                 .await
             }
+            Request::Child {
+                chat,
+                watch,
+                id,
+                before,
+            } if valid_id(&chat) && !watch.is_nil() && !id.is_nil() && before != Some(0) => {
+                self.query(send, &permit, move |backend| {
+                    let page = backend.child(&chat, watch, id, before)?;
+                    Ok(Reply::Child {
+                        chat,
+                        watch,
+                        id,
+                        before,
+                        page,
+                    })
+                })
+                .await
+            }
             Request::ToolDetail { chat, watch, row }
                 if valid_id(&chat) && valid_id(&row) && !watch.is_nil() =>
             {

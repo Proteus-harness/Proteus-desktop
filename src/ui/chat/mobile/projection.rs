@@ -12,14 +12,15 @@ use super::super::{
     stamp::{TurnEnd, compact_receipt, turn_end},
     stream_batch::{self, BatchItem},
 };
-use super::Address;
+use super::{Address, children};
 use crate::{
     api::{Api, ContextProjection},
     connection::{self, PumpItem},
+    context_usage::ContextUsage,
     transcript::{Change, Entry, Role as LocalRole},
 };
 use proteus_contracts::app_protocol::{AppTranscriptCursor, AppTranscriptPage};
-use proteus_remote::{HistoryCursor, HistoryPage};
+use proteus_remote::{ChildPage, HistoryCursor, HistoryPage};
 use uuid::Uuid;
 
 // Full replacement states allow a phone to recover after missing any number of
@@ -120,6 +121,7 @@ struct View {
     tool_stats: Option<ToolCountsCache>,
     context: Arc<ContextProjection>,
     refresh_context: bool,
+    live_usage: Option<proteus_remote::TurnInfo>,
 }
 
 impl View {
@@ -142,6 +144,13 @@ impl View {
                 if self.history != snapshot.history || !previous.same_stream {
                     self.epoch = Uuid::new_v4();
                 }
+                if !previous.same_stream
+                    || session.root_thread != snapshot.root_thread_id
+                    || session.execution.active.as_ref().map(|run| &run.run_id)
+                        != snapshot.execution.active.as_ref().map(|run| &run.run_id)
+                {
+                    self.live_usage = None;
+                }
                 self.history = snapshot.history.clone();
                 session.apply_tail_snapshot(*snapshot, previous);
                 self.baseline = true;
@@ -155,14 +164,39 @@ impl View {
             }
             AppServerEvent::ExecutionUpdated { execution } => {
                 self.refresh_context |= session.running() && execution.active.is_none();
+                if session.execution.active.as_ref().map(|run| &run.run_id)
+                    != execution.active.as_ref().map(|run| &run.run_id)
+                {
+                    self.live_usage = None;
+                }
                 session.execution = execution;
             }
             AppServerEvent::Runtime { envelope } => {
                 session.runtime_feedback(&envelope);
-                self.refresh_context |= matches!(envelope.event, Event::TokenUsageUpdated { .. })
+                if let Event::TokenUsageUpdated { usage } = &envelope.event
                     && session
                         .root_thread
-                        .is_none_or(|root| root == envelope.thread_id);
+                        .is_none_or(|root| root == envelope.thread_id)
+                {
+                    self.refresh_context = true;
+                    session.context = Some(ContextUsage::from_event(usage));
+                    // The execution lifecycle brackets the run. Turn IDs are
+                    // not run IDs, and estimates aren't provider counts.
+                    if session.execution.active.is_some()
+                        && let Some(actual) = &usage.actual
+                    {
+                        let model = usage.model.model.trim();
+                        self.live_usage = Some(proteus_remote::TurnInfo {
+                            input_tokens: Some(actual.input_tokens.into()),
+                            cached_input_tokens: actual.cached_input_tokens.map(u64::from),
+                            output_tokens: Some(actual.output_tokens.into()),
+                            tps: None,
+                            model: model[..model.floor_char_boundary(256.min(model.len()))]
+                                .to_owned(),
+                        });
+                    }
+                    return Ok(true);
+                }
                 let change = session
                     .transcript
                     .apply_runtime_owned(envelope.thread_id, envelope.event);
@@ -214,7 +248,8 @@ impl View {
         if end > entries.len() {
             return Err(Error::Stale);
         }
-        older_page(entries, end, cursor, false, &self.context).map(Source::Loaded)
+        let (page, offers) = older_page(entries, end, cursor, false, &self.context)?;
+        Ok(Source::Loaded(page, offers))
     }
 
     #[cfg(test)]
@@ -227,6 +262,12 @@ impl View {
         let mut state = State {
             chat: self.address.id.clone(),
             title: self.address.title.clone(),
+            context: session.context.map(|c| proteus_remote::ContextUsage {
+                used: c.used,
+                max: c.max,
+                trigger: c.trigger,
+            }),
+            live_usage: self.live_usage.clone(),
             run_id: session
                 .execution
                 .active
@@ -279,6 +320,7 @@ impl View {
                     streaming: false,
                     outside_context: false,
                     prefix: None,
+                    child: None,
                     timestamp_ms: None,
                     tool_name: None,
                     tool_status: None,
@@ -365,7 +407,7 @@ pub(super) struct Read {
     pub reply: std::sync::mpsc::SyncSender<Result<Source, Error>>,
 }
 pub(super) enum Source {
-    Loaded(HistoryPage),
+    Loaded(HistoryPage, Vec<children::Offer>),
     Archive(AppTranscriptCursor, Arc<ContextProjection>),
 }
 
@@ -374,7 +416,7 @@ pub(super) fn archived(
     at: &AppTranscriptCursor,
     cursor: HistoryCursor,
     context: &ContextProjection,
-) -> Result<HistoryPage, Error> {
+) -> Result<(HistoryPage, Vec<children::Offer>), Error> {
     if !super::super::history::page_matches(at, &page)
         || at.before != cursor.before
         || page.total < at.before
@@ -416,7 +458,7 @@ fn older_page(
     cursor: HistoryCursor,
     archive: bool,
     context: &ContextProjection,
-) -> Result<HistoryPage, Error> {
+) -> Result<(HistoryPage, Vec<children::Offer>), Error> {
     if end == 0 || end > entries.len() || cursor.before < end {
         return Err(Error::Stale);
     }
@@ -440,12 +482,59 @@ fn older_page(
             text_end: Some(stop - chunk.len()),
             ..cursor
         });
-        return Ok(HistoryPage {
-            messages: vec![msg],
-            older: None,
-            clipped: partial,
-        });
+        return Ok((
+            HistoryPage {
+                messages: vec![msg],
+                older: None,
+                clipped: partial,
+            },
+            vec![],
+        ));
     }
+    let (page, offers) = row_page(entries, end, cursor.before, archive, Some(cursor), context);
+    Ok((
+        HistoryPage {
+            messages: page.messages,
+            older: page.older.map(|before| HistoryCursor { before, ..cursor }),
+            clipped: page.clipped,
+        },
+        offers,
+    ))
+}
+
+pub(super) fn child_page(
+    page: AppTranscriptPage,
+    at: Option<&AppTranscriptCursor>,
+) -> Result<(ChildPage, Vec<children::Offer>), Error> {
+    let before = at.map_or(page.total, |at| at.before);
+    if page.start.checked_add(page.messages.len()) != Some(before)
+        || (before > 0 && page.messages.is_empty())
+        || at.is_some_and(|at| !super::super::history::page_matches(at, &page))
+    {
+        return Err(Error::Stale);
+    }
+    let mut transcript = crate::transcript::Transcript::default();
+    transcript.replace_snapshot(page.messages);
+    let entries = transcript.entries();
+    // No parent context marks, detail handles or parent text cursors on children.
+    Ok(row_page(
+        entries,
+        entries.len(),
+        before,
+        true,
+        None,
+        &ContextProjection::default(),
+    ))
+}
+
+fn row_page(
+    entries: &[Entry],
+    end: usize,
+    before: usize,
+    archive: bool,
+    cursor: Option<HistoryCursor>,
+    context: &ContextProjection,
+) -> (ChildPage, Vec<children::Offer>) {
     let mut remaining = TEXT_BUDGET;
     let mut clipped = false;
     let mut messages = Vec::new();
@@ -467,7 +556,7 @@ fn older_page(
         }
         first = index;
         remaining = bytes;
-        if short {
+        if short && let Some(cursor) = cursor {
             // Only the newest visible row can consume a full page by itself.
             mark_prefix(
                 row,
@@ -489,7 +578,7 @@ fn older_page(
     indices.reverse();
     project_details(entries, &indices, &mut messages, None, None);
     if archive {
-        let base = cursor.before - end;
+        let base = before - end;
         for (&index, msg) in indices.iter().zip(&mut messages) {
             msg.id = format!("saved-{}", base + index);
             if let Some(layout) = &mut msg.tool_layout {
@@ -509,12 +598,17 @@ fn older_page(
             }
         }
     }
-    let before = cursor.before - (end - first);
-    Ok(HistoryPage {
-        messages,
-        older: (before > 0).then_some(HistoryCursor { before, ..cursor }),
-        clipped,
-    })
+    let before = before - (end - first);
+    let offers = children::offers(entries, &indices, &messages);
+    (
+        ChildPage {
+            messages,
+            older: (before > 0).then_some(before),
+            active: false,
+            clipped,
+        },
+        offers,
+    )
 }
 
 fn turn_info(end: &TurnEnd) -> proteus_remote::TurnInfo {
@@ -681,7 +775,7 @@ fn message(
     remaining: &mut usize,
     truncated: &mut bool,
 ) -> Option<Message> {
-    if compact_receipt(entries, index) {
+    if entries[index].role == LocalRole::Reasoning || compact_receipt(entries, index) {
         return None;
     }
     let entry = &entries[index];
@@ -725,12 +819,18 @@ fn message(
         streaming: entry.streaming,
         outside_context: context.excludes(entry),
         prefix: None,
+        child: None,
         timestamp_ms: entry.time,
         tool_name: tool.map(|t| t.name.clone()),
         tool_status: tool.map(|t| t.status.clone()),
         tool_layout: None,
         turn: None,
     })
+}
+
+enum ContextUpdate {
+    Usage(ContextUsage),
+    Projection(ContextProjection),
 }
 
 // A watch ends on disconnect. Keep blocking context reads off its event/history
@@ -740,7 +840,7 @@ fn watch_context(
     dir: PathBuf,
 ) -> (
     async_channel::Sender<()>,
-    async_channel::Receiver<ContextProjection>,
+    async_channel::Receiver<ContextUpdate>,
 ) {
     let (refresh, requests) = async_channel::bounded(1);
     let (changes, projections) = async_channel::bounded(1);
@@ -766,6 +866,17 @@ fn watch_context(
                     let Ok(usage) = api.context_usage(&dir) else {
                         continue;
                     };
+                    // Reuse the existing capability read, even for an older
+                    // Core that has no row projection endpoint.
+                    if let Some(sample) = usage.latest_usage.as_ref()
+                        && changes
+                            .send_blocking(ContextUpdate::Usage(ContextUsage::from_snapshot(
+                                sample,
+                            )))
+                            .is_err()
+                    {
+                        break;
+                    }
                     let Some(revision) = usage.projection_revision else {
                         break;
                     };
@@ -781,7 +892,10 @@ fn watch_context(
                 };
                 if next.revision != since {
                     since = next.revision;
-                    if changes.send_blocking(next).is_err() {
+                    if changes
+                        .send_blocking(ContextUpdate::Projection(next))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -799,7 +913,7 @@ pub(super) fn follow(
 ) -> Result<(), Error> {
     use futures_lite::StreamExt;
     enum Input {
-        Projection(ContextProjection),
+        Context(ContextUpdate),
         History(Read),
         Event(PumpItem),
     }
@@ -814,12 +928,13 @@ pub(super) fn follow(
         tool_stats: None,
         context: Arc::default(),
         refresh_context: false,
+        live_usage: None,
     };
     // A history query borrows the exact live projection, not a second copy of
     // the transcript. The RPC worker, not this event loop, reads disk pages.
     let mut inputs = std::pin::pin!(
         projections
-            .map(Input::Projection)
+            .map(Input::Context)
             .or(tools.requests.clone().map(Input::History))
             .or(events.clone().map(Input::Event))
     );
@@ -830,7 +945,14 @@ pub(super) fn follow(
                 let _ = read.reply.send(view.previous(read.cursor));
                 continue;
             }
-            Input::Projection(context) => {
+            Input::Context(ContextUpdate::Usage(usage)) => {
+                // A root runtime sample can arrive while the initial GET is in flight.
+                if view.session.context.is_none() {
+                    view.session.context = Some(usage);
+                    changed = true;
+                }
+            }
+            Input::Context(ContextUpdate::Projection(context)) => {
                 view.context = Arc::new(context);
                 changed = true;
             }
@@ -1006,6 +1128,7 @@ mod tests {
             tool_stats: None,
             context: Arc::default(),
             refresh_context: false,
+            live_usage: None,
         }
     }
 
@@ -1053,9 +1176,19 @@ mod tests {
             .unwrap();
         };
 
-        let (legacy, _) = watch_context(api.clone(), "/mock".into());
+        let (legacy, initial) = watch_context(api.clone(), "/mock".into());
         legacy.try_send(()).unwrap();
-        reply("view=usage", "{}");
+        let usage = proteus_contracts::app_protocol::AppContextUsageSnapshot::new(
+            "private", "model", 2400, "estimate",
+        );
+        reply(
+            "view=usage",
+            &serde_json::json!({"latest_usage":usage}).to_string(),
+        );
+        let ContextUpdate::Usage(sample) = wait(|| initial.try_recv().ok()) else {
+            panic!()
+        };
+        assert_eq!(sample, ContextUsage::from_snapshot(&usage));
         wait(|| legacy.is_closed().then_some(()));
 
         let (refresh, changes) = watch_context(api, "/mock".into());
@@ -1071,14 +1204,107 @@ mod tests {
             &format!("view=projection&since={}", Uuid::nil()),
             &format!(r#"{{"revision":"{revision}","messages":[],"tools":["hidden"]}}"#),
         );
-        let first = wait(|| changes.try_recv().ok());
+        let ContextUpdate::Projection(first) = wait(|| changes.try_recv().ok()) else {
+            panic!()
+        };
         assert!(first.tools.contains("hidden"));
         let cached = format!("view=projection&since={revision}");
         reply(&cached, "null");
         refresh.try_send(()).unwrap();
         reply(&cached, "invalid");
-        let reset = wait(|| changes.try_recv().ok());
+        let ContextUpdate::Projection(reset) = wait(|| changes.try_recv().ok()) else {
+            panic!()
+        };
         assert!(reset.revision.is_nil() && reset.tools.is_empty());
+    }
+
+    #[test]
+    fn runtime_usage_is_live_for_the_active_root_run_only() {
+        use proteus_contracts::{
+            app_protocol::{AppExecutionState, AppRun, AppRunStatus},
+            domain::{EventContext, EventEnvelope, ModelRef, TokenUsageSnapshot},
+            model_standard::TokenUsage,
+        };
+        let mut v = view();
+        let root = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        let event = |event| BatchItem::Barrier(PumpItem::Event(Box::new(event)));
+        let execution = |id: &str| AppExecutionState {
+            active: Some(AppRun {
+                run_id: id.into(),
+                options: Default::default(),
+                status: AppRunStatus::Running,
+                error: None,
+            }),
+            last: None,
+        };
+        let snapshot = |seq, execution| {
+            event(AppServerEvent::SessionSnapshot {
+                snapshot: Box::new(AppSessionSnapshot {
+                    session_id,
+                    stream_id: "s".into(),
+                    seq,
+                    root_thread_id: Some(root),
+                    transcript: vec![],
+                    history: None,
+                    execution,
+                }),
+            })
+        };
+        let sample = |thread, actual| {
+            let mut usage = TokenUsageSnapshot::new(ModelRef::new("private", "test"), 300, vec![]);
+            usage.actual = actual;
+            usage.max_input_tokens = Some(1000);
+            usage.compaction_trigger_tokens = Some(800);
+            event(AppServerEvent::Runtime {
+                envelope: Box::new(EventEnvelope::new(
+                    EventContext::new(session_id, thread, Some(Uuid::new_v4())),
+                    2,
+                    Event::TokenUsageUpdated { usage },
+                )),
+            })
+        };
+        let actual = || Some(TokenUsage::new(370, 20).with_cached_input_tokens(Some(200)));
+        assert_eq!(v.apply(snapshot(1, execution("one"))), Ok(true));
+        assert_eq!(v.apply(sample(Uuid::new_v4(), actual())), Ok(false));
+        assert!(v.state().context.is_none());
+        assert_eq!(v.apply(sample(root, None)), Ok(true));
+        assert_eq!(v.state().context.unwrap().used, 300);
+        assert!(v.state().live_usage.is_none());
+        assert_eq!(v.apply(sample(root, actual())), Ok(true));
+        let state = v.state();
+        assert_eq!(
+            state.context,
+            Some(proteus_remote::ContextUsage {
+                used: 370,
+                max: Some(1000),
+                trigger: Some(800)
+            })
+        );
+        let usage = state.live_usage.unwrap();
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.cached_input_tokens,
+                usage.output_tokens,
+                usage.tps
+            ),
+            (Some(370), Some(200), Some(20), None)
+        );
+        assert_eq!(usage.model, "test");
+        v.apply(snapshot(3, execution("one"))).unwrap();
+        assert!(v.state().live_usage.is_some());
+        v.apply(snapshot(4, execution("two"))).unwrap();
+        assert!(v.state().live_usage.is_none());
+        v.apply(sample(root, actual())).unwrap();
+        v.apply(event(AppServerEvent::ExecutionUpdated {
+            execution: Default::default(),
+        }))
+        .unwrap();
+        assert!(v.state().live_usage.is_none());
+        v.apply(sample(root, actual())).unwrap();
+        assert!(v.state().live_usage.is_none());
+        assert_eq!(v.state().context.unwrap().used, 370);
     }
 
     #[test]
@@ -1133,7 +1359,7 @@ mod tests {
             before: 5,
             text_end: None,
         };
-        let Source::Loaded(older) = v.previous(cursor).unwrap() else {
+        let Source::Loaded(older, _) = v.previous(cursor).unwrap() else {
             panic!()
         };
         assert!(older.older.is_none());
@@ -1176,7 +1402,7 @@ mod tests {
         while let Some(c) = next {
             assert_eq!(c.text_end, Some(large.len() - text.len()));
             assert_eq!(c.before, 2);
-            let Source::Loaded(page) = v.previous(c).unwrap() else {
+            let Source::Loaded(page, _) = v.previous(c).unwrap() else {
                 panic!()
             };
             assert!(page.older.is_none());
@@ -1189,7 +1415,7 @@ mod tests {
         }
         assert_eq!(pages, 2);
         assert_eq!(text, large);
-        let Source::Loaded(page) = v.previous(tail.older.unwrap()).unwrap() else {
+        let Source::Loaded(page, _) = v.previous(tail.older.unwrap()).unwrap() else {
             panic!()
         };
         assert_eq!(page.messages[0].text, "first");
@@ -1204,7 +1430,7 @@ mod tests {
         }
         v.session.transcript.push_user(None, "next", vec![]);
         let c = v.snapshot(Some(&watch)).older.unwrap();
-        let Source::Loaded(page) = v.previous(c).unwrap() else {
+        let Source::Loaded(page, _) = v.previous(c).unwrap() else {
             panic!()
         };
         assert_eq!(page.messages[0].prefix, last.prefix);
@@ -1247,10 +1473,10 @@ mod tests {
             };
             archived(page, &at, cursor, &context)
         };
-        let page = read("assistant", None).unwrap();
+        let (page, _) = read("assistant", None).unwrap();
         let m = &page.messages[0];
         assert_eq!(m.id, "saved-14");
-        let before = read("assistant", m.prefix.unwrap().text_end).unwrap();
+        let (before, _) = read("assistant", m.prefix.unwrap().text_end).unwrap();
         assert_eq!(before.messages[0].id, m.id);
         assert!(m.outside_context && before.messages[0].outside_context);
         assert_eq!(before.messages[0].text.clone() + &m.text, text);
@@ -1293,7 +1519,7 @@ mod tests {
         let mut cursor = tail.older.unwrap();
         let mut rows = tail.messages;
         for n in [100, 26] {
-            let Source::Loaded(mut page) = v.previous(cursor).unwrap() else {
+            let Source::Loaded(mut page, _) = v.previous(cursor).unwrap() else {
                 panic!()
             };
             assert_eq!(page.messages.len(), n);
@@ -1330,7 +1556,7 @@ mod tests {
             base: None,
             messages: vec![msg("user"), msg("reasoning"), msg("assistant")],
         };
-        let older = archived(page.clone(), &at, cursor, &context).unwrap();
+        let (older, _) = archived(page.clone(), &at, cursor, &context).unwrap();
         assert_eq!(older.messages.len(), 2);
         assert!(older.older.is_none());
         let mut stale = page;
@@ -1338,6 +1564,268 @@ mod tests {
         assert!(archived(stale, &at, cursor, &context).is_err());
         v.epoch = Uuid::new_v4();
         assert!(v.previous(cursor).is_err());
+    }
+
+    #[test]
+    fn child_links_require_visible_typed_bindings_and_never_enable_raw_task_details() {
+        use serde_json::json;
+        let registry = super::super::details::Registry::default();
+        let live = registry.watch("test");
+        let mut v = view();
+        v.baseline = true;
+        let session = json!({"session_id":Uuid::new_v4(),"session_dir":"/private/child"});
+        let mut task = json!({"role":"system","text":"private","images":[],"streaming":false,
+            "tool":{"name":"task","call_id":"private-call","status":"done","result":"private-output",
+                "args":{"target":"private-thread","subagent_session":session},
+                "metadata":{"tool":"task","child_thread_id":"private-thread","subagent_session":session}}});
+        let mut rows = vec![task.clone()];
+        for (field, value) in [
+            ("tool", json!("other")),
+            ("child_thread_id", json!("")),
+            ("subagent_session", json!(null)),
+            (
+                "subagent_session",
+                json!({"session_id":Uuid::new_v4(), "session_dir":"relative"}),
+            ),
+        ] {
+            let mut invalid = task.clone();
+            invalid["tool"]["metadata"][field] = value;
+            rows.push(invalid);
+        }
+        task["tool"]["effective_args"] = json!({"secret":true});
+        rows.push(task);
+        v.session
+            .transcript
+            .replace_snapshot(serde_json::from_value(json!(rows)).unwrap());
+        let state = v.snapshot(Some(&live));
+        let link = state.messages[0].child.as_ref().unwrap();
+        assert_eq!(link.watch, live.id);
+        assert_ne!(link.id.to_string(), session["session_id"]);
+        assert!(state.messages[1..].iter().all(|m| m.child.is_none()));
+        assert!(!serde_json::to_string(&state).unwrap().contains("private"));
+        assert!(
+            registry
+                .read("test", live.id, &state.messages[0].id)
+                .is_err()
+        );
+        assert_eq!(
+            v.snapshot(Some(&live)).messages[0].child.as_ref(),
+            Some(link)
+        );
+        let other = registry.watch("test");
+        assert_ne!(
+            v.snapshot(Some(&other)).messages[0]
+                .child
+                .as_ref()
+                .unwrap()
+                .id,
+            link.id
+        );
+
+        // The same task remains available through loaded and saved parent pages.
+        let cursor = HistoryCursor {
+            watch: live.id,
+            epoch: v.epoch,
+            before: rows.len(),
+            text_end: None,
+        };
+        let Source::Loaded(mut page, offers) = v.previous(cursor).unwrap() else {
+            panic!()
+        };
+        registry
+            .with_children("test", live.id, |links| {
+                links.expose(live.id, offers, &mut page.messages);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(page.messages[0].child.as_ref(), Some(link));
+        let at = AppTranscriptCursor {
+            revision: "r".into(),
+            before: rows.len(),
+            base: None,
+        };
+        let saved = AppTranscriptPage {
+            revision: "r".into(),
+            start: 0,
+            total: rows.len(),
+            base: None,
+            messages: serde_json::from_value(json!(rows)).unwrap(),
+        };
+        let (_, offers) = archived(saved, &at, cursor, &v.context).unwrap();
+        assert_eq!(offers.len(), 1);
+    }
+
+    #[test]
+    fn child_pages_are_explicit_watch_bound_gets_with_private_revisions_and_nested_links() {
+        use super::super::Chats;
+        use proteus_remote::Backend;
+        use serde_json::json;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Api::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "synthetic",
+        );
+        let chats = Chats::new(
+            api,
+            "/mock".into(),
+            async_channel::bounded(1).0,
+            false,
+            [1; 32],
+        );
+        let address = |dir: &str| {
+            chats
+                .catalog
+                .lock()
+                .unwrap()
+                .address(dir.into(), "/mock", Uuid::new_v4(), false)
+                .id
+                .clone()
+        };
+        let root = address("/root-chat");
+        let sibling = address("/sibling");
+        let mut v = view();
+        v.address.id = root.clone();
+        let live = chats.tools.watch(&root);
+        let progress = |dir: &str| {
+            json!({"role":"system","text":"private","images":[],"streaming":false,
+            "subagent":{"child_thread_id":"private-thread","role":"Reviewer","status":"running","tools":[],
+                "session":{"session_id":Uuid::new_v4(),"session_dir":dir}}})
+        };
+        let mut child = progress("/private-child");
+        v.session.transcript.replace_snapshot(
+            serde_json::from_value(json!([child, progress("relative")])).unwrap(),
+        );
+        let state = v.snapshot(Some(&live));
+        let link = state.messages[0].child.as_ref().unwrap();
+        assert_eq!(link.title, "Reviewer");
+        assert!(state.messages[1].child.is_none());
+        assert!(!serde_json::to_string(&state).unwrap().contains("private"));
+        assert!(chats.resolve(&link.id.to_string()).is_err());
+        let other = chats.tools.watch(&root);
+        for (chat, watch, id, before) in [
+            (&sibling, live.id, link.id, None),
+            (&root, other.id, link.id, None),
+            (&root, live.id, Uuid::new_v4(), None),
+            (&root, live.id, link.id, Some(1)),
+        ] {
+            assert!(matches!(
+                chats.child(chat, watch, id, before),
+                Err(Error::Stale)
+            ));
+        }
+        let server = std::thread::spawn(move || {
+            let row = |role: &str, text: &str| json!({"role":role,"text":text,"images":[],"streaming":false});
+            let reply = |dir: &str,
+                         before: Option<usize>,
+                         revision: &str,
+                         start: usize,
+                         total: usize,
+                         messages: serde_json::Value| {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut lines = BufReader::new(&socket).lines().map(Result::unwrap);
+                let request = lines.next().unwrap();
+                assert!(
+                    request.starts_with("GET /history/page?") && request.contains(dir),
+                    "{request}"
+                );
+                if let Some(before) = before {
+                    assert!(
+                        request.contains(&format!("before={before}"))
+                            && request.contains("revision=private-revision")
+                    );
+                } else {
+                    assert!(!request.contains("before=") && !request.contains("revision="));
+                }
+                assert!(lines.any(|line| line.is_empty()));
+                let body =
+                    json!({"revision":revision,"start":start,"total":total,"messages":messages})
+                        .to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            };
+            reply(
+                "private-child",
+                None,
+                "private-revision",
+                1,
+                4,
+                json!([
+                    row("reasoning", "private"),
+                    progress("/private-nested"),
+                    row("assistant", "latest")
+                ]),
+            );
+            for rev in ["wrong", "private-revision"] {
+                reply(
+                    "private-child",
+                    Some(1),
+                    rev,
+                    0,
+                    4,
+                    json!([row("user", "older")]),
+                );
+            }
+            reply("private-nested", None, "nested", 0, 0, json!([]));
+            reply(
+                "private-child",
+                None,
+                "final",
+                0,
+                1,
+                json!([row("assistant", "final")]),
+            );
+        });
+        let read = |before| chats.child(&root, link.watch, link.id, before);
+        let page = read(None).unwrap();
+        assert!(page.active && !page.clipped);
+        assert_eq!(page.older, Some(1));
+        assert_eq!(page.messages.len(), 2);
+        assert_eq!(page.messages[1].id, "saved-3");
+        assert!(!serde_json::to_string(&page).unwrap().contains("private"));
+        assert!(matches!(read(Some(2)), Err(Error::Stale)));
+        assert!(matches!(read(page.older), Err(Error::Stale)));
+        let older = read(page.older).unwrap();
+        assert_eq!(older.messages[0].text, "older");
+        assert!(older.older.is_none());
+        let nested = page.messages[0].child.as_ref().unwrap();
+        assert_eq!(nested.watch, link.watch);
+        assert_ne!(nested.id, link.id);
+        assert!(
+            chats
+                .child(&root, nested.watch, nested.id, None)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        child["subagent"]["status"] = json!("completed");
+        v.session
+            .transcript
+            .replace_snapshot(serde_json::from_value(json!([child])).unwrap());
+        assert_eq!(
+            v.snapshot(Some(&live)).messages[0].child.as_ref(),
+            Some(link)
+        );
+        let refreshed = read(None).unwrap();
+        assert!(!refreshed.active);
+        assert_eq!(refreshed.messages[0].text, "final");
+        server.join().unwrap();
+        drop(live);
+        assert!(matches!(read(None), Err(Error::Stale)));
+        assert!(matches!(
+            chats.child(&root, nested.watch, nested.id, None),
+            Err(Error::Stale)
+        ));
     }
 
     #[test]

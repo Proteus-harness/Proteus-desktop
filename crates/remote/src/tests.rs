@@ -85,6 +85,7 @@ impl Turn {
                 tool_layout: None,
                 turn: None,
                 prefix: None,
+                child: None,
                 streaming: false,
             });
             messages.push(Message {
@@ -103,6 +104,7 @@ impl Turn {
                     model: "Orion".into(),
                 }),
                 prefix: None,
+                child: None,
                 streaming: active,
                 text: if active {
                     "Отвечаю…"
@@ -129,12 +131,25 @@ impl Turn {
                 tool_layout: None,
                 turn: None,
                 prefix: None,
+                child: None,
                 streaming: false,
             });
         }
         State {
             chat: CHAT.into(),
             title: "Привет".into(),
+            context: Some(ContextUsage {
+                used: 1200,
+                max: Some(8000),
+                trigger: Some(7200),
+            }),
+            live_usage: active.then(|| TurnInfo {
+                input_tokens: Some(1200),
+                cached_input_tokens: Some(200),
+                output_tokens: Some(80),
+                model: "Orion".into(),
+                tps: None,
+            }),
             run_id: active.then(|| "turn".into()),
             messages,
             requests,
@@ -170,6 +185,11 @@ impl Backend for Fixture {
                     "shell · done".into()
                 },
                 prefix: None,
+                child: (i == 1).then(|| ChildLink {
+                    watch: cursor.watch,
+                    id: Uuid::from_u128(17),
+                    title: "Субагент".into(),
+                }),
                 streaming: false,
                 timestamp_ms: None,
                 tool_name: None,
@@ -184,6 +204,39 @@ impl Backend for Fixture {
                 before: start,
                 ..cursor
             }),
+            clipped: false,
+        })
+    }
+    fn child(
+        &self,
+        chat: &str,
+        watch: Uuid,
+        id: Uuid,
+        before: Option<usize>,
+    ) -> Result<ChildPage, Error> {
+        if chat != CHAT
+            || watch != Uuid::from_u128(15)
+            || id != Uuid::from_u128(17)
+            || !matches!(before, None | Some(1))
+        {
+            return Err(Error::Stale);
+        }
+        let mut messages = Turn {
+            sent: true,
+            stopped: true,
+            ..Default::default()
+        }
+        .state()
+        .messages;
+        if before.is_none() {
+            messages.remove(0);
+        } else {
+            messages.pop();
+        }
+        Ok(ChildPage {
+            messages,
+            older: before.is_none().then_some(1),
+            active: false,
             clipped: false,
         })
     }
@@ -555,6 +608,12 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     assert_eq!(rpc(&peer, task.clone()).await["type"], "ok");
     let state = next_state(&mut stream).await;
     assert_eq!(state["requests"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        state["context"],
+        json!({"used":1200,"max":8000,"trigger":7200})
+    );
+    assert_eq!(state["live_usage"]["output_tokens"], 80);
+    assert!(state["live_usage"].get("tps").is_none());
     assert_eq!(state["messages"][1]["streaming"], true);
     assert!(state["messages"][1].get("outside_context").is_none());
     let history = rpc(
@@ -563,6 +622,37 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     )
     .await;
     assert_eq!(history["page"]["messages"][0]["outside_context"], true);
+    let link = &history["page"]["messages"][0]["child"];
+    let mut request = json!({"op":"child", "chat":CHAT,"watch":link["watch"], "id":link["id"]});
+    assert_eq!(
+        rpc(&stranger, request.clone()).await["code"],
+        "unauthorized"
+    );
+    let latest = rpc(&peer, request.clone()).await;
+    assert_eq!(latest["type"], "child");
+    for key in ["chat", "watch", "id"] {
+        assert_eq!(latest[key], request[key]);
+    }
+    assert_eq!(latest.get("before"), Some(&Value::Null));
+    assert_eq!(latest["page"]["messages"][0]["role"], "assistant");
+    request["before"] = latest["page"]["older"].clone();
+    let older = rpc(&peer, request.clone()).await;
+    assert_eq!(older["before"], 1);
+    assert_eq!(older["page"]["messages"][0]["role"], "user");
+    assert!(older["page"].get("older").is_none());
+    for (key, value) in [
+        ("id", json!(Uuid::nil())),
+        ("watch", json!(Uuid::nil())),
+        ("before", json!(0)),
+        ("session_dir", json!("/")),
+        ("child_thread_id", json!("private")),
+    ] {
+        let mut bad = request.clone();
+        bad[key] = value;
+        assert_eq!(rpc(&peer, bad).await["code"], "invalid");
+    }
+    request["chat"] = json!("other");
+    assert_eq!(rpc(&peer, request).await["code"], "stale");
     assert!(
         history["page"]["messages"][1]
             .get("outside_context")
@@ -575,6 +665,7 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     assert_eq!(rpc(&peer, json!({"op":"cancel","id":"a771666e-8157-4458-9cfb-68d127a18545","chat":CHAT,"run_id":"turn"})).await["type"], "ok");
     let stopped = next_state(&mut stream).await;
     assert_eq!(stopped["messages"][1]["text"], "Остановлено");
+    assert!(stopped.get("live_usage").is_none());
     assert_eq!(stopped["messages"][1]["outside_context"], true);
     stream.stop(0u32.into()).unwrap();
     viewer_count(&fixture, 0).await;

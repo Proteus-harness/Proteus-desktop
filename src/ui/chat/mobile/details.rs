@@ -17,6 +17,7 @@ pub(super) struct Registry(Mutex<HashMap<Uuid, Window>>);
 struct Window {
     chat: String,
     rows: HashMap<String, Weak<AppTranscriptTool>>,
+    children: super::children::Links,
     history: async_channel::Sender<super::projection::Read>,
 }
 
@@ -35,6 +36,7 @@ impl Registry {
             Window {
                 chat: chat.to_owned(),
                 rows: HashMap::new(),
+                children: Default::default(),
                 history,
             },
         );
@@ -43,6 +45,20 @@ impl Registry {
             id,
             requests,
         }
+    }
+
+    pub(super) fn with_children<T>(
+        &self,
+        chat: &str,
+        watch: Uuid,
+        f: impl FnOnce(&mut super::children::Links) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut windows = self.0.lock().unwrap();
+        let window = windows
+            .get_mut(&watch)
+            .filter(|w| w.chat == chat)
+            .ok_or(Error::Stale)?;
+        f(&mut window.children)
     }
 
     pub(super) fn history(
@@ -79,22 +95,28 @@ impl Registry {
     }
 }
 
+pub(super) fn safe(tool: &AppTranscriptTool) -> bool {
+    !matches!(
+        tool.name.as_str(),
+        "request_user_input" | "ask_user_question" | "request_permissions"
+    ) && [&tool.args, tool_args(tool)].iter().all(|args| {
+        ["is_secret", "secret"]
+            .iter()
+            .all(|key| args.get(*key).is_none_or(|v| v.as_bool() == Some(false)))
+    })
+}
+
 impl Watch<'_> {
     pub(super) fn update(&self, entries: &[Entry], indices: &[usize], messages: &mut [Message]) {
+        let offers = super::children::offers(entries, indices, messages);
         let mut rows = HashMap::new();
-        for (&index, message) in indices.iter().zip(messages) {
+        for (&index, message) in indices.iter().zip(&mut *messages) {
             let (Some(tool), Some(layout)) = (&entries[index].tool, &mut message.tool_layout)
             else {
                 continue;
             };
-            if matches!(
-                tool.name.as_str(),
-                "request_user_input" | "ask_user_question" | "request_permissions"
-            ) || tool.args["is_secret"] == true
-                || tool.args["secret"] == true
-                || tool_args(tool)["is_secret"] == true
-                || tool_args(tool)["secret"] == true
-            {
+            // Task results may contain internal thread IDs or session paths.
+            if !safe(tool) || crate::transcript::subagent::is_task(tool) {
                 continue;
             }
             layout.watch = Some(self.id);
@@ -102,6 +124,7 @@ impl Watch<'_> {
         }
         if let Some(window) = self.registry.0.lock().unwrap().get_mut(&self.id) {
             window.rows = rows;
+            window.children.expose(self.id, offers, messages);
         }
     }
 }

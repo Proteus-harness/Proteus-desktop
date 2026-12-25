@@ -52,11 +52,23 @@ pub struct State {
     pub chat: String,
     pub title: String,
     pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsage>,
+    /// Latest provider sample from the active root run, not a completed turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_usage: Option<TurnInfo>,
     pub messages: Vec<Message>,
     pub requests: Vec<Prompt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub older: Option<HistoryCursor>,
     pub truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub used: u32,
+    pub max: Option<u32>,
+    pub trigger: Option<u32>,
 }
 
 /// Only addresses a currently open watch. Session paths and archive revision
@@ -81,7 +93,26 @@ pub struct HistoryPage {
     pub clipped: bool,
 }
 
+/// Read-only saved document under a live root chat watch. Neither UUID is a
+/// session or thread identifier, and neither can be used to address a writer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildLink {
+    pub watch: Uuid,
+    pub id: Uuid,
+    pub title: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
+pub struct ChildPage {
+    pub messages: Vec<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older: Option<usize>,
+    /// Poll the latest page while the saved document is open and active.
+    pub active: bool,
+    pub clipped: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
     pub role: Role,
@@ -93,6 +124,8 @@ pub struct Message {
     /// Older clients see the original bounded suffix and ignore this capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<HistoryCursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<ChildLink>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamp_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,7 +139,7 @@ pub struct Message {
     pub turn: Option<TurnInfo>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct TurnInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
@@ -129,7 +162,7 @@ pub struct ToolDetail {
 }
 
 /// Local transcript row IDs, never the provider's call IDs or raw tool payloads.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ToolLayout {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watch: Option<Uuid>,
@@ -145,7 +178,7 @@ pub struct ToolLayout {
     pub lines: Option<usize>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     User,

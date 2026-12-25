@@ -1,6 +1,7 @@
 //! Mobile views use the same Core as this group of desktop windows. Only
 //! sessions advertised by that server and drafts created here can be addressed.
 //! Connection strings, arbitrary paths, config and model credentials have no RPC.
+mod children;
 mod details;
 mod files;
 mod options;
@@ -192,17 +193,32 @@ impl Backend for Chats {
         cursor: proteus_remote::HistoryCursor,
     ) -> Result<proteus_remote::HistoryPage, Error> {
         let (dir, _) = self.resolve(chat)?;
-        match self.tools.history(chat, cursor)? {
-            projection::Source::Loaded(page) => Ok(page),
+        let (mut page, offers) = match self.tools.history(chat, cursor)? {
+            projection::Source::Loaded(page, offers) => (page, offers),
             projection::Source::Archive(at, context) => {
                 let page = self
                     .api
                     .mobile_archive_page(&dir, &at)
                     .map_err(|_| Error::Unavailable)?;
-                projection::archived(page, &at, cursor, &context)
+                projection::archived(page, &at, cursor, &context)?
             }
-        }
+        };
+        self.tools.with_children(chat, cursor.watch, |links| {
+            links.expose(cursor.watch, offers, &mut page.messages);
+            Ok(page)
+        })
     }
+
+    fn child(
+        &self,
+        chat: &str,
+        watch: Uuid,
+        id: Uuid,
+        before: Option<usize>,
+    ) -> Result<proteus_remote::ChildPage, Error> {
+        self.read_child(chat, watch, id, before)
+    }
+
     fn tool_detail(
         &self,
         chat: &str,

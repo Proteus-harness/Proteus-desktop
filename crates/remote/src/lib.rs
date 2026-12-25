@@ -24,7 +24,8 @@ pub use protocol::{
     State, valid_folder_name,
 };
 pub use protocol::{
-    HistoryCursor, HistoryPage, Setting, SettingChoice, ToolDetail, ToolLayout, TurnInfo,
+    ChildLink, ChildPage, ContextUsage, HistoryCursor, HistoryPage, Setting, SettingChoice,
+    ToolDetail, ToolLayout, TurnInfo,
 };
 pub use remember::TrustedDevices;
 pub use upload::{Attachment, AttachmentKind};
@@ -46,6 +47,15 @@ pub trait Backend: Send + Sync + 'static {
         Err(Error::Unsupported)
     }
     fn history(&self, _chat: &str, _cursor: HistoryCursor) -> Result<HistoryPage, Error> {
+        Err(Error::Unsupported)
+    }
+    fn child(
+        &self,
+        _chat: &str,
+        _watch: Uuid,
+        _id: Uuid,
+        _before: Option<usize>,
+    ) -> Result<ChildPage, Error> {
         Err(Error::Unsupported)
     }
     fn tool_detail(&self, _chat: &str, _watch: Uuid, _row: &str) -> Result<ToolDetail, Error> {

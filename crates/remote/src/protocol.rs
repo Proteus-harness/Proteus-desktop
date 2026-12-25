@@ -29,6 +29,12 @@ pub(crate) enum Request {
         chat: String,
         cursor: HistoryCursor,
     },
+    Child {
+        chat: String,
+        watch: Uuid,
+        id: Uuid,
+        before: Option<usize>,
+    },
     Options {
         chat: String,
     },
@@ -318,6 +324,13 @@ pub(crate) enum Reply<'a> {
         chat: String,
         cursor: HistoryCursor,
         page: HistoryPage,
+    },
+    Child {
+        chat: String,
+        watch: Uuid,
+        id: Uuid,
+        before: Option<usize>,
+        page: ChildPage,
     },
     State(&'a State),
     Ping,
