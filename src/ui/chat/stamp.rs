@@ -15,6 +15,20 @@ pub(super) fn hidden(entries: &[Entry], entry: &Entry) -> bool {
         .is_some_and(|tool| crate::transcript::subagent::progress_row(entries, tool).is_some())
 }
 
+/// A manual checkpoint has a system row plus a deterministic CLI receipt.
+/// Keep raw ordinals and metrics, but don't present the receipt as an answer.
+pub(super) fn compact_receipt(entries: &[Entry], row: usize) -> bool {
+    let entry = &entries[row];
+    entry.role == Role::Assistant
+        && !entry.streaming
+        && entry.images.is_empty()
+        && entry.text.as_ref() == "Контекст сжат и сохранён."
+        && row > 0
+        && entries[row - 1]
+            .compaction()
+            .is_some_and(|notice| notice.title == "Контекст сжат")
+}
+
 /// The final visible row, ignoring tool rows represented by child progress.
 pub(super) fn last_visible(entries: &[Entry]) -> Option<usize> {
     last_visible_except(entries, |_| false)
@@ -33,6 +47,7 @@ pub(super) fn last_visible_except(
             .tool
             .as_ref()
             .is_some_and(|tool| progress.row(entries, tool).is_some())
+            && !compact_receipt(entries, row)
             && !folded(row)
     })
 }
@@ -195,6 +210,24 @@ mod tests {
                 .collect(),
         );
         transcript
+    }
+
+    #[test]
+    fn only_the_receipt_paired_with_a_manual_notice_is_hidden() {
+        let transcript = transcript(&["user", "assistant", "assistant"]);
+        let mut rows = transcript.entries().to_vec();
+        rows[1].role = super::Role::System;
+        rows[1].text = "Контекст сжат\ncheckpoint".into();
+        rows[2].text = "Контекст сжат и сохранён.".into();
+        assert_eq!(super::last_visible(&rows), Some(1));
+        let footer =
+            super::turn_end(&rows, 2, true, |row, _| super::compact_receipt(&rows, row)).unwrap();
+        assert!(!footer.copyable);
+        rows[1].text = "Контекст автоматически сжат".into();
+        assert_eq!(super::last_visible(&rows), Some(2));
+        rows[1].text = "Контекст сжат".into();
+        rows[2].text = "Контекст остался без изменений.".into();
+        assert_eq!(super::last_visible(&rows), Some(2));
     }
 
     fn time_after(

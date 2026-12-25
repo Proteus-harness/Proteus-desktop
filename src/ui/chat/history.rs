@@ -207,6 +207,16 @@ fn disclosed_ranges(
     let mut excluded: Vec<Range<usize>> = Vec::new();
     for (row, entry) in entries.iter().enumerate() {
         if is_disclosed(entry.key) {
+            // Every tool in an open chain is an anchor. Avoid rescanning its
+            // whole run for each member. Task aliases may reach other rows.
+            if excluded.last().is_some_and(|span| span.contains(&row))
+                && entry
+                    .tool
+                    .as_deref()
+                    .is_some_and(crate::transcript::foldable_tool)
+            {
+                continue;
+            }
             let mut rows = crate::transcript::affected_rows(entries, row);
             // Each span contains its visited row: only the suffix can intersect.
             while let Some(previous) = excluded.pop_if(|last| last.end >= rows.start) {
@@ -433,8 +443,13 @@ impl History {
             }
             _ => None,
         };
+        let starts = self
+            .cursor
+            .as_ref()
+            .zip(next.as_ref())
+            .map(|(old, new)| (old.before, new.before));
         let (change, live_display, live_splice) =
-            live.reset_with_display_changes(messages, !self.archived());
+            live.reset_window(messages, !self.archived(), starts);
         if change != Change::None {
             let next_start = next.as_ref().map_or(0, |cursor| cursor.before);
             let start = old_live_start.min(next_start).saturating_sub(1);
@@ -786,9 +801,24 @@ impl Chat {
             before: page.start,
             base: page.base,
         };
-        let (_, changes) =
+        // A saved child can advance while its reader inspects an open tool.
+        // Keep the verified reading window just as we do for an SSE snapshot.
+        let scroller = self.scroller.read(cx);
+        let trim = if self.readonly.is_some() && scroller.reading_paused() {
+            self.history.retain_evicted_reader(
+                &self.session.transcript,
+                Some(&cursor),
+                scroller.visible_rows(),
+            )
+        } else {
+            None
+        };
+        let (_, mut changes) =
             self.history
                 .apply(&mut self.session.transcript, page.messages, Some(cursor));
+        if let Some(trim) = trim {
+            changes.insert(0, trim);
+        }
         self.apply_history_baseline(changes, cx);
     }
 

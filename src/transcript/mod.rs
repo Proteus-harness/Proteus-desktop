@@ -106,8 +106,17 @@ impl Transcript {
         messages: Vec<AppTranscriptMessage>,
         visible: bool,
     ) -> (Change, Vec<Change>, Option<Change>) {
+        self.reset_window(messages, visible, None)
+    }
+
+    pub(crate) fn reset_window(
+        &mut self,
+        messages: Vec<AppTranscriptMessage>,
+        visible: bool,
+        starts: Option<(usize, usize)>,
+    ) -> (Change, Vec<Change>, Option<Change>) {
         let old = std::mem::take(&mut self.entries);
-        let entries = self.snapshot_rows(messages, &old);
+        let entries = self.snapshot_rows(messages, &old, starts);
         let changes = snapshot_changes(&old, &entries, visible);
         self.entries = entries;
         changes
@@ -116,10 +125,15 @@ impl Transcript {
     /// Restore the same row identities without planning edits for a native list.
     pub(crate) fn replace_snapshot(&mut self, messages: Vec<AppTranscriptMessage>) {
         let old = std::mem::take(&mut self.entries);
-        self.entries = self.snapshot_rows(messages, &old);
+        self.entries = self.snapshot_rows(messages, &old, None);
     }
 
-    fn snapshot_rows(&mut self, messages: Vec<AppTranscriptMessage>, old: &[Entry]) -> Vec<Entry> {
+    fn snapshot_rows(
+        &mut self,
+        messages: Vec<AppTranscriptMessage>,
+        old: &[Entry],
+        starts: Option<(usize, usize)>,
+    ) -> Vec<Entry> {
         // A snapshot consumes the last old duplicate once; a page can reuse
         // its first match repeatedly. Both index just what a short input needs.
         let previous = matching_rows(&messages, old.iter().rev(), |entry| Cell::new(Some(entry)));
@@ -129,14 +143,34 @@ impl Transcript {
         let mut clock_lookups = 0;
         for (index, message) in messages.into_iter().enumerate() {
             let role = role_of(&message.role);
+            // A sliding server page uses document ordinals, not local indices.
+            // In particular, a summary has no message ID. The user's live
+            // echo also gains its first ID when the turn commits.
+            let (old_start, next_start) = starts.unwrap_or_default();
+            let aligned = || {
+                next_start
+                    .checked_add(index)?
+                    .checked_sub(old_start)
+                    .and_then(|row| old.get(row))
+            };
             let reused = match wire_identity(&message, role) {
                 Some(id) => previous
                     .get(&id)
                     .and_then(Cell::take)
+                    .or_else(|| {
+                        if starts.is_none() || role != Role::User {
+                            return None;
+                        }
+                        aligned().filter(|before| {
+                            before.role == Role::User
+                                && before.message_id.is_none()
+                                && before.text.as_ref() == message.text
+                                && before.images == message.images
+                        })
+                    })
                     .map(|before| (before, before.time)),
                 // Rows without identity are matched by position and content.
-                None => old
-                    .get(index)
+                None => aligned()
                     .filter(|before| {
                         identity_of(before).is_none()
                             && before.role == role
@@ -930,6 +964,7 @@ fn same_row(before: &Entry, after: &Entry) -> bool {
 
 fn same_row_without_metrics(before: &Entry, after: &Entry) -> bool {
     before.key == after.key
+        && before.message_id == after.message_id
         && before.role == after.role
         && Arc::ptr_eq(&before.text, &after.text)
         && before.time == after.time

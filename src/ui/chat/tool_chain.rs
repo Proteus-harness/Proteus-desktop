@@ -1,6 +1,7 @@
 //! A tool chain shows its count and most urgent status in the header. A
 //! collapsed live tail uses the same line for the current activity caption.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use gpui_kit::component::*;
@@ -20,8 +21,8 @@ impl Chat {
         self.open_chains.contains(&head)
     }
 
-    fn toggle_chain(&mut self, head: u64, cx: &mut Context<Self>) {
-        let entries = self.display_transcript().entries();
+    pub(super) fn toggle_chain(&mut self, head: u64, cx: &mut Context<Self>) {
+        let entries = super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
         let Some(rows) = self
             .row_of(head)
             .and_then(|row| chain_from_header(entries, row, head))
@@ -29,15 +30,7 @@ impl Chat {
             return;
         };
         let open = !self.chain_open(head);
-        if open {
-            self.open_chains.insert(head);
-        } else {
-            // Forget every previous head after a page merge. Descendant
-            // disclosure is independent of the parent's visibility.
-            let offsets = &self.row_positions;
-            self.open_chains
-                .retain(|key| !offsets.get(key).is_some_and(|row| rows.contains(row)));
-        }
+        set_open(&mut self.open_chains, &entries[rows.clone()], open);
         let reveal = chain_reveal_key(cx.entity_id(), head);
         let animated = motion::moves(cx) && !cx.reduce_motion();
         motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
@@ -51,6 +44,40 @@ impl Chat {
         compact
             .then(|| tool_chain(self.display_transcript().entries(), ix))
             .flatten()
+    }
+}
+
+// The first call owns the button, not the disclosure. The next page can
+// evict any number of leading calls while the reader is inside the group.
+fn set_open(anchors: &mut HashSet<u64>, rows: &[Entry], open: bool) {
+    for entry in rows {
+        if open {
+            if entry.tool.is_some() {
+                anchors.insert(entry.key);
+            }
+        } else {
+            anchors.remove(&entry.key);
+        }
+    }
+}
+
+/// Rebind each overlapping group once, including newly loaded members. No
+/// discarded row, result body or off-screen history index is retained.
+pub(super) fn reconcile_open(anchors: &mut HashSet<u64>, entries: &[Entry]) {
+    if anchors.is_empty() {
+        return;
+    }
+    let previous = std::mem::take(anchors);
+    let mut row = 0;
+    while row < entries.len() {
+        if previous.contains(&entries[row].key)
+            && let Some(rows) = tool_chain(entries, row)
+        {
+            row = rows.end;
+            set_open(anchors, &entries[rows], true);
+        } else {
+            row += 1;
+        }
     }
 }
 

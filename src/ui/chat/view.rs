@@ -102,9 +102,20 @@ impl Render for Chat {
                     self.queue_busy,
                 )
             });
+        let thinking = activity.is_some() && activity_head.is_none() && !tool_already_shown;
+        // Streaming, TurnFinished, and the settled snapshot can be painted
+        // separately. Share one line with the final timestamp / copy controls.
+        let reserve_stamp = !thinking
+            && live
+            && self.session.running()
+            && last_visible.is_some_and(|row| {
+                let entry = &self.display_transcript().entries()[row];
+                entry.role == crate::transcript::Role::Assistant || entry.compaction().is_some()
+            });
         let footer_state = FooterState {
             queue,
-            thinking: activity.is_some() && activity_head.is_none() && !tool_already_shown,
+            thinking,
+            reserve_stamp,
             receipt,
         };
         let indent_activity = footer_state.thinking && activity_chain.is_some_and(|(_, open)| open);
@@ -360,6 +371,7 @@ impl Render for ChatListView {
             self.clock_head,
         );
         let thinking = self.footer.thinking;
+        let reserve_stamp = self.footer.reserve_stamp;
         let indent_activity = self.indent_activity;
         ChatList::new("thread", self.scroller.clone(), renderer)
             .scrollbar(false)
@@ -369,7 +381,7 @@ impl Render for ChatListView {
             .copy_source(self.copy_source.clone())
             .footer(self.footer.clone(), move |_, cx| {
                 chat.render_part(cx, |chat, cx| {
-                    chat.render_feedback(thinking, indent_activity, cx)
+                    chat.render_feedback(thinking, reserve_stamp, indent_activity, cx)
                 })
             })
             .running(self.running)
@@ -390,6 +402,7 @@ impl Chat {
     fn render_feedback(
         &self,
         thinking: bool,
+        reserve_stamp: bool,
         indent_activity: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -403,7 +416,7 @@ impl Chat {
             .as_ref()
             .map(|p| p.queued_user_messages.as_slice())
             .unwrap_or_default();
-        if receipt.is_none() && !thinking && queue.is_empty() {
+        if receipt.is_none() && !thinking && !reserve_stamp && queue.is_empty() {
             return Empty.into_any_element();
         }
         let theme = cx.theme();
@@ -415,10 +428,12 @@ impl Chat {
                 v_flex()
                     .w_full()
                     .max_w(prefs::chat_width(cx))
+                    .when(reserve_stamp, |footer| footer.child(div().h_6()))
                     .when(thinking, |footer| {
                         footer.child(
                             h_flex()
                                 .debug_selector(|| "chat-activity-tail".into())
+                                .h_6()
                                 .min_w_0()
                                 .when(indent_activity, |row| row.pl_4())
                                 .font_family(theme.font_family.clone())

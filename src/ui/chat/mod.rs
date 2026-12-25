@@ -247,7 +247,7 @@ pub(super) struct Chat {
     tool_diffs: HashMap<u64, patch::PreparedDiff>,
     patch_stats: patch::PatchStats,
     tool_result_lines: tool_row::ResultLines,
-    /// Folded tool runs the user opened, by the key of their first row.
+    /// Resident calls in open runs; a page can evict the current header.
     open_chains: HashSet<u64>,
     /// Rows pushed by live events, for enter motion.
     fresh_rows: Recent,

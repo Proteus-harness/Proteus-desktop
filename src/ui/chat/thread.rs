@@ -136,14 +136,6 @@ impl Chat {
         if open {
             self.full_blocks.remove(&key);
             self.expanded.insert(key);
-            // Keep an explicit anchor inside the chain if a later page
-            // evicts its first call but retains the opened member.
-            if let Some(row) = self.row_of(key)
-                && let Some(rows) = self.chain_at(row, prefs::visual(cx).view.compact_tools)
-                && self.chain_open(tool_chain_key(self.display_transcript().entries(), &rows))
-            {
-                self.open_chains.insert(key);
-            }
         }
         motion::toggled_in(
             self.thread_view.entity_id(),
@@ -229,6 +221,7 @@ impl Chat {
         let mut visible_depth = |row, entry: &Entry| match &entry.tool {
             Some(tool) if progress.row(entries, tool).is_some() => None,
             Some(_) => self.nested_tool_depth(entries, row),
+            None if stamp::compact_receipt(entries, row) => None,
             None => Some(0),
         };
         let Some((entry, depth)) = entries

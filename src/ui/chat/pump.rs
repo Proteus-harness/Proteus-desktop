@@ -488,28 +488,7 @@ impl Chat {
                     .retain(|key| self.row_positions.contains_key(key));
                 self.full_blocks
                     .retain(|key, _| self.row_positions.contains_key(key));
-                // Page prepends and a late ownership change can move a
-                // header. Rebase once per splice, not on every stream delta.
-                if !self.open_chains.is_empty() {
-                    self.open_chains
-                        .retain(|key| self.row_positions.contains_key(key));
-                    let mut anchors: Vec<_> = self
-                        .open_chains
-                        .iter()
-                        .map(|k| self.row_positions[k])
-                        .collect();
-                    anchors.sort_unstable();
-                    let mut end = 0;
-                    for row in anchors {
-                        if row >= end
-                            && let Some(rows) = crate::transcript::tool_chain(entries, row)
-                        {
-                            end = rows.end;
-                            self.open_chains
-                                .insert(crate::transcript::tool_chain_key(entries, &rows));
-                        }
-                    }
-                }
+                super::tool_chain::reconcile_open(&mut self.open_chains, entries);
             }
             if self.sent_images.retain(entries) {
                 // Another visible row may be waiting for the released slot.
@@ -532,6 +511,20 @@ impl Chat {
             if let Some(key) = layout.fresh_key {
                 self.row_positions.insert(key, entries.len() - 1);
                 self.fresh_rows.mark(key);
+                if !self.open_chains.is_empty()
+                    && let Some(rows) = &layout.chain
+                    && entries.last().is_some_and(|entry| {
+                        entry
+                            .tool
+                            .as_deref()
+                            .is_some_and(crate::transcript::foldable_tool)
+                    })
+                    && self
+                        .open_chains
+                        .contains(&crate::transcript::tool_chain_key(entries, rows))
+                {
+                    self.open_chains.insert(key);
+                }
             }
             self.scroller.update(cx, |scroller, cx| match change {
                 Change::Pushed => {

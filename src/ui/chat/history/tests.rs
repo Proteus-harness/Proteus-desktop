@@ -614,6 +614,96 @@ fn trimming_head_before_live_append_remeasures_the_retained_tool_seam() {
 }
 
 #[test]
+fn open_child_chain_survives_scrolling_through_the_live_seam_and_refresh() {
+    use crate::ui::chat::Chat;
+    use crate::ui::chat::readonly::Target;
+    use gpui_kit::{AppContext as _, WeakEntity};
+    use proteus_contracts::app_protocol::AppSubagentSession;
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    window.update(|window, cx| {
+        let parent = crate::tabs::chat(std::path::Path::new("/saved/parent"));
+        let target = Target {
+            owner: parent.clone(),
+            parent,
+            child_thread_id: Some("child".into()),
+            session: AppSubagentSession {
+                session_id: uuid::Uuid::from_u128(1),
+                session_dir: "/saved/child".into(),
+            },
+        };
+        let chat = cx.new(|cx| {
+            Chat::saved_subagent(
+                crate::api::Api::new("http://127.0.0.1:1", "synthetic-never-used"),
+                WeakEntity::new_invalid(),
+                &target.id(),
+                target,
+                Some("running".into()),
+                window,
+                cx,
+            )
+        });
+        let calls = |start, end| {
+            let mut page = page(start, end);
+            for (id, row) in (start..end).zip(&mut page.messages) {
+                if (945..971).contains(&id) || id == 990 {
+                    row.role = "system".into();
+                    row.tool = Some(proteus_contracts::app_protocol::AppTranscriptTool {
+                        call_id: id.to_string(),
+                        name: "shell".into(),
+                        parent_call_id: None,
+                        terminal: None,
+                        args: serde_json::Value::Null,
+                        effective_args: None,
+                        status: "done".into(),
+                        result: Some("ok".into()),
+                        metadata: serde_json::Value::Null,
+                    });
+                }
+            }
+            page
+        };
+        chat.update(cx, |chat, cx| {
+            chat.apply_saved_tail(calls(950, 1000), cx);
+            let live = &chat.session.transcript;
+            let requested = chat.history.older_cursor().unwrap();
+            let changes = chat
+                .history
+                .accept_page(live, Direction::Older, &requested, calls(900, 950), 0..2)
+                .unwrap();
+            chat.apply_history_changes(changes, cx);
+            let first = chat.display_transcript().entries()[45].key;
+            let retained = chat.display_transcript().entries()[50].key;
+            let detail = chat.display_transcript().entries()[56].key;
+            chat.toggle_chain(first, cx);
+            assert!(chat.chain_open(first));
+            let changes = chat.history.merge_tail(&chat.session.transcript, 52..66);
+            chat.apply_history_changes(changes, cx);
+            assert!(!chat.chain_open(first));
+            assert!(
+                chat.chain_open(retained),
+                "scroll evicted the original header"
+            );
+            assert!(!chat.chain_open(chat.display_transcript().entries()[40].key));
+            chat.toggle_expanded(detail, cx);
+            chat.apply_saved_tail(calls(953, 1000), cx);
+            let head = chat.display_transcript().entries()[0].key;
+            assert!(chat.chain_open(head));
+            assert!(chat.expanded.contains(&detail));
+            chat.toggle_chain(head, cx);
+            assert!(chat.open_chains.is_empty());
+            chat.apply_saved_tail(calls(954, 1000), cx);
+            assert!(chat.open_chains.is_empty(), "manual collapse must stick");
+        });
+    });
+}
+
+#[test]
 fn overlapping_live_tail_keeps_older_visible_rows_until_the_anchor_reaches_live() {
     let (mut history, live) = fixture();
     let requested = history.request(Direction::Older, &live).unwrap();
@@ -820,6 +910,33 @@ fn streaming_tail_stays_separate_and_verified_snapshots_preserve_archive() {
 }
 
 #[test]
+fn settling_manual_compaction_keeps_the_open_summary_on_a_sliding_page() {
+    let (mut history, mut live) = fixture();
+    let mut streaming = rows(950, 1002);
+    streaming[50].text = "/compact".into();
+    streaming[50].message_id = None;
+    streaming[51].role = "system".into();
+    streaming[51].text = "Контекст сжат\nHand-off".into();
+    streaming[51].message_id = None;
+    let mut settled = streaming[3..].to_vec();
+    settled[47].message_id = Some(uuid::Uuid::from_u128(1001));
+    let mut receipt = rows(1002, 1003).pop().unwrap();
+    receipt.role = "assistant".into();
+    receipt.text = "Контекст сжат и сохранён.".into();
+    settled.push(receipt);
+    history.apply(&mut live, streaming, Some(cursor("first", 950)));
+    let notice = live.entries()[51].key;
+    let (_, changes) = history.apply(&mut live, settled, Some(cursor("second", 953)));
+    assert_eq!(live.entries()[48].key, notice);
+    assert_eq!(
+        crate::ui::chat::stamp::last_visible(live.entries()),
+        Some(48)
+    );
+    assert!(!changes.iter().any(|change| matches!(change,
+        Change::Spliced { start, removed, .. } if *start + *removed > 47 && *removed != 0)));
+}
+
+#[test]
 fn settled_snapshot_keeps_the_reading_row_and_pixel_offset_in_a_sliding_tail() {
     use gpui_kit::{ListAlignment, ListOffset, ListState, px};
 
@@ -847,7 +964,7 @@ fn settled_snapshot_keeps_the_reading_row_and_pixel_offset_in_a_sliding_tail() {
             inserted: 50
         }
     );
-    for item_ix in [2, 38, 51] {
+    for item_ix in [2, 38, 50, 51] {
         let list = ListState::new(52, ListAlignment::Top, px(400.));
         list.scroll_to(ListOffset {
             item_ix,
