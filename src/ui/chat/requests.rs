@@ -171,6 +171,26 @@ pub(super) fn approval_icon(request: &AppApprovalRequest) -> Lucide {
     }
 }
 
+pub(super) fn approval_title(request: &AppApprovalRequest) -> &'static str {
+    match approval_icon(request) {
+        Lucide::FilePen => "Изменить файлы?",
+        Lucide::SquareTerminal => "Выполнить команду?",
+        Lucide::Globe if request.call.name == "web_fetch" => "Открыть страницу?",
+        Lucide::Globe => "Обратиться к сети?",
+        _ => "Разрешить вызов?",
+    }
+}
+
+pub(super) fn approval_source(request: &AppApprovalRequest) -> Option<&str> {
+    request
+        .origin
+        .as_ref()?
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+}
+
 /// Why the tool asks: the agent's own justification, else the policy reason.
 fn approval_reason(request: &AppApprovalRequest) -> Option<String> {
     let reason = request
@@ -285,12 +305,12 @@ fn cache_choices(request: &AppApprovalRequest) -> Vec<(&'static str, ApprovalCac
         .is_some_and(|preview| preview.kind == "command");
     let mut choices = vec![if command {
         (
-            "Больше не спрашивать про эту команду",
+            "Ту же команду в этой папке",
             ApprovalCacheScope::ExactCommand,
         )
     } else {
         (
-            "Больше не спрашивать про этот вызов",
+            "Этот вызов с теми же параметрами",
             ApprovalCacheScope::ExactCall,
         )
     }];
@@ -310,7 +330,7 @@ fn cache_choices(request: &AppApprovalRequest) -> Vec<(&'static str, ApprovalCac
         .any(|scope| scope.as_str() == Some("workspace_write"));
     if writes && (flagged || listed) && !request.call.name.eq_ignore_ascii_case("shell") {
         choices.push((
-            "Разрешать запись в рабочей папке",
+            "Запись этим инструментом в рабочей папке",
             ApprovalCacheScope::WorkspaceWrite,
         ));
     }
@@ -333,6 +353,8 @@ fn grouped_approval_ids(
     let mut matching = approvals.iter().filter(|other| {
         request.call.name == other.call.name
             && request.call.args == other.call.args
+            && request.cwd == other.cwd
+            && request.origin == other.origin
             && request.preview == other.preview
     });
     let (Some(first), Some(second)) = (matching.next(), matching.next()) else {
@@ -370,13 +392,32 @@ fn render_approval_actions(
         }));
     let choices = cache_choices(request);
     let always = (!choices.is_empty()).then(|| {
+        if let [(_, scope)] = choices.as_slice() {
+            let scope = *scope;
+            let cached_id = id.clone();
+            return kit::button(SharedString::from(format!("approve-exact-{id}")))
+                .faded_label("Запомнить вызов")
+                .hint(
+                    "Разрешить этот вызов и его повторы с теми же параметрами и папкой в этой ветке до конца сеанса",
+                    cx,
+                )
+                .small()
+                .on_click(cx.listener(move |chat, _, window, cx| {
+                    chat.resolve_approval(cached_id.clone(), true, scope, cx);
+                    chat.focus(window, cx);
+                }))
+                .into_any_element();
+        }
         let chat = cx.entity().downgrade();
         let menu_id = id.clone();
         crate::ui::context::menu_button(
             SharedString::from(format!("approve-menu-{id}")),
             kit::button(SharedString::from(format!("approve-always-{id}")))
-                .faded_label("Разрешать всегда")
-                .hint("Выбрать, какие действия разрешать автоматически", cx)
+                .faded_label("Запомнить для…")
+                .hint(
+                    "Выбрать область разрешения в этой ветке до конца сеанса",
+                    cx,
+                )
                 .small(),
             true,
             move |menu, _, _| {
@@ -393,6 +434,7 @@ fn render_approval_actions(
             },
         )
         .align_end()
+        .into_any_element()
     });
     // The identical requests describe the same operation, including its
     // arguments and scope. The bulk action submits only the IDs shown here.
@@ -424,6 +466,7 @@ fn render_approval_actions(
         .child(
             kit::button(SharedString::from(format!("deny-{deny_id}")))
                 .faded_label("Отклонить")
+                .quiet(cx)
                 .children(expanded.then(|| key_hint("Esc")))
                 .small()
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -431,9 +474,9 @@ fn render_approval_actions(
                     this.focus(window, cx);
                 })),
         )
-        .child(allow)
         .children(always)
         .children(all)
+        .child(allow)
         .into_any_element()
 }
 
@@ -481,6 +524,7 @@ fn render_approval_preview(
         .filter(|_| diff.is_none())
         .map(|body| format::clip_block(body, PREVIEW_LINES, PREVIEW_CHARS));
     panel_card(cx)
+        .pb_0()
         .gap_2()
         .child(
             h_flex()
@@ -491,10 +535,20 @@ fn render_approval_preview(
                         .small()
                         .tone(IconTone::Muted),
                 )
-                .child(div().font_medium().child(match approval_icon(request) {
-                    Lucide::FilePen => "Нужно разрешение на изменение файлов",
-                    Lucide::SquareTerminal => "Нужно разрешение на выполнение команды",
-                    _ => "Нужно разрешение на вызов инструмента",
+                .child(div().font_medium().child(approval_title(request)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(faded(request.call.name.clone())),
+                )
+                .children(approval_source(request).map(|source| {
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(faded(format!("Субагент · {source}")))
                 }))
                 .children(summary.map(|summary| {
                     div()
@@ -550,4 +604,39 @@ fn render_approval_preview(
                 })
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod approval_scope_tests {
+    use super::{
+        AppApprovalRequest, ApprovalCacheScope, approval_title, cache_choices, grouped_approval_ids,
+    };
+    use proteus_contracts::domain::ToolCall;
+
+    fn request(id: &str, cwd: &str) -> AppApprovalRequest {
+        AppApprovalRequest::new(
+            id.into(),
+            ToolCall::new(
+                id,
+                "web_fetch",
+                serde_json::json!({"url":"https://example.org"}),
+            ),
+            cwd.into(),
+            String::new(),
+            None,
+        )
+    }
+
+    #[test]
+    fn web_read_is_exact_and_does_not_group_across_workspaces() {
+        let first = request("a", "/project");
+        assert_eq!(approval_title(&first), "Открыть страницу?");
+        assert_eq!(cache_choices(&first)[0].1, ApprovalCacheScope::ExactCall);
+        let others = [
+            first.clone(),
+            request("b", "/project"),
+            request("c", "/other"),
+        ];
+        assert_eq!(grouped_approval_ids(&first, &others), ["a", "b"]);
+    }
 }

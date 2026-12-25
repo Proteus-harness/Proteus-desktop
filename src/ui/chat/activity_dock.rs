@@ -8,7 +8,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::requests::{approval_icon, request_fresh};
+use super::requests::{approval_icon, approval_source, request_fresh};
 use super::user_input::question_title;
 use super::{Chat, ComposerSlot};
 use crate::ui::extensions::{self, ActivityContribution, ActivitySummary, Host};
@@ -160,7 +160,10 @@ impl Chat {
         if let Some(pending) = &self.session.pending {
             activities.extend(pending.approvals.iter().map(|request| Activity {
                 id: ActivityId::Approval(request.approval_id.clone()),
-                label: SharedString::new_static("Нужно разрешение"),
+                label: match approval_source(request) {
+                    Some(source) => format!("{source} · {}", request.call.name).into(),
+                    None => request.call.name.clone().into(),
+                },
                 icon: approval_icon(request),
                 summary: None,
             }));
@@ -223,13 +226,17 @@ impl Chat {
             .map_or((None, None), |(preview, actions)| (preview, Some(actions)));
         let mut triggers = Vec::new();
         let mut details = Vec::new();
+        let lone_approval = activities.len() == 1 && approval_actions.is_some();
         for activity in activities {
             let key = activity.id.key(cx.entity_id());
             let open = selected.as_ref() == Some(&activity.id);
             let id = activity.id.clone();
             let trigger = kit::button(key.clone())
-                .icon(activity.icon)
-                .faded_label(activity.label)
+                .when_else(
+                    lone_approval && open,
+                    |button| button.faded_label("Скрыть"),
+                    |button| button.icon(activity.icon).faded_label(activity.label),
+                )
                 .quiet(cx)
                 .xsmall()
                 .px_1()
@@ -297,6 +304,28 @@ impl Chat {
         let end = self.composer_extra(ComposerSlot::End, cx);
         if !dock_present(has_activity, start.is_some(), end.is_some()) {
             return None;
+        }
+        // A lone approval uses one footer. The disclosure stays available
+        // while folded; extra activities keep their own scrollable strip.
+        if lone_approval {
+            return Some(
+                v_flex()
+                    .w_full()
+                    .children(details)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .pl_2()
+                            .flex_wrap()
+                            .justify_between()
+                            .children(start)
+                            .children(triggers)
+                            .children(approval_actions)
+                            .children(end),
+                    )
+                    .into_any_element(),
+            );
         }
         // Keep the strip's own geometry independent of selection. The
         // composer is bottom-anchored: details grow above this stable row.
