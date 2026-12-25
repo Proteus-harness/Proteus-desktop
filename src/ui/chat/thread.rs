@@ -10,6 +10,7 @@ use proteus_contracts::app_protocol::{AppTranscriptSubagent, AppTranscriptTool};
 
 use super::images::{SentImages, render_sent_images};
 use super::replies::{ReplyRoutes, blank_user_text};
+use super::spacing::{ANSWER_SPACING, NOTE_SPACING, Spacing, TOOL_SPACING, USER_SPACING};
 use super::stamp;
 use super::tool_chain::{nesting, render_chain_header, reveal_rows};
 use super::tool_row::{ToolStatus, render_tool};
@@ -292,9 +293,7 @@ impl Chat {
             spacing.bottom = row_spacing(&entries[end - 1]).bottom;
         }
         // The turn footer owns actions; the user bubble needs only a small gap.
-        if ix > 0 && entries[ix - 1].role == Role::User && entry.role != Role::User {
-            spacing.top = 4.;
-        }
+        let spacing = spacing.after_user(ix > 0 && entries[ix - 1].role == Role::User);
         // A moving chain draws several members in one layout, then returns
         // them to individual rows. Mount only summaries the reader opened.
         let reasoning_rows = match head_chain {
@@ -442,13 +441,10 @@ impl Chat {
             .w_full()
             .justify_center()
             .px_6()
-            .pt(prefs::scaled(spacing.top * 4.))
-            .pb(prefs::scaled(spacing.bottom * 4.))
-            // Only the document has a top margin. A page boundary can
-            // move while this same message is still on screen.
-            .when(ix == 0 && self.history.window_start() == 0, |row| {
-                row.pt_6()
-            })
+            .pt(prefs::scaled(
+                spacing.top_px(ix == 0 && self.history.window_start() == 0),
+            ))
+            .pb(prefs::scaled(spacing.bottom_px()))
             .child(fade_in_if(
                 v_flex()
                     .w_full()
@@ -514,43 +510,15 @@ impl Chat {
     }
 }
 
-/// Vertical padding of a row in 4px units: tool calls sit tightly together,
-/// a user turn opens with extra space.
-#[derive(Clone, Copy)]
-struct Spacing {
-    top: f32,
-    bottom: f32,
-}
-
-const TOOL_SPACING: Spacing = Spacing {
-    top: 1.,
-    bottom: 1.,
-};
-
-/// Keep the same separate paddings as the settled virtual rows. GPUI snaps
-/// authored lengths to device pixels before layout: round(bottom + top)
-/// differs from round(bottom) + round(top) at fractional interface scales.
-const REASONING_SPACING: Spacing = Spacing {
-    top: 2.,
-    bottom: 2.,
-};
+const REASONING_SPACING: Spacing = NOTE_SPACING;
 
 fn row_spacing(entry: &Entry) -> Spacing {
     match (&entry.role, &entry.tool) {
-        (Role::User, _) => Spacing {
-            top: 4.,
-            bottom: 0.,
-        },
-        (Role::Assistant, _) => Spacing {
-            top: 2.,
-            bottom: 0.,
-        },
+        (Role::User, _) => USER_SPACING,
+        (Role::Assistant, _) => ANSWER_SPACING,
         (Role::System, Some(_)) => TOOL_SPACING,
         (Role::Reasoning, _) => REASONING_SPACING,
-        (Role::System, None) => Spacing {
-            top: 2.,
-            bottom: 2.,
-        },
+        (Role::System, None) => NOTE_SPACING,
     }
 }
 

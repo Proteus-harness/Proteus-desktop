@@ -33,6 +33,7 @@ mod session;
 use super::shared;
 #[cfg(test)]
 mod snapshot_tests;
+mod spacing;
 mod stamp;
 mod stream_batch;
 pub(in crate::ui) use stream_batch::yield_after_batch;
