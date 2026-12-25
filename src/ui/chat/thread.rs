@@ -220,7 +220,7 @@ impl Chat {
         } = pass;
         // The same parent walk decides visibility and indents a shown tool.
         let mut visible_depth = |row, entry: &Entry| match &entry.tool {
-            Some(tool) if progress.row(entries, tool).is_some() => None,
+            Some(tool) if entry.subagent.is_none() && progress.row(entries, tool).is_some() => None,
             Some(_) => self.nested_tool_depth(entries, row),
             None if stamp::compact_receipt(entries, row) => None,
             None => Some(0),
@@ -379,7 +379,10 @@ impl Chat {
             (_, Role::System, Some(tool), _) if crate::transcript::subagent::is_task(tool) => {
                 render_subagent(
                     entry.key,
-                    SubagentSource::Task(tool),
+                    entry
+                        .subagent
+                        .as_deref()
+                        .map_or(SubagentSource::Task(tool), SubagentSource::Progress),
                     self.projection.mark(entry),
                     self.session.connected,
                     cx,

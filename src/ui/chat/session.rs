@@ -259,7 +259,9 @@ impl Session {
         self.execution = snapshot.execution;
         self.root_thread = snapshot.root_thread_id;
         self.transcript.set_root_thread(snapshot.root_thread_id);
-        (snapshot.transcript, snapshot.history)
+        let mut rows = snapshot.transcript;
+        crate::transcript::subagent::fold_background(&mut rows);
+        (rows, snapshot.history)
     }
 
     /// Every original event retains its cursor gate and feedback transition.

@@ -9,10 +9,11 @@ use crate::transcript::{Entry, Role};
 
 #[cfg(test)]
 pub(super) fn hidden(entries: &[Entry], entry: &Entry) -> bool {
-    entry
-        .tool
-        .as_ref()
-        .is_some_and(|tool| crate::transcript::subagent::progress_row(entries, tool).is_some())
+    entry.subagent.is_none()
+        && entry
+            .tool
+            .as_ref()
+            .is_some_and(|tool| crate::transcript::subagent::progress_row(entries, tool).is_some())
 }
 
 /// A manual checkpoint has a system row plus a deterministic CLI receipt.
@@ -43,10 +44,11 @@ pub(super) fn last_visible_except(
     // entire resident history again on the next row.
     let mut progress = crate::transcript::subagent::ProgressRows::default();
     (0..entries.len()).rev().find(|&row| {
-        !entries[row]
-            .tool
-            .as_ref()
-            .is_some_and(|tool| progress.row(entries, tool).is_some())
+        (entries[row].subagent.is_some()
+            || !entries[row]
+                .tool
+                .as_ref()
+                .is_some_and(|tool| progress.row(entries, tool).is_some()))
             && !compact_receipt(entries, row)
             && !folded(row)
     })
@@ -105,8 +107,12 @@ pub(super) fn turn_end(
         time: None,
         copyable: false,
     };
+    let mut progress_time = None;
     for row in entries[..end].iter().rev() {
         if row.role == Role::User {
+            footer.time = footer
+                .time
+                .or(progress_time.filter(|&time| row.time.is_none_or(|prompt| time >= prompt)));
             return Some(footer);
         }
         // A trailing tool or system row can follow the recorded response.
@@ -114,7 +120,13 @@ pub(super) fn turn_end(
         if footer.metrics.is_none() {
             footer.metrics = row.turn_metrics.clone();
         }
-        footer.time = footer.time.or(row.time);
+        // A detached background row records when its child started, not
+        // when this turn ended. It may even predate the current prompt.
+        if row.subagent.is_some() && row.tool.is_none() {
+            progress_time = progress_time.or(row.time);
+        } else {
+            footer.time = footer.time.or(row.time);
+        }
         if !footer.copyable && row.role == Role::Assistant {
             // The copy affordance only needs to find the first nonblank
             // scalar; avoid scanning the suffix of a large padded answer.
@@ -124,6 +136,8 @@ pub(super) fn turn_end(
             return Some(footer);
         }
     }
+    // A lone progress card still has a meaningful timestamp of its own.
+    footer.time = footer.time.or(progress_time);
     // A clipped window may not contain the answer; copying can load it.
     footer.copyable = true;
     Some(footer)

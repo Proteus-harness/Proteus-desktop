@@ -779,12 +779,17 @@ fn message(
         return None;
     }
     let entry = &entries[index];
+    let lifecycle = entry.subagent.as_ref().map(|agent| agent.status.as_str());
     let (role, text) = if let Some(tool) = &entry.tool {
         // Tool outputs can contain files, environment values or large structured
         // data. Only display the step's name and lifecycle on this surface.
         (
             Role::Tool,
-            Cow::Owned(format!("{} · {}", tool.name, tool.status)),
+            Cow::Owned(format!(
+                "{} · {}",
+                tool.name,
+                lifecycle.unwrap_or(&tool.status)
+            )),
         )
     } else if let Some(child) = &entry.subagent {
         (
@@ -822,7 +827,7 @@ fn message(
         child: None,
         timestamp_ms: entry.time,
         tool_name: tool.map(|t| t.name.clone()),
-        tool_status: tool.map(|t| t.status.clone()),
+        tool_status: tool.map(|t| lifecycle.unwrap_or(&t.status).to_owned()),
         tool_layout: None,
         turn: None,
     })
@@ -1337,6 +1342,51 @@ mod tests {
         assert!(!wire.contains(&id.to_string()) && !wire.contains(&revision.to_string()));
         v.context = Arc::default();
         assert!(v.state().messages.iter().all(|m| !m.outside_context));
+    }
+
+    #[test]
+    fn background_table_stays_with_its_call_and_never_dates_a_later_answer() {
+        for running in [false, true] {
+            let mut v = view();
+            let transcript = serde_json::from_value(serde_json::json!([
+                {"role":"user","text":"first","images":[],"streaming":false,"timestamp_ms":1},
+                {"role":"system","text":"","images":[],"streaming":false,"timestamp_ms":2,
+                 "tool":{"call_id":"abc","name":"spawn_agent","args":{},"status":"done",
+                   "metadata":{"tool":"spawn_agent","child_thread_id":"bound"}}},
+                {"role":"user","text":"ау","images":[],"streaming":false,"timestamp_ms":200},
+                {"role":"assistant","text":"Я тут","images":[],"streaming":false,"timestamp_ms":300,
+                 "turn_metrics":{"output_tokens":34,"models":[]}},
+                {"role":"system","text":"","images":[],"streaming":false,"timestamp_ms":3,
+                 "subagent":{"child_thread_id":"bound","session":{"session_id":Uuid::from_u128(99),"session_dir":std::env::temp_dir()},"role":"editor","status":"failed","tools":[]}},
+                {"role":"system","text":"","images":[],"streaming":false,"timestamp_ms":100,
+                 "subagent":{"child_thread_id":"off-page","role":"explore","status":if running {"running"}else{"completed"},"tools":[]}}
+            ])).unwrap();
+            let event = AppServerEvent::SessionSnapshot {
+                snapshot: Box::new(AppSessionSnapshot {
+                    session_id: Uuid::from_u128(42),
+                    stream_id: "first".into(),
+                    seq: 1,
+                    root_thread_id: None,
+                    transcript,
+                    history: None,
+                    execution: Default::default(),
+                }),
+            };
+            assert_eq!(
+                v.apply(BatchItem::Barrier(PumpItem::Event(Box::new(event)))),
+                Ok(true)
+            );
+            let registry = super::super::details::Registry::default();
+            let watch = registry.watch("test");
+            let state = v.snapshot(Some(&watch));
+            assert_eq!(state.messages.len(), if running { 5 } else { 4 });
+            assert_eq!(state.messages[1].tool_status.as_deref(), Some("failed"));
+            assert!(state.messages[1].child.is_some());
+            assert_eq!(state.messages[3].text, "Я тут");
+            let last = state.messages.last().unwrap();
+            assert_eq!(last.timestamp_ms, Some(300));
+            assert_eq!(last.turn.as_ref().unwrap().output_tokens, Some(34));
+        }
     }
 
     #[test]

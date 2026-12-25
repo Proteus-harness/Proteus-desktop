@@ -40,15 +40,14 @@ pub(super) fn offers(entries: &[Entry], indices: &[usize], messages: &[Message])
             if entry.role != Role::System {
                 return None;
             }
-            let (session, title, status) = if let Some(tool) = &entry.tool {
-                if message.tool_name.is_none() || !details::safe(tool) {
-                    return None;
-                }
-                let (_, session) = subagent::task_link(tool)?;
-                // A task caption can include the logical target or private arguments.
-                (session, "Субагент", subagent::task_status(tool))
-            } else {
-                let agent = entry.subagent.as_ref()?;
+            if entry
+                .tool
+                .as_ref()
+                .is_some_and(|tool| message.tool_name.is_none() || !details::safe(tool))
+            {
+                return None;
+            }
+            let (session, title, status) = if let Some(agent) = &entry.subagent {
                 let session = agent.session.as_ref()?;
                 if agent.child_thread_id.is_empty() || !session.session_dir.is_absolute() {
                     return None;
@@ -58,6 +57,11 @@ pub(super) fn offers(entries: &[Entry], indices: &[usize], messages: &[Message])
                     agent.role.as_str(),
                     subagent::status(&agent.status),
                 )
+            } else {
+                let tool = entry.tool.as_ref()?;
+                let (_, session) = subagent::task_link(tool)?;
+                // A task caption can include the logical target or private arguments.
+                (session, "Субагент", subagent::task_status(tool))
             };
             if session.session_id.is_nil() {
                 return None;

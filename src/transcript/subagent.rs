@@ -4,6 +4,15 @@ use proteus_contracts::app_protocol::{
 };
 use serde::Deserialize;
 
+mod snapshot;
+pub(crate) use snapshot::fold_background;
+
+// A saved task with a folded status is its own visible row, not a second
+// progress card that should suppress the owner or another generation.
+fn standalone(entry: &super::Entry) -> bool {
+    entry.tool.is_none() && entry.subagent.is_some()
+}
+
 /// The live overlay is the single visual entry while it exists. A conflicting
 /// durable reference is not silently deduplicated into some other child.
 pub fn progress_row(entries: &[super::Entry], tool: &AppTranscriptTool) -> Option<usize> {
@@ -14,6 +23,7 @@ pub fn progress_row(entries: &[super::Entry], tool: &AppTranscriptTool) -> Optio
         entries
             .iter()
             .enumerate()
+            .filter(|(_, entry)| standalone(entry))
             .filter_map(|(row, entry)| Some((row, entry.subagent.as_deref()?))),
     )
 }
@@ -46,9 +56,8 @@ impl ProgressRows {
             && self.revisits >= entries.len() - self.scanned
         {
             if self.scanned < entries.len() {
-                self.positions.extend(
-                    (self.scanned..entries.len()).filter(|&row| entries[row].subagent.is_some()),
-                );
+                self.positions
+                    .extend((self.scanned..entries.len()).filter(|&row| standalone(&entries[row])));
                 self.scanned = entries.len();
             }
             let agent = |row: usize| {
@@ -85,10 +94,7 @@ impl ProgressRows {
                 Some(&known) => known,
                 None => {
                     // Discover more only if this lookup needs to see them.
-                    let Some(offset) = entries[self.scanned..]
-                        .iter()
-                        .position(|entry| entry.subagent.is_some())
-                    else {
+                    let Some(offset) = entries[self.scanned..].iter().position(standalone) else {
                         self.scanned = entries.len();
                         return None;
                     };
