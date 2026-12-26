@@ -1,6 +1,6 @@
 //! Compact extension widgets, shown under the composer or in the window bars.
-//! Details live in the hover tooltip; a click brings the extension forward
-//! when it has a panel; unpinned widgets are dragged between places, and the
+//! A popup owns its details. Other widgets can show details on hover.
+//! Unpinned widgets are dragged between places, and the
 //! context menu only hides or pins a widget.
 
 use std::rc::Rc;
@@ -105,7 +105,7 @@ pub(super) struct BadgeAppearance {
 /// only counts once the pointer is released without dragging.
 pub(super) fn pressable_badge(
     face: Face,
-    details: Details,
+    details: Option<Details>,
     host: &Host,
     appearance: BadgeAppearance,
     press: Option<Press>,
@@ -153,7 +153,9 @@ pub(super) fn pressable_badge(
         })
         .when(lifted, |badge| badge.opacity(drag::SOURCE_OPACITY))
         .child(face())
-        .tip_element(move |_, cx| tooltip_body(&details, cx))
+        .when_some(details, |badge, details| {
+            badge.tip_element(move |_, cx| tooltip_body(&details, cx))
+        })
         .when(!pinned, |badge| {
             badge.on_drag(dragged, move |dragged, _, window, cx| {
                 if let Some(drag_start) = &drag_start {

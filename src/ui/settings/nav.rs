@@ -9,12 +9,11 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
 
 use super::SettingsView;
 use super::widgets::changed_dot;
 use crate::settings::catalog::{
-    PageId, SESSION_STORAGE_SLOT, builtin_page_groups, changed_pages, page_text, slot_page,
+    PageId, SESSION_STORAGE_SLOT, builtin_page_groups, changed_pages, page_title, slot_page,
 };
 use crate::ui::divider;
 use crate::ui::extensions;
@@ -55,16 +54,6 @@ fn page_icon_name(page: &PageId) -> Lucide {
         PageId::Extensions => Lucide::Blocks,
         PageId::Extension(id) => extensions::find(id).map_or(Lucide::Puzzle, extensions::icon),
     }
-}
-
-fn parts(
-    page: PageId,
-    snapshot: Option<&ConfigBuilderSnapshot>,
-) -> (PageId, String, String, Lucide) {
-    let (title, description) = page_text(snapshot, &page);
-    let (title, description) = (title.to_owned(), description.to_owned());
-    let icon = page_icon_name(&page);
-    (page, title, description, icon)
 }
 
 impl SettingsView {
@@ -112,7 +101,8 @@ impl SettingsView {
         let theme = cx.theme();
         let snapshot = self.snapshot();
         let item = |page: PageId, changed: &HashSet<PageId>| {
-            let (page, title, description, icon) = parts(page, snapshot);
+            let title = page_title(snapshot, &page);
+            let icon = page_icon_name(&page);
             let selected = self.nav_page() == &page;
             let dot = changed.contains(&page);
             kit::button(ElementId::Name(format!("settings-nav-{page:?}").into()))
@@ -157,7 +147,9 @@ impl SettingsView {
                         .when(dot, |item| item.child(changed_dot(cx)))
                         .into_any_element()
                 })
-                .hint(&description, cx)
+                // A category is a destination, not a parameter. Keep only
+                // the label policy (e.g. reveal a clipped title).
+                .hint("", cx)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_page(page.clone(), window, cx)
                 }))
@@ -323,10 +315,10 @@ impl SettingsView {
 
 #[cfg(test)]
 #[::core::prelude::v1::test]
-fn builtin_navigation_uses_the_page_headings_and_hints() {
+fn builtin_navigation_keeps_descriptions_available_to_search() {
     for (_, pages) in builtin_page_groups(None) {
         for page in pages {
-            let (page, label, hint, _) = parts(page, None);
+            let (label, hint) = crate::settings::catalog::page_text(None, &page);
             assert_eq!(label, crate::settings::catalog::page_title(None, &page));
             assert!(!hint.trim().is_empty(), "missing hint for {page:?}");
         }

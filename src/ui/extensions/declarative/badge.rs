@@ -95,26 +95,40 @@ impl Render for DeclarativeBadge {
         let composer_selector = presentation.is_some_and(|presentation| {
             is_composer_selector(manifest.surfaces.popup.is_some(), place, &presentation.face)
         });
-        let mut details = if let Some(presentation) = presentation {
-            Details::new(&presentation.title, &presentation.lines)
-        } else {
-            Details::new(
-                &manifest.title,
-                (!manifest.description.is_empty()).then_some(&manifest.description),
-            )
-        };
-        if let Some(error) = error {
-            details.lines.push(format!("Ошибка: {error}").into());
-        }
         let rail = place.is_rail();
         let open = self.popup.is_open();
+        let title = presentation.map_or(manifest.title.as_str(), |p| p.title.as_str());
+        let hover = badge_hover(
+            manifest.surfaces.popup.is_some(),
+            open,
+            rail || presentation.is_none_or(|p| matches!(&p.face, Face::Icon { .. })),
+            error.is_some(),
+        );
+        let details = match hover {
+            Hover::None => None,
+            Hover::Title => Some(Details::new(title, std::iter::empty::<&str>())),
+            Hover::Details => {
+                let mut details = if let Some(p) = presentation {
+                    Details::new(title, &p.lines)
+                } else {
+                    Details::new(
+                        title,
+                        (!manifest.description.is_empty()).then_some(&manifest.description),
+                    )
+                };
+                if let Some(error) = error {
+                    details.lines.push(format!("Ошибка: {error}").into());
+                }
+                Some(details)
+            }
+        };
         let face: Rc<dyn Fn() -> AnyElement> = if let Some(presentation) = presentation {
             render_face(
                 &presentation.face,
                 FaceStyle {
                     id: ("badge-face", cx.entity_id()).into(),
                     icon,
-                    title: details.title.clone(),
+                    title: title.into(),
                     place,
                     caret_open: (!composer_selector).then_some(open),
                 },
@@ -209,6 +223,27 @@ pub(super) fn preview_face(extension_id: &str, id: ElementId, face: &Face, cx: &
         .flex_none()
         .child(face())
         .into_any_element()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Hover {
+    None,
+    Title,
+    Details,
+}
+
+// Do not put a second, unformatted version of the popup over the chat.
+// An unlabeled button still needs a name; runtime errors remain diagnosable.
+fn badge_hover(popup: bool, open: bool, icon: bool, error: bool) -> Hover {
+    if open {
+        Hover::None
+    } else if error || !popup {
+        Hover::Details
+    } else if icon {
+        Hover::Title
+    } else {
+        Hover::None
+    }
 }
 
 fn is_composer_selector(has_popup: bool, place: BadgePlace, face: &Face) -> bool {
@@ -344,7 +379,16 @@ fn should_hide(initially_hidden: bool, presentation_hidden: Option<bool>, error:
 
 #[cfg(test)]
 mod tests {
-    use super::should_hide;
+    use super::{Hover, badge_hover, should_hide};
+
+    #[test]
+    fn a_popup_owns_details_but_an_icon_keeps_its_name_and_errors_stay_visible() {
+        assert_eq!(badge_hover(true, false, false, false), Hover::None);
+        assert_eq!(badge_hover(true, false, true, false), Hover::Title);
+        assert_eq!(badge_hover(true, true, true, false), Hover::None);
+        assert_eq!(badge_hover(true, false, false, true), Hover::Details);
+        assert_eq!(badge_hover(false, false, false, false), Hover::Details);
+    }
 
     #[test]
     fn empty_context_badges_wait_for_content_but_errors_remain_visible() {

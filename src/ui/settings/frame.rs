@@ -11,7 +11,7 @@ use gpui_kit::*;
 use super::widgets::changed_dot;
 use super::{LoadState, SettingsView};
 use crate::declarative::manifest::Installed;
-use crate::settings::catalog::{PageId, changed_pages, page_labels, page_text};
+use crate::settings::catalog::{PageId, changed_pages, page_labels, page_title};
 use crate::ui::extensions::SettingsSurface;
 use crate::ui::fade::{caption, faded};
 use crate::ui::floor::floor;
@@ -150,20 +150,14 @@ impl SettingsView {
             PageId::Extension(id) => self.extension_page(id, extension, cx),
         };
         let switch = extension.map(|entry| self.extension_switch(entry, cx));
-        let (title, description) = extension.map_or_else(
-            || page_text(snapshot, &self.page),
-            |entry| {
-                (
-                    entry.manifest.title.as_str(),
-                    entry.manifest.description.as_str(),
-                )
-            },
+        let title = extension.map_or_else(
+            || page_title(snapshot, &self.page),
+            |entry| entry.manifest.title.clone(),
         );
         // Each connection is its own page for animation and scroll layout,
         // even though all of them share the same sidebar destination.
         let key = self.frame_key();
-        let heading = caption("settings-page-title", title.to_owned())
-            .description((!description.trim().is_empty()).then(|| description.to_owned()));
+        let heading = caption("settings-page-title", title);
         let column = page_column(cx)
             .pb_8()
             .gap(prefs::scaled(20.))

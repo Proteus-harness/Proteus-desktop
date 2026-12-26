@@ -327,9 +327,7 @@ impl Workspace {
             slots[slot].focus = Some(renaming.input.read(cx).focus_handle(cx));
         }
         let first_match = layout.first_match;
-        // Use the last completed layout until the new rows are measured.
         let scroll = self.session_list.scroll.clone();
-        let overflowing = scroll.max_offset_for_scrollbar().y > px(0.);
         self.session_list
             .set_layout(slots, session_slots, first_match, window);
         // Highlight the same visible target as the keyboard actions, not a
@@ -343,21 +341,6 @@ impl Workspace {
         let entering = self
             .sessions_arrived
             .is_some_and(|at| at.elapsed() < ENTRANCE);
-        let padding = if overflowing { rems(1.) } else { rems(0.5) };
-        let owner = cx.entity_id();
-        let gutter_probe = canvas(
-            {
-                let scroll = scroll.clone();
-                move |_, _, cx| {
-                    if overflowing != (scroll.max_offset_for_scrollbar().y > px(0.)) {
-                        cx.notify(owner);
-                    }
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size(px(0.));
         let list = list(
             scroll.clone(),
             cx.processor(move |this, index: usize, _, cx| {
@@ -366,7 +349,9 @@ impl Workspace {
                 div()
                     .pb(kit::compact_row_gap())
                     .pl_2()
-                    .pr(padding)
+                    // Always leave the track clear: expanding a group must not
+                    // reflow existing titles, timestamps or row actions.
+                    .pr_4()
                     .w_full()
                     .children(
                         items
@@ -381,7 +366,6 @@ impl Workspace {
         let list = self
             .session_list_actions(v_flex().flex_1().min_h_0().relative(), cx)
             .child(list)
-            .child(gutter_probe)
             .vertical_scrollbar(&scroll);
         let list = crate::ui::wheel::middle::area(
             "session-list",

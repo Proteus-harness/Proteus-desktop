@@ -3,7 +3,7 @@
 use super::items::{KINDS, kind_filter, kind_icon};
 use super::{SettingsView, Show};
 use crate::catalog::schema::Kind;
-use crate::settings::catalog::{PageId, page_text};
+use crate::settings::catalog::{PageId, page_title};
 use crate::ui::fade::caption;
 use crate::ui::kit::{ButtonLabel as _, Hint as _};
 use crate::ui::tabs::StripTab;
@@ -20,17 +20,19 @@ impl SettingsView {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let loading = !self.catalogs.loading.is_empty();
-        let (title, description) = page_text(self.snapshot(), &PageId::Catalog);
+        let title = page_title(self.snapshot(), &PageId::Catalog);
         h_flex()
             .pt_5()
             .pb_3()
             .gap_4()
             .items_center()
             .child(
-                div().flex_1().min_w_0().text_xl().font_semibold().child(
-                    caption("catalog-heading", title.to_owned())
-                        .description(Some(description.to_owned())),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xl()
+                    .font_semibold()
+                    .child(caption("catalog-heading", title)),
             )
             .child(
                 h_flex()
