@@ -16,6 +16,7 @@ impl Chat {
         &self,
         entry: &Entry,
         expanded: bool,
+        status_line: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = entry.key;
@@ -39,15 +40,19 @@ impl Chat {
             .child(icon)
             .child("Рассуждения")
             .children(mark);
-        row.child(disclosure_header(key, header, expanded, cx))
-            .children(details(
-                key,
-                expanded,
-                cx.theme().chat_secondary_foreground,
-                cx,
-                || body.unwrap_or_else(|| Part::Plain(entry.text.clone())),
-            ))
-            .into_any_element()
+        row.child(
+            disclosure_header(key, header, expanded, cx)
+                .when(status_line, |row| row.h_6())
+                .debug_selector(|| "chat-reasoning-header".into()),
+        )
+        .children(details(
+            key,
+            expanded,
+            cx.theme().chat_secondary_foreground,
+            cx,
+            || body.unwrap_or_else(|| Part::Plain(entry.text.clone())),
+        ))
+        .into_any_element()
     }
 
     pub(super) fn render_summary(

@@ -34,6 +34,9 @@ impl Render for Chat {
         let tail_group = last_visible
             .filter(|_| compact_tools)
             .and_then(|row| tool_group(self.display_transcript().entries(), row));
+        // The last raw entry can be a *settled* summary, hidden inside
+        // the very same header that showed the status one frame ago.
+        let folded_tail = matches!(&tail_group, Some(ToolGroup::Folded(_)));
         let tail_row = match &tail_group {
             Some(ToolGroup::Folded(rows)) => Some(rows.start),
             _ => last_visible,
@@ -112,7 +115,8 @@ impl Render for Chat {
             && self.session.running()
             && last_visible.is_some_and(|row| {
                 let entry = &self.display_transcript().entries()[row];
-                entry.role == crate::transcript::Role::Assistant
+                folded_tail
+                    || entry.role == crate::transcript::Role::Assistant
                     || entry.compaction().is_some()
                     || entry.tool.is_some()
                     || entry.subagent.is_some()
@@ -728,6 +732,41 @@ mod tests {
         });
         draw(visual);
         assert!(visual.debug_bounds("chat-activity-tail").is_none());
+        let live_extent = visual
+            .debug_bounds("chat-tool-chain-header")
+            .unwrap()
+            .size
+            .height
+            + visual
+                .debug_bounds("chat-reasoning-header")
+                .unwrap()
+                .size
+                .height;
+        let slot = visual.update(|window, _| window.rem_size() * 1.5);
+        assert!(
+            (live_extent - header.size.height - slot).abs() <= px(0.5),
+            "summary height: {live_extent:?}, baseline: {:?}, slot: {slot:?}",
+            header.size.height,
+        );
+        chat.update(visual, |chat, cx| {
+            let change = chat.session.transcript.apply_runtime_owned(
+                uuid::Uuid::nil(),
+                proteus_contracts::domain::Event::AssistantReasoningMessageCompleted {
+                    message_id: uuid::Uuid::from_u128(10),
+                    text: "Reasoning between tool calls".into(),
+                },
+            );
+            chat.apply_change(change, cx);
+            cx.notify();
+        });
+        draw(visual);
+        assert!(visual.debug_bounds("chat-reasoning-header").is_none());
+        chat.read_with(visual, |chat, cx| {
+            assert!(
+                chat.thread_view.read(cx).footer.reserve_stamp,
+                "a folded summary must not remove the footer of a tool chain"
+            );
+        });
         let header = visual.debug_bounds("chat-tool-chain-header").unwrap();
         visual.simulate_click(header.center(), Default::default());
         draw(visual);
