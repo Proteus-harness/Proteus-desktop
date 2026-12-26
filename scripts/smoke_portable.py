@@ -282,6 +282,32 @@ def verify_terminal_client(portable, source_manifest, workspace, env):
     assert "tui" in run(portable / "bin/proteus", "tui", "--help")
 
 
+def verify_process_peers(portable, workspace, work, env):
+    """Start the shipped inline roles on the parent's stdio route, without a model turn."""
+    root = work / "peers"
+    profile = root / "configs/config.toml"
+    profile.parent.mkdir(parents=True)
+    profile.write_bytes((portable / "share/configs/config.toml").read_bytes())
+    peer_env = dict(env, PROTEUS_CONFIG_HOME=str(root), PROTEUS_PROCESS_PEER_EVENTS="1",
+                    PROTEUS_AGENT_CONTROL_REMAINING_DEPTH="0")
+    parent = str(uuid.uuid4())
+    for role in ("explore", "editor"):
+        output = subprocess.check_output(
+            [portable / "bin/proteus", "--config", f"{profile}#agent=/{role}", "--cwd", workspace,
+             "--new-session", "--parent-session-id", parent, "server", "stdio"],
+            cwd=workspace, env=peer_env, input='{"type":"shutdown","id":"stop"}\n',
+            encoding="utf-8", timeout=30,
+        )
+        frames = [json.loads(line) for line in output_lines(output)]
+        first, last = frames[0], frames[-1]
+        assert first["type"] == "event" and first["event"]["type"] == "runtime", role
+        envelope = first["event"]["envelope"]
+        started = envelope["event"]["SessionStarted"]
+        assert started["session_id"] == envelope["session_id"] != parent, role
+        assert Path(started["session_dir"]).is_absolute(), role
+        assert last["type"] == "response" and last["id"] == "stop" and last["ok"], role
+
+
 def relocated_settings(portable, work, command):
     """Exercise the shipped transfer tool, independently of the launcher's best-effort migration."""
     source, destination = work / "settings-source", work / "settings-destination"
@@ -423,6 +449,8 @@ def probe(archive, extensions):
         checks = []
         verify_terminal_client(portable, source_manifest, workspace, env)
         checks.append("native_terminal_entry_points_without_path")
+        verify_process_peers(portable, workspace, work, env)
+        checks.append("inline_process_peers_forward_session_start")
         # Test the delivered installer and assets, not their checkout copies.
         # Only this private XDG home is populated; no menu or GUI is launched.
         installer = portable / "install-shortcut"
