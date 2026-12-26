@@ -2,6 +2,7 @@
 //! folder of its own, with a filter by title.
 
 use proteus_tabs::ChatKey;
+use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -115,18 +116,47 @@ impl Item {
     }
 }
 
+struct BranchReveal {
+    rows: Range<usize>,
+    key: SharedString,
+    open: bool,
+}
+
 struct SessionLayout<'a> {
     current: Option<&'a ChatKey>,
     branches: &'a std::collections::HashSet<ChatKey>,
     searching: bool,
     at: Instant,
     limit: usize,
+    reveals: Vec<BranchReveal>,
     items: Vec<Item>,
     session_slots: Vec<usize>,
     first_match: Option<usize>,
 }
 
 impl SessionLayout<'_> {
+    fn open(&self, row: &Row) -> bool {
+        let dir = &row.summary.key;
+        self.searching
+            || self.branches.contains(dir)
+            || (row.on_active_path && self.current != Some(dir))
+    }
+
+    // A few children can themselves expose thousands of rows. Count only
+    // visible descendants, stopping at the viewport plus overdraw budget.
+    fn fits(&self, rows: &[Row], remaining: &mut usize, cx: &App) -> bool {
+        if rows.len() > *remaining {
+            return false;
+        }
+        *remaining -= rows.len();
+        rows.iter().all(|row| {
+            row.children.is_empty()
+                || (!self.open(row)
+                    && !motion::moving_at(&branch_key(&row.summary.key), false, self.at, cx))
+                || self.fits(&row.children, remaining, cx)
+        })
+    }
+
     fn order_group(
         &self,
         len: usize,
@@ -144,10 +174,10 @@ impl SessionLayout<'_> {
         cx: &App,
     ) {
         let dir = &row.summary.key;
-        let open = self.searching
-            || self.branches.contains(dir)
-            || (row.on_active_path && self.current != Some(dir));
-        let branch_fits = !self.searching && row.children.len() <= self.limit;
+        let open = self.open(row);
+        let branch_fits = !self.searching
+            && (!row.on_active_path || self.current == Some(dir))
+            && row.children.len() <= self.limit;
         let key = Rc::new(dir.clone());
         let ordinal = self.session_slots.len();
         self.session_slots.push(self.items.len());
@@ -169,13 +199,21 @@ impl SessionLayout<'_> {
         if self.first_match.is_none() && row.direct_match {
             self.first_match = Some(ordinal);
         }
-        if open && !row.children.is_empty() {
+        if row.children.is_empty() {
+            return;
+        }
+        let moving = branch_fits.then(|| branch_key(dir)).filter(|key| {
+            let mut remaining = self.limit;
+            motion::moving_at(key, open, self.at, cx)
+                && self.fits(&row.children, &mut remaining, cx)
+        });
+        if open || moving.is_some() {
             let child_group = if row.mark.archived {
                 None
             } else {
                 self.order_group(row.children.len(), || OrderGroup::Children(key))
             };
-            let appearing = appearing || (branch_fits && self.opening(&branch_key(dir), cx));
+            let start = self.items.len();
             self.add_all(
                 &row.children,
                 depth + 1,
@@ -183,6 +221,13 @@ impl SessionLayout<'_> {
                 child_group.as_ref(),
                 cx,
             );
+            if let Some(key) = moving {
+                self.reveals.push(BranchReveal {
+                    rows: start..self.items.len(),
+                    key,
+                    open,
+                });
+            }
         }
     }
 
@@ -217,6 +262,7 @@ impl Workspace {
             searching: !self.session_list.search.is_empty(),
             at,
             limit: self.session_list.animation_row_limit(window),
+            reveals: Vec::new(),
             items: Vec::new(),
             session_slots: Vec::new(),
             first_match: None,
@@ -317,6 +363,7 @@ impl Workspace {
             layout.items.push(Item::Empty);
         }
         let mut items = layout.items;
+        let reveals = layout.reveals;
         let session_slots = layout.session_slots;
         let mut slots: Vec<_> = items.iter().map(Item::slot).collect();
         if let Some(renaming) = &self.renaming
@@ -328,6 +375,8 @@ impl Workspace {
         }
         let first_match = layout.first_match;
         let scroll = self.session_list.scroll.clone();
+        self.session_list
+            .remeasure_branches(reveals.iter().map(|reveal| reveal.rows.clone()));
         self.session_list
             .set_layout(slots, session_slots, first_match, window);
         // Highlight the same visible target as the keyboard actions, not a
@@ -346,7 +395,7 @@ impl Workspace {
             cx.processor(move |this, index: usize, _, cx| {
                 // Keep the list's wheel hitbox full width. GPUI Fast snaps
                 // virtual row origins, so apply the side insets to the row.
-                div()
+                let mut row = div()
                     .pb(kit::compact_row_gap())
                     .pl_2()
                     // Always leave the track clear: expanding a group must not
@@ -358,7 +407,17 @@ impl Workspace {
                             .get(index)
                             .map(|item| this.render_panel_item(item, entering, cx)),
                     )
-                    .into_any_element()
+                    .into_any_element();
+                // Keep each chat in its own anchorable slot. Clip the gap
+                // too, and sample nested disclosures at the same instant.
+                for reveal in reveals.iter().filter(|r| r.rows.contains(&index)) {
+                    let body = motion::reveal_at(reveal.key.clone(), reveal.open, at, cx, || row);
+                    row = div()
+                        .id(("session-reveal", index))
+                        .children(body)
+                        .into_any_element();
+                }
+                row
             }),
         )
         .size_full()
@@ -795,6 +854,110 @@ mod tests {
         assert_eq!(shown, [0, 1, 2, 3, 4, 5, 6, 7].map(key));
         assert_eq!(extras, [key(5), key(6)]);
         assert_eq!(hidden, 0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn nested_branch_moves_the_following_chat_without_combining_slots() {
+        // List prepaint and icon loading need a current GPUI view, not a bare Div.
+        struct Panel {
+            workspace: Entity<Workspace>,
+            at: Instant,
+        }
+
+        impl Render for Panel {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.workspace
+                    .update(cx, |ws, cx| ws.render_sessions_at(window, cx, self.at))
+            }
+        }
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let cx = app.add_empty_window();
+        let path = "/synthetic/branch";
+        let key = |i| project_chat(path, i);
+        let workspace = cx.update(|window, cx| {
+            cx.new(|cx| {
+                let mut workspace = Workspace::test_empty(window, cx);
+                workspace.sessions = project_chats(path, 100, 4);
+                workspace.sessions[1].parent = Some(key(0));
+                workspace.sessions[2].parent = Some(key(1));
+                workspace.session_list.branches.insert(key(1));
+                workspace
+            })
+        });
+        let panel = cx.update(|_, cx| {
+            cx.new(|_| Panel {
+                workspace: workspace.clone(),
+                at: Instant::now(),
+            })
+        });
+        let mut draw = |open: bool, elapsed: Duration| {
+            cx.update(|_, cx| {
+                workspace.update(cx, |ws, cx| {
+                    if open && ws.session_list.branches.insert(key(0)) {
+                        motion::toggled(branch_key(&key(0)), true, cx);
+                    }
+                });
+                panel.update(cx, |panel, _| panel.at = Instant::now() + elapsed);
+            });
+            cx.draw(point(px(0.), px(0.)), size(px(340.), px(440.)), |_, _| {
+                panel.clone().into_any_element()
+            });
+            workspace.read_with(cx, |ws, _| {
+                let parent = chat_slot(ws, &key(0));
+                let next = chat_slot(ws, &key(3));
+                if open {
+                    assert_eq!(chat_slot(ws, &key(1)), parent + 1);
+                    assert_eq!(chat_slot(ws, &key(2)), parent + 2);
+                }
+                ws.session_list.scroll.bounds_for_item(next).unwrap().top()
+            })
+        };
+        let closed = draw(false, Duration::ZERO);
+        let opening = draw(true, motion::SLOW / 2);
+        let opened = draw(true, motion::SLOW);
+        assert!(closed < opening && opening < opened);
+    }
+
+    #[::core::prelude::v1::test]
+    fn closing_branch_keeps_the_anchor_through_reversal_and_settles_without_motion() {
+        with_session_panel(|workspace, window, cx| {
+            let path = "/synthetic/branch";
+            let parent = project_chat(path, 0);
+            let child = project_chat(path, 1);
+            workspace.sessions = project_chats(path, 100, 3);
+            workspace.sessions[1].parent = Some(parent.clone());
+            workspace.session_list.branches.insert(parent.clone());
+            let _ = workspace.render_sessions(window, cx);
+            let top = ListOffset {
+                item_ix: chat_slot(workspace, &child),
+                offset_in_item: px(5.),
+            };
+            workspace.session_list.scroll.scroll_to(top);
+            workspace.session_list.branches.remove(&parent);
+            motion::toggled(branch_key(&parent), false, cx);
+            let _ = workspace.render_sessions(window, cx);
+            assert_eq!(chat_slot(workspace, &child), top.item_ix);
+            workspace.session_list.branches.insert(parent.clone());
+            motion::toggled(branch_key(&parent), true, cx);
+            let _ = workspace.render_sessions(window, cx);
+            assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
+
+            cx.set_reduce_motion(true);
+            workspace.session_list.branches.remove(&parent);
+            motion::toggled(branch_key(&parent), false, cx);
+            let _ = workspace.render_sessions(window, cx);
+            assert!(
+                workspace
+                    .session_list
+                    .visible_cursor(Some(&child))
+                    .is_none()
+            );
+        });
     }
 
     #[::core::prelude::v1::test]

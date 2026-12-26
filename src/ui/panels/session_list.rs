@@ -5,6 +5,7 @@
 use proteus_tabs::ChatKey;
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -101,6 +102,7 @@ pub(in crate::ui) struct SessionList {
     more_at_top: Option<Rc<Path>>,
     pub(super) scroll: ListState,
     row_hint: Pixels,
+    moving_branches: Vec<Range<usize>>,
     pub focus: FocusHandle,
     /// Project folders folded shut.
     pub collapsed: HashSet<PathBuf>,
@@ -142,6 +144,7 @@ impl SessionList {
             scroll: ListState::new(0, ListAlignment::Top, OVERDRAW)
                 .with_uniform_item_height(row_hint),
             row_hint,
+            moving_branches: Vec::new(),
             focus: cx.focus_handle(),
             collapsed: HashSet::new(),
             search_collapsed: HashSet::new(),
@@ -197,6 +200,16 @@ impl SessionList {
                 .get(self.scroll.logical_scroll_top().item_ix)
                 .is_some_and(|slot| matches!(&slot.id, ItemId::More(key) if key == path));
         self.more_at_top = at_top.then(|| path.clone());
+    }
+
+    // Invalidate the last frame's fractional heights before splicing, while
+    // the ranges still refer to those rows. This includes the settling frame;
+    // freshly inserted children already need measurement on their first frame.
+    pub(super) fn remeasure_branches(&mut self, moving: impl Iterator<Item = Range<usize>>) {
+        for rows in self.moving_branches.drain(..) {
+            self.scroll.remeasure_items(rows);
+        }
+        self.moving_branches.extend(moving);
     }
 
     pub(super) fn set_layout(
