@@ -91,8 +91,7 @@ impl ContextProjection {
     }
 
     pub(super) fn mark(&self, entry: &Entry) -> Option<Div> {
-        self.excludes(entry)
-            .then(|| marker("Вне контекста последнего запроса к модели. В истории чата сохранено."))
+        self.excludes(entry).then(|| marker("Вне контекста"))
     }
 }
 

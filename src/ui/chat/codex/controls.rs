@@ -2,7 +2,7 @@
 // (catalog-driven model selection in the conversation's input controls).
 use super::*;
 use crate::tool_display::{PlanStep, StepStatus};
-use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
+use crate::ui::kit::{self, ButtonLabel as _};
 use crate::ui::{motion, prefs};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Placement;
@@ -117,7 +117,6 @@ impl Chat {
             "codex-model-menu",
             kit::button("codex-model")
                 .faded_label(title)
-                .hint("Модель Codex", cx)
                 .quiet(cx)
                 .small()
                 .px_1()
@@ -165,7 +164,6 @@ impl Chat {
             "codex-effort-menu",
             kit::button("codex-effort")
                 .faded_label(selected.clone().unwrap_or_else(|| "По умолчанию".into()))
-                .hint("Глубина рассуждений", cx)
                 .quiet(cx)
                 .small()
                 .px_1()

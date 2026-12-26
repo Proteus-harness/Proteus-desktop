@@ -136,7 +136,7 @@ impl Chat {
     ) -> AnyElement {
         let copied = self.turn_copy.phase == CopyPhase::Copied(key);
         let view = prefs::visual(cx).view;
-        let (label, rate) = turn_label(&end, view);
+        let (label, _) = turn_label(&end, view);
         footer_row(view.turn_info_always, cx)
             .self_start()
             .w_full()
@@ -145,19 +145,28 @@ impl Chat {
                 let copy = kit::button(ElementId::NamedInteger("copy-turn".into(), key))
                     .quiet(cx)
                     .xsmall()
-                    .icon(if copied { IconName::Check } else { IconName::Copy })
+                    .icon(if copied {
+                        IconName::Check
+                    } else {
+                        IconName::Copy
+                    })
                     .disabled(self.turn_copy.phase == CopyPhase::Pending(key))
-                    .hint(if copied { "Скопировано" } else { "Копировать ответ" }, cx)
+                    .hint(
+                        if copied {
+                            "Скопировано"
+                        } else {
+                            "Копировать ответ"
+                        },
+                        cx,
+                    )
                     .on_click(cx.listener(move |chat, _, _, cx| {
                         chat.copy_turn(key, end_key, cx);
                     }));
                 row.child(div().flex_none().child(copy))
             })
             .when(!label.is_empty(), |row| {
-                let caption = fade::caption(ElementId::NamedInteger("turn-info".into(), key), label)
-                    .description(rate.then_some(
-                        "Среднее число выходных токенов в секунду за ход. Учитывается время запросов к модели без пауз между ними.",
-                    ));
+                let caption =
+                    fade::caption(ElementId::NamedInteger("turn-info".into(), key), label);
                 row.child(div().min_w_0().px_1().text_xs().child(caption))
             })
             .into_any_element()

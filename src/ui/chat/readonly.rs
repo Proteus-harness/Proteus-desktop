@@ -398,7 +398,6 @@ impl Chat {
             }
             let button = button
                 .faded_label("Повторить")
-                .hint("Повторить чтение сохранённой истории", cx)
                 .on_click(cx.listener(|chat, _, _, cx| chat.retry_failed_readonly_history(cx)));
             #[cfg(test)]
             let button = button.on_prepaint(retry_tests::capture_retry);

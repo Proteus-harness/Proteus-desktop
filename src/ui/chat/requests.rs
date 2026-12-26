@@ -414,10 +414,6 @@ fn render_approval_actions(
             SharedString::from(format!("approve-menu-{id}")),
             kit::button(SharedString::from(format!("approve-always-{id}")))
                 .faded_label("Запомнить для…")
-                .hint(
-                    "Выбрать область разрешения в этой ветке до конца сеанса",
-                    cx,
-                )
                 .small(),
             true,
             move |menu, _, _| {

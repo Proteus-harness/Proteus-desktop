@@ -689,11 +689,8 @@ fn render_subagent(
         _ => ToolStatus::Interrupted,
     };
     let available = link.is_some();
-    let action = if available {
-        "Открыть чат субагента в соседней панели"
-    } else {
-        "У этой задачи нет сохранённой привязки к чату субагента"
-    };
+    let unavailable =
+        (!available).then_some("У этой задачи нет сохранённой привязки к чату субагента");
     h_flex()
         .id(row_id("subagent", key))
         .when(mark.is_some(), super::projection::dim)
@@ -730,7 +727,7 @@ fn render_subagent(
                 .min_w_0()
                 .max_w(relative(0.35))
                 .font_semibold()
-                .child(caption(row_id("subagent-role", key), role).description(Some(action))),
+                .child(caption(row_id("subagent-role", key), role).description(unavailable)),
         )
         .when_some(description, |row, description| {
             row.child(div().flex_1().min_w_0().child(faded(description)))

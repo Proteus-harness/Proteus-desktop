@@ -167,17 +167,18 @@ pub(super) fn render_tool(
             .pt_1()
             .into_any_element()
     });
-    // The parameters belong to the compact name. Anchoring the tooltip to
-    // the stretched disclosure row positions it far away in a wide chat.
-    let name = super::tool_hint::row(
-        div()
-            .id(row_id("tool-name", key))
-            .min_w_0()
-            .child(faded(tool_display::display_name(&tool.name))),
-        cx.entity().downgrade(),
-        key,
-        tool.call_id.clone(),
-    );
+    // Arguments are already one click away. Only a collapsed, failed
+    // call needs an extra diagnostic preview as the pointer passes over it.
+    let name = div()
+        .id(row_id("tool-name", key))
+        .min_w_0()
+        .child(faded(tool_display::display_name(&tool.name)));
+    let name = if !expanded && matches!(tool.status.as_str(), "failed" | "denied") {
+        super::tool_hint::row(name, cx.entity().downgrade(), key, tool.call_id.clone())
+            .into_any_element()
+    } else {
+        name.self_start().max_w_full().into_any_element()
+    };
     let mark = chat.projection.mark(entry);
     let row = v_flex().when(mark.is_some(), super::projection::dim);
     let header = h_flex()
