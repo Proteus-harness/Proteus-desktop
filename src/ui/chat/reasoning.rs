@@ -12,21 +12,21 @@ use crate::ui::kit::{self, Pressable as _};
 use crate::ui::motion::{Spinner, chevron, reveal};
 use crate::ui::prefs;
 
-// A public summary item can contain several heading-only paragraphs. Show
-// them as labels, not as one more disclosure. Keep substantive Markdown in
-// the existing paged renderer; do not flatten it or scan a long body.
-fn summary_lines(text: &str, streaming: bool) -> Option<Vec<&str>> {
+// Keep all headings of a public summary in a single selectable text run.
+// Substantive Markdown still uses the existing paged disclosure.
+fn summary_text(text: &str, streaming: bool) -> Option<String> {
     if text.len() > 1024 {
         return None;
     }
     let text = text.trim();
-    let mut lines = Vec::new();
+    let mut summary = String::new();
     let mut parts = text
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .enumerate()
         .peekable();
-    while let Some(line) = parts.next() {
+    while let Some((i, line)) = parts.next() {
         // OpenAI can split either delimiter between deltas. Only the last
         // paragraph may still be incomplete.
         let partial = streaming && parts.peek().is_none();
@@ -48,12 +48,15 @@ fn summary_lines(text: &str, streaming: bool) -> Option<Vec<&str>> {
         } else {
             return None;
         };
-        if label.is_empty() || label.chars().count() > 120 || lines.len() == 4 {
+        if label.is_empty() || label.chars().count() > 120 || i == 4 {
             return None;
         }
-        lines.push(label);
+        if i != 0 {
+            summary.push('\n');
+        }
+        summary.push_str(label);
     }
-    (streaming || !lines.is_empty()).then_some(lines)
+    (streaming || !summary.is_empty()).then_some(summary)
 }
 
 impl Chat {
@@ -64,30 +67,32 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = entry.key;
-        let mut mark = self.projection.mark(entry);
+        let mark = self.projection.mark(entry);
         let row = v_flex()
             .w_full()
             .when(mark.is_some(), super::projection::dim);
         let brain = || Icon::new(Lucide::Brain).xsmall().tone(IconTone::Muted);
-        if let Some(lines) = summary_lines(&entry.text, entry.streaming) {
+        if let Some(summary) = summary_text(&entry.text, entry.streaming) {
+            if summary.is_empty() {
+                return Empty.into_any_element();
+            }
             return row
-                .id(row_id("summary-lines", key))
-                .text_sm()
-                .text_color(cx.theme().chat_secondary_foreground)
-                .gap_2()
-                .children(lines.into_iter().enumerate().map(|(i, label)| {
+                .child(
                     h_flex()
                         .debug_selector(|| "chat-summary-line".into())
+                        .items_start()
                         .min_w_0()
                         .gap_2()
-                        .child(brain())
+                        .text_sm()
+                        .text_color(cx.theme().chat_secondary_foreground)
+                        .child(h_flex().flex_none().h_5().child(brain()))
                         .child(
                             div()
                                 .min_w_0()
-                                .child(SelectableText::new(("summary-line", i), label.to_owned())),
+                                .child(SelectableText::new(row_id("summary-text", key), summary)),
                         )
-                        .children(mark.take())
-                }))
+                        .children(mark),
+                )
                 .into_any_element();
         }
         let body = self.replies.rendered(key);
@@ -217,24 +222,26 @@ fn details(
 
 #[cfg(test)]
 mod tests {
-    use super::summary_lines;
+    use super::summary_text;
 
     #[test]
-    fn each_public_heading_is_a_label_even_while_the_last_one_is_streaming() {
+    fn public_headings_share_one_text_run_through_streaming_and_completion() {
         let message = "**First**\n\n**Second**";
         for end in 0..=message.len() {
-            let labels =
-                summary_lines(&message[..end], true).expect("no disclosure during streaming");
-            assert!(labels.iter().all(|text| !text.contains('*')));
+            let text = summary_text(&message[..end], true).expect("no disclosure during streaming");
+            assert!("First\nSecond".starts_with(&text));
         }
-        assert_eq!(summary_lines(message, false), Some(vec!["First", "Second"]));
         assert_eq!(
-            summary_lines("**First**\r\n\r\n**Second*", true),
-            Some(vec!["First", "Second"])
+            summary_text(message, false).as_deref(),
+            Some("First\nSecond")
         );
         assert_eq!(
-            summary_lines("Проверяю сборку", false),
-            Some(vec!["Проверяю сборку"])
+            summary_text("**First**\r\n\r\n**Second*", true).as_deref(),
+            Some("First\nSecond")
+        );
+        assert_eq!(
+            summary_text("Проверяю сборку", false).as_deref(),
+            Some("Проверяю сборку")
         );
     }
 
@@ -247,7 +254,7 @@ mod tests {
             "**open",
             &"x".repeat(2048),
         ] {
-            assert!(summary_lines(body, false).is_none());
+            assert!(summary_text(body, false).is_none());
         }
     }
 }
