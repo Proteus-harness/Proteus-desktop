@@ -178,7 +178,7 @@ impl PickerOwner for FontControl {
         let picker = cx.new(|cx| {
             Picker::new(
                 options,
-                "".into(),
+                "Поиск шрифтов".into(),
                 "Шрифты не найдены".into(),
                 window,
                 cx,
@@ -193,13 +193,7 @@ impl PickerOwner for FontControl {
                     });
                 },
             )
-            .height_limit(|window| {
-                // The outer font popup has 6 scaled px of padding on each side.
-                (motion::popup_inner_height(window)
-                    - prefs::scaled(12.).to_pixels(window.rem_size()))
-                .max(px(0.))
-            })
-            .search_label("Поиск шрифтов")
+            .marked_selection()
             .render_label(move |option, _, cx| {
                 div()
                     .min_w_0()
@@ -211,10 +205,7 @@ impl PickerOwner for FontControl {
                     .into_any_element()
             })
         });
-        let focus = picker.read(cx).focus(cx);
-        focus.focus(window, cx);
-        let search = picker.read(cx).search_focus(cx);
-        self.menu.show(picker.into(), focus, search, cx);
+        self.menu.show_list(picker, window, cx);
     }
 }
 

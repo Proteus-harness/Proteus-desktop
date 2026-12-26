@@ -95,7 +95,7 @@ impl ConfigPicker {
         let picker = cx.new(|cx| {
             Picker::new(
                 Vec::new(),
-                "".into(),
+                "Поиск конфигов".into(),
                 "Загружаю список…".into(),
                 window,
                 cx,
@@ -103,6 +103,7 @@ impl ConfigPicker {
                     select(Some(row.path), window, cx);
                 },
             )
+            .marked_selection()
             .render_label(|option, _, cx| {
                 let row = &option.value;
                 h_flex()
@@ -126,7 +127,6 @@ impl ConfigPicker {
                     - prefs::scaled(96.).to_pixels(window.rem_size()))
                 .max(px(0.))
             })
-            .search_label("Поиск конфигов")
         });
         let root = catalog::config_home();
         let load = cx
@@ -139,7 +139,7 @@ impl ConfigPicker {
                 this.picker.update(cx, |picker, cx| {
                     picker.set_options(
                         choices(catalog.files),
-                        "".into(),
+                        "Поиск конфигов".into(),
                         "Конфиги не найдены".into(),
                         window,
                         cx,

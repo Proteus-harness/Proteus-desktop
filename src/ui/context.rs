@@ -26,6 +26,7 @@ struct MenuState {
     pointer_anchor: Option<Bounds<Pixels>>,
     popup: motion::Popup<Entity<PopupMenu>>,
     measure_height: Option<Pixels>,
+    scroll: Option<gpui_kit::ScrollHandle>,
     /// Whether this pointer press began while the menu was still open.
     pressed_open: bool,
 }
@@ -153,7 +154,6 @@ impl RenderOnce for ContextMenu {
         let opened = state.clone();
         let pressed = state.clone();
         let build = self.build;
-        let measure_build = build.clone();
         let menu_open = state.read(cx).popup.is_open();
         let disabled = matches!(&self.trigger, Trigger::Split(_, _, _, true));
         let align_end = self.align_end || matches!(&self.trigger, Trigger::Split(..));
@@ -255,11 +255,8 @@ impl RenderOnce for ContextMenu {
                     cx,
                 );
             if natural.height > max_height {
-                menu.update(cx, |menu, cx| {
-                    menu.rebuild(window, cx, |menu, window, cx| {
-                        measure_build(menu, window, cx).scrollable(true)
-                    });
-                });
+                let handle = menu.update(cx, PopupMenu::scroll_in_host);
+                state.update(cx, |state, _| state.scroll = Some(handle));
             }
         }
         let shown = state.update(cx, |state, cx| {
@@ -283,6 +280,10 @@ impl RenderOnce for ContextMenu {
                 .border_color(super::kit::settings_selector_border(cx))
         } else {
             frame
+        };
+        let menu = match state.read(cx).scroll.clone() {
+            Some(handle) => super::wheel::fades::tracked(menu, handle, cx.theme().popover, false),
+            None => menu.into_any_element(),
         };
         root.child(motion::popup(
             div().relative().p(inset).child(menu),
@@ -337,6 +338,7 @@ fn open(state: &Entity<MenuState>, build: &Build, inset: Rems, window: &mut Wind
     let menu_focus = menu.focus_handle(cx);
     menu_focus.focus(window, cx);
     let generation = state.update(cx, |state, _| {
+        state.scroll = None;
         state.measure_height = Some(max_height);
         state.popup.show(menu.clone())
     });

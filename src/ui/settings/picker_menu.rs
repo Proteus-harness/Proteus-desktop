@@ -1,5 +1,7 @@
-//! Shared searchable settings selectors. Only input and content differ between
-//! the asynchronous configuration catalog and the installed-font inventory.
+//! One anchored picker for long option lists, font previews and async catalogs.
+use super::widgets::MenuOption;
+use crate::ui::kit::ButtonLabel as _;
+use crate::ui::picker::{Choice, Picker};
 use crate::ui::{kit, motion, prefs};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
@@ -30,6 +32,25 @@ impl PickerMenu {
             pressed_open: false,
         }
     }
+    pub(super) fn show_list<T: Clone + PartialEq + 'static, V: 'static>(
+        &mut self,
+        picker: Entity<Picker<T>>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        picker.update(cx, |picker, _| {
+            picker.set_height_limit(|window| {
+                (motion::popup_inner_height(window)
+                    - prefs::scaled(12.).to_pixels(window.rem_size()))
+                .max(px(0.))
+            })
+        });
+        let focus = picker.read(cx).focus(cx);
+        let search = picker.read(cx).search_focus(cx);
+        search.focus(window, cx);
+        self.show(picker.into(), focus, search, cx);
+    }
+
     pub(super) fn show<V: 'static>(
         &mut self,
         content: AnyView,
@@ -178,5 +199,79 @@ pub(super) trait PickerOwner: Sized + 'static {
                 .border_color(kit::settings_selector_border(cx)),
             cx,
         ))
+    }
+}
+
+/// The visible choices and handler are captured together on open, just like
+/// short menus. Values never need to be comparable or serialized for search.
+#[derive(IntoElement, Clone)]
+pub(super) struct Searchable<T: Clone + 'static> {
+    pub id: ElementId,
+    pub label: SharedString,
+    pub options: Rc<Vec<MenuOption<T>>>,
+    pub select: Rc<dyn Fn(T, &mut Window, &mut App)>,
+}
+
+struct ChoiceControl<T: Clone + 'static> {
+    menu: PickerMenu,
+    selector: Searchable<T>,
+}
+
+impl<T: Clone + 'static> RenderOnce for Searchable<T> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = ElementId::Name(format!("settings-menu-{:?}", self.id).into());
+        let control = window.use_keyed_state(id.clone(), cx, |_, cx| ChoiceControl {
+            menu: PickerMenu::new(cx),
+            selector: self.clone(),
+        });
+        control.update(cx, |this, cx| {
+            let root = div().id(id).relative().min_w_0().max_w_full();
+            let button = kit::button(self.id.clone())
+                .settings_selector(cx)
+                .small()
+                .px_1p5()
+                .faded_label(self.label.clone())
+                .min_w_0()
+                .max_w_full();
+            this.selector = self;
+            this.render_menu(root, button, 300., window, cx)
+        })
+    }
+}
+
+impl<T: Clone + 'static> PickerOwner for ChoiceControl<T> {
+    fn menu(&mut self) -> &mut PickerMenu {
+        &mut self.menu
+    }
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.weak_entity();
+        let options = self.selector.options.clone();
+        let select = self.selector.select.clone();
+        let choices = options
+            .iter()
+            .enumerate()
+            .map(|(value, row)| Choice {
+                label: row.label.clone(),
+                value,
+                selected: row.checked,
+                group: None,
+            })
+            .collect();
+        let picker = cx.new(|cx| {
+            Picker::new(
+                choices,
+                "Поиск".into(),
+                "Ничего не найдено".into(),
+                window,
+                cx,
+                move |index: usize, window, cx| {
+                    if owner.update(cx, |this, cx| this.close(window, cx)).is_ok() {
+                        select(options[index].value.clone(), window, cx);
+                    }
+                },
+            )
+            .marked_selection()
+        });
+        self.menu.show_list(picker, window, cx);
     }
 }

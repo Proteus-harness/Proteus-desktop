@@ -3,7 +3,7 @@
 //! A searchable, virtualized single-choice control. Callers supply labels and
 //! values and may group adjacent choices; headings never become choices.
 
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,7 +13,7 @@ use super::kit::{ButtonLabel as _, Hint as _};
 use super::{fade, prefs, selection};
 
 const ROW: f32 = 28.;
-const VISIBLE: usize = 8;
+pub(super) const VISIBLE: usize = 8;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Choice<T, S = SharedString> {
@@ -78,7 +78,6 @@ pub(super) struct Picker<T: Clone + PartialEq + 'static> {
     cursor: usize,
     empty: SharedString,
     placeholder: SharedString,
-    search_label: Option<SharedString>,
     scroll: UniformListScrollHandle,
     pick: Pick<T>,
     render_label: Option<RenderLabel<T>>,
@@ -113,7 +112,6 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
             cursor: 0,
             empty,
             placeholder,
-            search_label: None,
             scroll: UniformListScrollHandle::new(),
             pick: Rc::new(pick),
             render_label: None,
@@ -199,12 +197,6 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
         self.pick = Rc::new(pick);
     }
 
-    /// Name search for assistive technology without adding visible copy.
-    pub fn search_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.search_label = Some(label.into());
-        self
-    }
-
     /// A committed widget choice uses the panel's accent and checkmark;
     /// moving the keyboard cursor should not move either of them.
     pub fn marked_selection(mut self) -> Self {
@@ -224,8 +216,12 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
 
     /// Bound the list and its header together, leaving the list itself scrollable.
     pub fn height_limit(mut self, limit: fn(&Window) -> Pixels) -> Self {
-        self.height_limit = Some(limit);
+        self.set_height_limit(limit);
         self
+    }
+
+    pub fn set_height_limit(&mut self, limit: fn(&Window) -> Pixels) {
+        self.height_limit = Some(limit);
     }
 
     pub fn set_header(
@@ -357,7 +353,7 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
                 self.reveal_cursor();
                 cx.notify();
             }
-            // Search and Back are real header buttons: their focused Enter
+            // Back is a real header button: its focused Enter
             // must reach the native press/release handler, not commit a row.
             "enter"
                 if self.list_focus.is_focused(window)
@@ -367,9 +363,6 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
                     (self.pick)(choice.value.clone(), window, cx);
                 }
             }
-            // Esc first clears the local filter. The next Esc can dismiss
-            // the containing popup, without selecting or changing anything.
-            "escape" if self.search_focus(cx).is_focused(window) => return,
             _ => return,
         }
         cx.stop_propagation();
@@ -574,6 +567,16 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
             .min_w_0()
             .gap_1()
             .capture_key_down(cx.listener(Self::keys))
+            // The input dispatches Escape before raw key handlers. Let an
+            // empty field dismiss its popup without a separate collapse step.
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.search.read(cx).text().len() == 0 {
+                    cx.propagate();
+                } else {
+                    this.search.update(cx, |input, cx| input.clean(window, cx));
+                    cx.stop_propagation();
+                }
+            }))
             .when(has_header, |body| {
                 let mut header = h_flex().w_full().min_w_0().items_center().gap_1();
                 if self.back.is_some() {
@@ -592,20 +595,24 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                     );
                 }
                 if self.searchable {
+                    // A picker already owns this line. Don't collapse the field
+                    // to a toolbar icon and leave an empty header next to it.
                     header = header.child(
-                        super::search::Search::new(
-                            "picker-search",
-                            self.search.clone(),
-                            self.list_focus.clone(),
-                            self.search_label
-                                .clone()
-                                .unwrap_or_else(|| self.placeholder.clone()),
-                        )
-                        .title(
-                            self.title
-                                .clone()
-                                .unwrap_or_else(|| self.placeholder.clone()),
-                        ),
+                        div()
+                            .debug_selector(|| "picker-search".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                super::search::field(&self.search)
+                                    .aria_label(
+                                        self.title
+                                            .clone()
+                                            .unwrap_or_else(|| self.placeholder.clone()),
+                                    )
+                                    .small()
+                                    .cleanable(true)
+                                    .w_full(),
+                            ),
                     );
                 } else if let Some(title) = self.title.clone() {
                     header = header.child(

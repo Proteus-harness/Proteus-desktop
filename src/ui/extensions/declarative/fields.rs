@@ -326,6 +326,14 @@ impl DeclarativeView {
                 empty,
                 search,
             } => {
+                // A searchable picker uses the header line as the input, with
+                // the page title as its resting caption (e.g. Model · provider).
+                let hint: SharedString = title
+                    .as_ref()
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or(placeholder)
+                    .clone()
+                    .into();
                 let options = options.iter().map(|option| crate::ui::picker::ChoiceRef {
                     label: option.label.as_str(),
                     value: &option.value,
@@ -349,7 +357,7 @@ impl DeclarativeView {
                         picker.set_pick(pick);
                         picker.set_borrowed_options(
                             options,
-                            placeholder.clone().into(),
+                            hint.clone(),
                             empty.clone().into(),
                             window,
                             cx,
@@ -362,7 +370,7 @@ impl DeclarativeView {
                             options
                                 .map(crate::ui::picker::ChoiceRef::materialize)
                                 .collect(),
-                            placeholder.clone().into(),
+                            hint.clone(),
                             empty.clone().into(),
                             window,
                             cx,

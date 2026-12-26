@@ -516,6 +516,15 @@ pub(super) fn select_menu_in<T: Clone + 'static>(
 ) -> AnyElement {
     let select = Rc::new(select);
     let options = Rc::new(options);
+    if options.len() > crate::ui::picker::VISIBLE {
+        return super::picker_menu::Searchable {
+            id,
+            label: label.into(),
+            options,
+            select,
+        }
+        .into_any_element();
+    }
     selector_menu(id, label, move |menu: PopupMenu, _, _| {
         // Intrinsic width and viewport bounds come from the common menu.
         options.iter().fold(menu, |menu, option| {

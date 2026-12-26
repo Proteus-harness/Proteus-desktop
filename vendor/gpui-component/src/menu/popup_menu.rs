@@ -308,6 +308,7 @@ pub struct PopupMenu {
     /// The parent menu of this menu, if this is a submenu
     parent_menu: Option<WeakEntity<Self>>,
     scrollable: bool,
+    external_scroll: bool,
     appearance: bool,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
@@ -352,6 +353,7 @@ impl PopupMenu {
             checkable: HashSet::new(),
             bounds: Bounds::default(),
             scrollable: false,
+            external_scroll: false,
             appearance: true,
             scroll_handle: ScrollHandle::default(),
             external_link_icon: true,
@@ -450,6 +452,15 @@ impl PopupMenu {
     pub fn max_h(mut self, height: impl Into<Pixels>) -> Self {
         self.max_height = Some(height.into());
         self
+    }
+
+    /// Let a surrounding popup decorate the existing native scroll area.
+    /// Wheel and keyboard navigation still use the same menu handle.
+    pub fn scroll_in_host(&mut self, cx: &mut Context<Self>) -> ScrollHandle {
+        self.scrollable = true;
+        self.external_scroll = true;
+        cx.notify();
+        self.scroll_handle.clone()
     }
 
     /// Set the menu to be scrollable to show vertical scrollbar.
@@ -1633,7 +1644,7 @@ impl Render for PopupMenu {
                         });
                     }),
             )
-            .when(self.scrollable, |this| {
+            .when(self.scrollable && !self.external_scroll, |this| {
                 this.vertical_scrollbar(&self.scroll_handle)
             })
     }
