@@ -1,6 +1,7 @@
 use proteus_contracts::app_protocol::AppContextUsageSnapshot;
 use proteus_contracts::domain::TokenUsageSnapshot;
 use proteus_contracts::model_standard::TokenUsage;
+use proteus_remote::{ContextBreakdown as Breakdown, ContextCategory as Category};
 use std::sync::Arc;
 
 /// Context window fill: the provider measurement when known, otherwise the
@@ -12,21 +13,7 @@ pub(crate) struct ContextUsage {
     pub max: Option<u32>,
     pub trigger: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    breakdown: Option<Arc<Breakdown>>,
-}
-
-/// Only the grid inputs are needed by the extension. Keep them tied to the
-/// corresponding measurement even when a new sample has the same total.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-struct Breakdown {
-    estimated: bool,
-    categories: Vec<Category>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-struct Category {
-    name: String,
-    tokens: u32,
+    pub(crate) breakdown: Option<Arc<Breakdown>>,
 }
 
 impl ContextUsage {

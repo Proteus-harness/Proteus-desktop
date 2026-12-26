@@ -269,6 +269,7 @@ impl View {
                     used: c.used,
                     max: c.max,
                     trigger: c.trigger,
+                    breakdown: c.breakdown.as_deref().cloned(),
                 }),
             live_usage: self.live_usage.clone(),
             run_id: session
@@ -1260,7 +1261,13 @@ mod tests {
             })
         };
         let sample = |thread, actual| {
-            let mut usage = TokenUsageSnapshot::new(ModelRef::new("private", "test"), 300, vec![]);
+            let mut usage = TokenUsageSnapshot::new(
+                ModelRef::new("private", "test"),
+                300,
+                vec![proteus_contracts::domain::TokenUsageCategory::new(
+                    "messages", 300,
+                )],
+            );
             usage.actual = actual;
             usage.max_input_tokens = Some(1000);
             usage.compaction_trigger_tokens = Some(800);
@@ -1277,7 +1284,9 @@ mod tests {
         assert_eq!(v.apply(sample(Uuid::new_v4(), actual())), Ok(false));
         assert!(v.state().context.is_none());
         assert_eq!(v.apply(sample(root, None)), Ok(true));
-        assert_eq!(v.state().context.unwrap().used, 300);
+        let estimate = v.state().context.unwrap();
+        assert_eq!(estimate.used, 300);
+        assert!(estimate.breakdown.unwrap().estimated);
         assert!(v.state().live_usage.is_none());
         assert_eq!(v.apply(sample(root, actual())), Ok(true));
         let state = v.state();
@@ -1286,7 +1295,14 @@ mod tests {
             Some(proteus_remote::ContextUsage {
                 used: 370,
                 max: Some(1000),
-                trigger: Some(800)
+                trigger: Some(800),
+                breakdown: Some(proteus_remote::ContextBreakdown {
+                    estimated: false,
+                    categories: vec![proteus_remote::ContextCategory {
+                        name: "messages".into(),
+                        tokens: 300
+                    }],
+                }),
             })
         );
         let usage = state.live_usage.unwrap();

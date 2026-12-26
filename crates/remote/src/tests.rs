@@ -142,6 +142,13 @@ impl Turn {
                 used: 1200,
                 max: Some(8000),
                 trigger: Some(7200),
+                breakdown: Some(ContextBreakdown {
+                    estimated: false,
+                    categories: vec![ContextCategory {
+                        name: "messages".into(),
+                        tokens: 1200,
+                    }],
+                }),
             }),
             live_usage: active.then(|| TurnInfo {
                 input_tokens: Some(1200),
@@ -610,7 +617,9 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     assert_eq!(state["requests"].as_array().unwrap().len(), 2);
     assert_eq!(
         state["context"],
-        json!({"used":1200,"max":8000,"trigger":7200})
+        json!({"used":1200,"max":8000,"trigger":7200,"breakdown":{
+            "estimated":false,"categories":[{"name":"messages","tokens":1200}]
+        }})
     );
     assert_eq!(state["live_usage"]["output_tokens"], 80);
     assert!(state["live_usage"].get("tps").is_none());

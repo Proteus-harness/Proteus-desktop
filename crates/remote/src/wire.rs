@@ -64,11 +64,26 @@ pub struct State {
     pub truncated: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextUsage {
     pub used: u32,
     pub max: Option<u32>,
     pub trigger: Option<u32>,
+    /// From the same usage sample. Older desktops only send the totals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakdown: Option<ContextBreakdown>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextBreakdown {
+    pub estimated: bool,
+    pub categories: Vec<ContextCategory>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextCategory {
+    pub name: String,
+    pub tokens: u32,
 }
 
 /// Only addresses a currently open watch. Session paths and archive revision

@@ -24,8 +24,8 @@ pub use protocol::{
     State, valid_folder_name,
 };
 pub use protocol::{
-    ChildLink, ChildPage, ContextUsage, HistoryCursor, HistoryPage, Setting, SettingChoice,
-    ToolDetail, ToolLayout, TurnInfo,
+    ChildLink, ChildPage, ContextBreakdown, ContextCategory, ContextUsage, HistoryCursor,
+    HistoryPage, Setting, SettingChoice, ToolDetail, ToolLayout, TurnInfo,
 };
 pub use remember::TrustedDevices;
 pub use upload::{Attachment, AttachmentKind};
