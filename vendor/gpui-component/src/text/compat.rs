@@ -198,6 +198,14 @@ impl TextView {
         self.inner = self.inner.on_link_click(f);
         self
     }
+    /// Reports the hovered text link and its window bounds, or `None` on leave.
+    pub fn on_link_hover<F>(mut self, f: F) -> Self
+    where
+        F: Fn(Option<&SharedString>, Bounds<Pixels>, &mut Window, &mut App) + Send + Sync + 'static,
+    {
+        self.inner = self.inner.on_link_hover(f);
+        self
+    }
     /// Scrolls a container that ignores scroll requests to the line of
     /// `TextViewState::reveal_range`, with the line's window bounds.
     pub fn on_reveal<F>(mut self, f: F) -> Self

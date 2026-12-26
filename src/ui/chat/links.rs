@@ -1,7 +1,7 @@
-//! Markdown supplies hrefs, not process-relative paths. Only an explicit click
-//! resolves a file, using the project of the reply that owns the link.
+//! Resolve hrefs against the owning chat, never the process directory.
+//! Hover is lexical only. Only an explicit click may inspect a file.
 use super::Chat;
-use gpui_kit::{ClickEvent, Context, MouseButton};
+use gpui_kit::{App, ClickEvent, Context, MouseButton};
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -27,7 +27,7 @@ fn activates(event: &ClickEvent) -> bool {
     }
 }
 
-fn local(project: &Path, href: &str, reveal: bool) -> Result<Target, &'static str> {
+fn file_link(project: Option<&Path>, href: &str) -> Result<(Url, PathBuf), &'static str> {
     if href.is_empty()
         || href.starts_with(['?', '#'])
         || href.starts_with("//")
@@ -36,12 +36,35 @@ fn local(project: &Path, href: &str, reveal: bool) -> Result<Target, &'static st
     {
         return Err(INVALID);
     }
-    let base = Url::from_directory_path(project).map_err(|_| UNAVAILABLE)?;
-    let link = base.join(href).map_err(|_| INVALID)?;
+    let link = match project {
+        Some(project) => Url::from_directory_path(project)
+            .map_err(|_| UNAVAILABLE)?
+            .join(href),
+        None => Url::parse(href),
+    }
+    .map_err(|_| INVALID)?;
     if link.scheme() != "file" || link.host().is_some() {
         return Err(INVALID);
     }
     let path = link.to_file_path().map_err(|_| INVALID)?;
+    Ok((link, path))
+}
+
+fn destination(project: Option<&Path>, href: &str) -> String {
+    let Ok((link, path)) = file_link(project, href) else {
+        // External URLs and unresolved hrefs are shown verbatim. Displaying
+        // a scheme is not permission to open it.
+        return href.to_owned();
+    };
+    let path = path.to_string_lossy();
+    if path.chars().any(char::is_control) {
+        return href.to_owned();
+    }
+    format!("{path}{}", &link[url::Position::AfterPath..])
+}
+
+fn local(project: &Path, href: &str, reveal: bool) -> Result<Target, &'static str> {
+    let (link, path) = file_link(Some(project), href)?;
     let root = project.canonicalize().map_err(|_| UNAVAILABLE)?;
     // Resolve symlinks before checking both containment and the actual type.
     let file = path.canonicalize().map_err(|err| match err.kind() {
@@ -108,6 +131,20 @@ fn document(path: &Path, metadata: &std::fs::Metadata) -> bool {
 }
 
 impl Chat {
+    fn link_project<'a>(&self, cx: &'a App) -> Option<&'a Path> {
+        let workspace = self.workspace.upgrade()?.read(cx);
+        workspace
+            .known_project(Some(&self.session.key))
+            .or_else(|| {
+                let owner = crate::tabs::chat_key(&self.readonly_target()?.owner)?;
+                workspace.known_project(Some(&owner))
+            })
+    }
+
+    pub(in crate::ui) fn link_destination(&self, href: &str, cx: &App) -> String {
+        destination(self.link_project(cx), href)
+    }
+
     pub(in crate::ui) fn open_link(
         &mut self,
         href: &str,
@@ -125,17 +162,7 @@ impl Chat {
             }
         }
         let session = self.session.key.clone();
-        let project = self.workspace.upgrade().and_then(|workspace| {
-            let workspace = workspace.read(cx);
-            workspace
-                .known_project(Some(&session))
-                .or_else(|| {
-                    let owner = crate::tabs::chat_key(&self.readonly_target()?.owner)?;
-                    workspace.known_project(Some(&owner))
-                })
-                .map(Path::to_owned)
-        });
-        let Some(project) = project else {
+        let Some(project) = self.link_project(cx).map(Path::to_owned) else {
             return self.show_notice(UNAVAILABLE, cx);
         };
         let reveal = event.modifiers().control;
@@ -164,6 +191,77 @@ impl Chat {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn destination_decodes_files_without_requiring_them_to_exist() {
+        let project = Some(Path::new("/missing/Мой проект #1"));
+        assert_eq!(
+            destination(project, "./build/../report/one%20two%23.pdf?view=1#page=2"),
+            "/missing/Мой проект #1/report/one two#.pdf?view=1#page=2"
+        );
+        for href in ["/other/file%20name", "file:///other/file%20name"] {
+            assert_eq!(destination(project, href), "/other/file name");
+        }
+        for href in [
+            "https://example.org/a%20b?q=1&z=2#fragment",
+            "http://example.org",
+            "mailto:test@example.org",
+            "custom:target",
+            "file://remote/share",
+            "#fragment",
+            "line%0Abreak",
+        ] {
+            assert_eq!(destination(project, href), href);
+        }
+        assert_eq!(destination(None, "./relative.txt"), "./relative.txt");
+    }
+
+    #[test]
+    fn child_destinations_use_the_owner_only_until_the_child_project_is_known() {
+        use crate::ui::{chat::readonly, workspace::Workspace};
+        use gpui_kit::AppContext as _;
+        use proteus_contracts::app_protocol::AppSubagentSession;
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        app.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            let target = readonly::Target {
+                owner: crate::tabs::chat(Path::new("/saved/owner")),
+                parent: crate::tabs::chat(Path::new("/saved/parent")),
+                child_thread_id: None,
+                session: AppSubagentSession {
+                    session_dir: "/saved/child".into(),
+                    session_id: uuid::Uuid::from_u128(42),
+                },
+            };
+            let chat = cx.new(|cx| {
+                Chat::saved_subagent(
+                    crate::api::Api::new("http://127.0.0.1:1", "fixture"),
+                    workspace.downgrade(),
+                    &target.id(),
+                    target,
+                    Some("completed".into()),
+                    window,
+                    cx,
+                )
+            });
+            for (session, project) in [("/saved/owner", "/root"), ("/saved/child", "/child")] {
+                workspace.update(cx, |workspace, _| {
+                    workspace
+                        .session_projects
+                        .insert(session.into(), project.into());
+                });
+                assert_eq!(
+                    chat.read(cx).link_destination("src/lib.rs", cx),
+                    format!("{project}/src/lib.rs")
+                );
+            }
+        });
+    }
 
     #[test]
     fn report_links_resolve_against_the_project_and_keep_url_components() {

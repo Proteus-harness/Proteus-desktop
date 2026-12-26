@@ -72,7 +72,13 @@ impl RichText {
             None => TextView::new(&self.state),
         };
         view.when_some(chat, |view, chat| {
-            view.on_link_click(move |href, event, _, cx| {
+            let hovered_chat = chat.clone();
+            view.on_link_hover(move |href, bounds, window, cx| {
+                crate::ui::tip::hover_description(href.is_some(), bounds, window, cx, |cx| {
+                    Some(hovered_chat.upgrade()?.read(cx).link_destination(href?, cx))
+                });
+            })
+            .on_link_click(move |href, event, _, cx| {
                 let _ = chat.update(cx, |chat, cx| chat.open_link(href, event, cx));
             })
         })
@@ -294,6 +300,65 @@ pub(super) fn embedded_code(
 #[cfg(test)]
 mod tests {
     use super::{Arc, adopt_html};
+
+    #[::core::prelude::v1::test]
+    fn link_hover_reports_the_href_once_and_leaves_on_plain_text() {
+        use super::*;
+        use ::gpui::{TestAppContext, VisualTestContext};
+        let mut app = TestAppContext::single();
+        let cx = &mut app;
+        use std::sync::Mutex;
+
+        struct Root {
+            view: Entity<TextViewState>,
+            changes: Arc<Mutex<Vec<(Option<SharedString>, Bounds<Pixels>)>>>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let changes = self.changes.clone();
+                div()
+                    .w(px(400.))
+                    .child(
+                        TextView::new(&self.view).on_link_hover(move |href, bounds, _, _| {
+                            changes.lock().unwrap().push((href.cloned(), bounds));
+                        }),
+                    )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, cx| Root {
+            view: cx.new(|cx| {
+                TextViewState::html(
+                    r#"<p><a href="./file%20name.rs">example</a> plain text here</p>"#,
+                    cx,
+                )
+            }),
+            changes: changes.clone(),
+        });
+        let cx: &mut VisualTestContext = cx;
+        let link = point(px(10.), px(10.));
+        let plain = point(px(173.), px(10.));
+        cx.run_until_parked();
+        // The headless test platform resets the cursor to (0, 0) at each
+        // draw. Exercise one painted run, including a move within the link.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_mouse_move(plain, cx);
+            changes.lock().unwrap().clear();
+            window.simulate_mouse_move(link, cx);
+            window.simulate_mouse_move(point(px(12.), px(10.)), cx);
+            window.simulate_mouse_move(plain, cx);
+        });
+        let changes = changes.lock().unwrap();
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert_eq!(changes[0].0.as_deref(), Some("./file%20name.rs"));
+        assert!(changes[0].1.contains(&link));
+        assert!(!changes[0].1.contains(&plain));
+        assert_eq!(changes[1], (None, changes[0].1));
+        assert_eq!(cx.opened_url(), None);
+    }
 
     #[::core::prelude::v1::test]
     fn an_identical_new_html_node_releases_the_previous_buffer_without_reparse() {

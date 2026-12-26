@@ -905,33 +905,35 @@ impl Inline {
         );
     }
 
-    /// Get link at given mouse position.
+    /// Cursor, hover and activation use the same byte hit in the shaped text.
     fn link_for_position(
-        layout: &TextLayout,
-        links: &Vec<(Range<usize>, LinkMark)>,
-        position: Point<Pixels>,
-    ) -> Option<LinkMark> {
-        let offset = layout.index_for_position(position).ok()?;
-        for (range, link) in links.iter() {
-            if range.contains(&offset) {
-                return Some(link.clone());
-            }
-        }
-
-        None
-    }
-
-    /// Get the range of the link at given mouse position.
-    fn link_range_for_position(
         layout: &TextLayout,
         links: &[(Range<usize>, LinkMark)],
         position: Point<Pixels>,
-    ) -> Option<Range<usize>> {
+    ) -> Option<usize> {
         let offset = layout.index_for_position(position).ok()?;
-        links
-            .iter()
-            .find(|(range, _)| range.contains(&offset))
-            .map(|(range, _)| range.clone())
+        links.iter().position(|(range, _)| range.contains(&offset))
+    }
+
+    /// Only measured on hover transitions. For a wrapped link the enclosing
+    /// box spans rows; the byte hit above still excludes their empty margins.
+    fn link_bounds(layout: &TextLayout, range: &Range<usize>) -> Bounds<Pixels> {
+        let bounds = layout.bounds();
+        let (Some(start), Some(end)) = (
+            layout.position_for_index(range.start),
+            layout.position_for_index(range.end),
+        ) else {
+            return bounds;
+        };
+        let (left, right) = if start.y == end.y && start.x != end.x {
+            (start.x.min(end.x), start.x.max(end.x))
+        } else {
+            (bounds.left(), bounds.right())
+        };
+        Bounds::from_corners(
+            point(left, start.y),
+            point(right, end.y + layout.line_height()),
+        )
     }
 
     /// Paint selected bounds for debug.
@@ -1388,9 +1390,7 @@ impl Element for Inline {
         // whenever the pointer moved anywhere.
         let hovered_link = hitbox
             .is_hovered(window)
-            .then(|| {
-                Self::link_range_for_position(&text_layout, &self.links, window.mouse_position())
-            })
+            .then(|| Self::link_for_position(&text_layout, &self.links, window.mouse_position()))
             .flatten();
         if hovered_link.is_some() {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
@@ -1534,22 +1534,46 @@ impl Element for Inline {
         // between links, so the link cursor follows it. Hovering plain text
         // changes nothing painted.
         if !self.links.is_empty() {
+            let hover = GlobalState::global(cx)
+                .text_view_state()
+                .and_then(|view| view.read(cx).link_hover_handler.clone());
+            if let (Some(handler), Some(index)) = (hover.as_ref(), hovered_link) {
+                // The pointer can exit the window with no final move.
+                let handler = handler.clone();
+                let layout = text_layout.clone();
+                let range = self.links[index].0.clone();
+                window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, window, cx| {
+                    if phase.bubble() {
+                        handler(None, Self::link_bounds(&layout, &range), window, cx);
+                    }
+                });
+            }
             window.on_mouse_event({
                 let hitbox = hitbox.clone();
                 let text_layout = text_layout.clone();
                 let links = self.links.clone();
                 let mut hovered_link = hovered_link;
                 move |event: &MouseMoveEvent, phase, window, cx| {
-                    if !phase.bubble() || !hitbox.is_hovered(window) {
+                    if !phase.bubble() {
                         return;
                     }
-
-                    let updated =
-                        Self::link_range_for_position(&text_layout, &links, event.position);
-                    if hovered_link != updated {
-                        hovered_link = updated;
-                        cx.notify(current_view);
+                    let updated = hitbox
+                        .is_hovered(window)
+                        .then(|| Self::link_for_position(&text_layout, &links, event.position))
+                        .flatten();
+                    if hovered_link == updated {
+                        return;
                     }
+                    if let Some(handler) = &hover {
+                        let entered = updated
+                            .filter(|_| event.pressed_button.is_none() && !cx.has_active_drag());
+                        if let Some(index) = entered.or(hovered_link) {
+                            let bounds = Self::link_bounds(&text_layout, &links[index].0);
+                            handler(entered.map(|i| &links[i].1.url), bounds, window, cx);
+                        }
+                    }
+                    hovered_link = updated;
+                    cx.notify(current_view);
                 }
             });
         }
@@ -1574,7 +1598,7 @@ impl Element for Inline {
                         return;
                     }
 
-                    if let Some(link) =
+                    if let Some(index) =
                         Self::link_for_position(&text_layout, &links, event.position)
                     {
                         TextSelection::end(window, cx);
@@ -1589,7 +1613,13 @@ impl Element for Inline {
                             },
                             up: event.clone(),
                         });
-                        handle_link_click(&link_click_handler, link.url, click, window, cx);
+                        handle_link_click(
+                            &link_click_handler,
+                            links[index].1.url.clone(),
+                            click,
+                            window,
+                            cx,
+                        );
                     }
                 }
             });

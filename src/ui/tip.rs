@@ -297,6 +297,62 @@ fn show(
     });
 }
 
+/// Text runs have native hit testing rather than a separate control per link.
+/// Route their transitions through the same ownership and delay as controls.
+pub(super) fn hover_description(
+    hovered: bool,
+    trigger: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+    description: impl FnOnce(&App) -> Option<String>,
+) {
+    hover(hovered, trigger, None, window, cx, |_, cx| {
+        let hints = prefs::visual(cx).hints;
+        if !hints.description {
+            return None;
+        }
+        TooltipContent::filtered(hints, None, description(cx).as_deref(), None, None)
+            .map(TooltipContent::into_builder)
+    });
+}
+
+fn hover(
+    hovered: bool,
+    trigger: Bounds<Pixels>,
+    placement: Option<Placement>,
+    window: &mut Window,
+    cx: &mut App,
+    resolve: impl FnOnce(&mut Window, &mut App) -> Option<TooltipBuilder>,
+) {
+    // A moving pointer neither dismisses nor replaces keyboard help.
+    if focus_owns(window) {
+        return;
+    }
+    let accepted = with_state(window, |state| {
+        if hovered {
+            state.owner = Some(Owner::Hover(trigger));
+            return state.pressed != Some(trigger);
+        }
+        if !matches!(state.owner, Some(Owner::Hover(bounds)) if bounds == trigger) {
+            return false;
+        }
+        state.owner = None;
+        state.pressed = None;
+        true
+    });
+    if !accepted {
+        return;
+    }
+    let build = hovered.then(|| resolve(window, cx)).flatten();
+    match build {
+        Some(build) => show(trigger, placement, build, window, cx),
+        None if hovered => update(cx, window, |overlay, _, cx| overlay.hide(cx)),
+        None => update(cx, window, |overlay, window, cx| {
+            overlay.request_hide(window, cx)
+        }),
+    }
+}
+
 fn focused(
     handle: &FocusHandle,
     anchor: &TooltipAnchor,
@@ -466,35 +522,14 @@ pub(crate) trait Tip: InteractiveElement + gpui_kit::ParentElement + Sized {
             if let Some(observer) = &observer {
                 observer(hovered, window, cx);
             }
-            // A moving pointer neither dismisses nor replaces keyboard help.
-            if focus_owns(window) {
-                return;
-            }
-            let hovered = *hovered;
-            let trigger = anchor.bounds();
-            let accepted = with_state(window, |state| {
-                if hovered {
-                    state.owner = Some(Owner::Hover(trigger));
-                    return state.pressed != Some(trigger);
-                }
-                if !matches!(state.owner, Some(Owner::Hover(bounds)) if bounds == trigger) {
-                    return false;
-                }
-                state.owner = None;
-                state.pressed = None;
-                true
-            });
-            if !accepted {
-                return;
-            }
-            let build = hovered.then(|| resolve(window, cx)).flatten();
-            match build {
-                Some(build) => show(trigger, anchor.placement, build, window, cx),
-                None if hovered => update(cx, window, |overlay, _, cx| overlay.hide(cx)),
-                None => update(cx, window, |overlay, window, cx| {
-                    overlay.request_hide(window, cx)
-                }),
-            }
+            hover(
+                *hovered,
+                anchor.bounds(),
+                anchor.placement,
+                window,
+                cx,
+                |window, cx| resolve(window, cx),
+            );
         });
         self.capture_any_mouse_down(move |_, window, cx| {
             suppress(window, cx, Some(pressed.bounds()));
