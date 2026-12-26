@@ -46,18 +46,18 @@ fn push_speed(text: &mut String, rate: f64) {
     }
 }
 
-fn push_cache_hit(text: &mut String, hit: u64, input: u64) {
+/// No unit spacing or prefix here: the same value also appears on a compact badge.
+pub fn cache_hit_percent(hit: u64, input: u64) -> Option<impl std::fmt::Display> {
     if input == 0 || hit > input {
-        return;
+        return None;
     }
     let tenths = (u128::from(hit) * 1000 + u128::from(input) / 2) / u128::from(input);
-    let text = next_field(text);
-    match tenths {
-        0 if hit != 0 => text.push_str("Cache hit <0,1 %"),
-        1000 if hit < input => text.push_str("Cache hit >99,9 %"),
-        n if n % 10 == 0 => write!(text, "Cache hit {} %", n / 10).unwrap(),
-        n => write!(text, "Cache hit {},{} %", n / 10, n % 10).unwrap(),
-    }
+    Some(std::fmt::from_fn(move |out| match tenths {
+        0 if hit != 0 => out.write_str("<0,1"),
+        1000 if hit < input => out.write_str(">99,9"),
+        n if n % 10 == 0 => write!(out, "{}", n / 10),
+        n => write!(out, "{},{}", n / 10, n % 10),
+    }))
 }
 
 impl TurnField {
@@ -114,8 +114,10 @@ impl Caption {
                     }
                 }),
                 TurnField::Cache => {
-                    if let Some((hit, total)) = self.cached.zip(self.input) {
-                        push_cache_hit(&mut text, hit, total);
+                    if let Some((hit, total)) = self.cached.zip(self.input)
+                        && let Some(percent) = cache_hit_percent(hit, total)
+                    {
+                        write!(next_field(&mut text), "Cache hit {percent} %").unwrap();
                     }
                 }
                 TurnField::Input => {

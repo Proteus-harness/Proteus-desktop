@@ -7,7 +7,8 @@ use gpui_kit::*;
 use crate::declarative::presentation::RingDisplay;
 use crate::ui::{motion::Number, prefs};
 
-const NUMBER_DIAMETER: f32 = 26.;
+const RAIL_DIAMETER: f32 = 26.;
+const STRIP_DIAMETER: f32 = 18.;
 const STROKE_RATIO: f32 = 0.12;
 const INNER_DIAMETER_RATIO: f32 = 1. - 2. * STROKE_RATIO;
 static TABULAR: LazyLock<FontFeatures> =
@@ -29,7 +30,7 @@ pub(super) fn count(value: u32) -> String {
 pub(super) enum Layout {
     Number,
     Ring,
-    Inside,
+    Inside { rail: bool },
     Beside,
 }
 
@@ -38,7 +39,7 @@ impl Layout {
         match display {
             RingDisplay::Number => Self::Number,
             RingDisplay::Ring => Self::Ring,
-            RingDisplay::RingNumber if rail || inside => Self::Inside,
+            RingDisplay::RingNumber if rail || inside => Self::Inside { rail },
             RingDisplay::RingNumber => Self::Beside,
         }
     }
@@ -67,8 +68,8 @@ impl Layout {
             return number().into_any_element();
         }
         let diameter = match self {
-            Self::Inside => NUMBER_DIAMETER,
-            Self::Beside => 18.,
+            Self::Inside { rail: true } => RAIL_DIAMETER,
+            Self::Inside { rail: false } | Self::Beside => STRIP_DIAMETER,
             _ => 20.,
         };
         let ring = ProgressCircle::new(id)
@@ -87,10 +88,12 @@ impl Layout {
                 .child(ring)
                 .child(number())
                 .into_any_element(),
-            Self::Inside => ring
-                .child(RingNumber(Number::new(number_id, percent, |value| {
-                    format!("{value:.0}")
-                })))
+            Self::Inside { .. } => ring
+                .child(RingNumber {
+                    number: Number::new(number_id, percent, |value| format!("{value:.0}")),
+                    diameter: prefs::scaled(diameter),
+                    ink: text_color,
+                })
                 .into_any_element(),
             _ => ring.into_any_element(),
         }
@@ -98,46 +101,65 @@ impl Layout {
 }
 
 #[derive(IntoElement)]
-struct RingNumber(Number);
+struct RingNumber {
+    number: Number,
+    diameter: Rems,
+    ink: Hsla,
+}
 
 impl RenderOnce for RingNumber {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let text: SharedString = self.0.sample(window, cx).into();
-        let mut style = window.text_style();
-        style.font_features = TABULAR.clone();
-        style.font_weight = FontWeight::SEMIBOLD;
-        let runs = [style.to_run(text.len())];
-        let system = window.text_system();
-        let rem = window.rem_size();
-        let mut size = prefs::scaled(11.).to_pixels(rem);
-        let mut line = system.shape_line(text.clone(), size, &runs, None);
-        // Leave a gap even at the outside corners of “100”. Fitting just
-        // the baseline width lets those corners touch the circular stroke.
-        let mut digit_height = line
-            .runs
-            .first()
-            .map(|run| system.cap_height(run.font_id, size))
-            .filter(|height| *height > px(0.))
-            .unwrap_or(size * 0.7);
-        let inner = prefs::scaled(NUMBER_DIAMETER * INNER_DIAMETER_RATIO - 2.).to_pixels(rem);
-        let diagonal = px(line.width().as_f32().hypot(digit_height.as_f32()));
-        if diagonal > inner {
-            let ratio = inner / diagonal;
-            size *= ratio;
-            digit_height *= ratio;
-            line = system.shape_line(text, size, &runs, None);
-        }
-        let line_height = size.round();
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| {
-                let origin = centered_origin(&line, bounds.center(), line_height, digit_height);
-                let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
-            },
+        let text: SharedString = self.number.sample(window, cx).into();
+        ring_label(
+            text,
+            self.diameter.to_pixels(window.rem_size()),
+            self.ink,
+            window,
         )
-        .absolute()
-        .inset_0()
     }
+}
+
+// Shared GPUI label: scale digits to the existing ring, never the other way around.
+fn ring_label(
+    text: SharedString,
+    diameter: Pixels,
+    ink: Hsla,
+    window: &Window,
+) -> impl IntoElement + use<> {
+    let mut style = window.text_style();
+    style.color = ink;
+    style.font_features = TABULAR.clone();
+    style.font_weight = FontWeight::SEMIBOLD;
+    let runs = [style.to_run(text.len())];
+    let system = window.text_system();
+    let mut size = diameter * if text.len() == 1 { 0.52 } else { 0.46 };
+    let mut line = system.shape_line(text.clone(), size, &runs, None);
+    // Leave a gap even at the outside corners of “100”. Fitting just
+    // the baseline width lets those corners touch the circular stroke.
+    let mut digit_height = line
+        .runs
+        .first()
+        .map(|run| system.cap_height(run.font_id, size))
+        .filter(|height| *height > px(0.))
+        .unwrap_or(size * 0.7);
+    let inner = diameter * (INNER_DIAMETER_RATIO - 0.08);
+    let diagonal = px(line.width().as_f32().hypot(digit_height.as_f32()));
+    if diagonal > inner {
+        let ratio = inner / diagonal;
+        size *= ratio;
+        digit_height *= ratio;
+        line = system.shape_line(text, size, &runs, None);
+    }
+    let line_height = size.round();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let origin = centered_origin(&line, bounds.center(), line_height, digit_height);
+            let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 fn centered_origin(
@@ -155,7 +177,7 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn quota_digits_stay_inside_without_changing_single_part_modes() {
+    fn opted_in_digits_stay_inside_without_changing_single_part_modes() {
         for rail in [false, true] {
             for inside in [false, true] {
                 assert_eq!(
@@ -166,7 +188,7 @@ mod tests {
                 assert_eq!(
                     Layout::new(RingDisplay::RingNumber, rail, inside),
                     if rail || inside {
-                        Layout::Inside
+                        Layout::Inside { rail }
                     } else {
                         Layout::Beside
                     }
