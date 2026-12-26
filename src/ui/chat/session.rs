@@ -52,7 +52,8 @@ pub(in crate::ui) enum ChatState {
 pub(super) struct Activity<'a> {
     pub text: &'a str,
     pub animated: bool,
-    pub tool_call_id: Option<&'a str>,
+    /// An already visible tool or reasoning row owns its own progress indicator.
+    pub inline_key: Option<u64>,
 }
 
 impl Session {
@@ -322,7 +323,7 @@ impl Session {
             return Some(Activity {
                 text: "Остановка…",
                 animated: false,
-                tool_call_id: None,
+                inline_key: None,
             });
         }
         let waiting = self.pending.as_ref().is_some_and(|pending| {
@@ -332,7 +333,7 @@ impl Session {
             return self.running().then_some(Activity {
                 text: "Жду ответа",
                 animated: false,
-                tool_call_id: None,
+                inline_key: None,
             });
         }
         let active = self.external.as_ref().map_or_else(
@@ -342,40 +343,34 @@ impl Session {
         if !active {
             return None;
         }
-        let tool = self
-            .transcript
-            .entries()
-            .iter()
-            .rev()
-            .filter_map(|entry| entry.tool.as_ref())
-            .find(|tool| super::tool_row::is_running(&tool.status));
-        if tool.is_none()
-            && self.transcript.entries().last().is_some_and(|entry| {
-                entry.streaming
-                    && entry.role == crate::transcript::Role::Assistant
-                    && entry.tool.is_none()
-                    && !entry.text.is_empty()
-            })
+        let entries = self.transcript.entries();
+        let tool = entries.iter().rev().find_map(|entry| {
+            let tool = entry.tool.as_ref()?;
+            super::tool_row::is_running(&tool.status).then_some((entry.key, tool))
+        });
+        let streaming = entries
+            .last()
+            .filter(|row| row.streaming && !row.text.is_empty());
+        let (text, inline_key) = if let Some((key, tool)) = tool {
+            (crate::tool_display::display_name(&tool.name), Some(key))
+        } else if streaming
+            .is_some_and(|row| row.role == crate::transcript::Role::Assistant && row.tool.is_none())
         {
             return None;
-        }
+        } else if self.external.is_none()
+            && let Some(caption) = self.feedback.preparation_caption()
+        {
+            (caption, None)
+        } else if self.feedback.preparing_tools() {
+            ("Подготавливаю инструменты", None)
+        } else {
+            let reasoning = streaming.filter(|row| row.role == crate::transcript::Role::Reasoning);
+            ("Думаю", reasoning.map(|row| row.key))
+        };
         Some(Activity {
-            text: tool.map_or_else(
-                || {
-                    if self.external.is_none()
-                        && let Some(caption) = self.feedback.preparation_caption()
-                    {
-                        caption
-                    } else if self.feedback.preparing_tools() {
-                        "Подготавливаю инструменты"
-                    } else {
-                        "Думаю"
-                    }
-                },
-                |tool| crate::tool_display::display_name(&tool.name),
-            ),
+            text,
             animated: true,
-            tool_call_id: tool.map(|tool| tool.call_id.as_str()),
+            inline_key,
         })
     }
 

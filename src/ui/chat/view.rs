@@ -70,16 +70,11 @@ impl Render for Chat {
                 caption.set_caption(activity.text, activity.animated, cx)
             })
         });
-        let tool_already_shown = activity
+        let already_shown = activity
             .as_ref()
-            .and_then(|activity| activity.tool_call_id)
+            .and_then(|activity| activity.inline_key)
             .zip(last_visible)
-            .is_some_and(|(call_id, row)| {
-                self.display_transcript().entries()[row]
-                    .tool
-                    .as_ref()
-                    .is_some_and(|tool| tool.call_id == call_id)
-            });
+            .is_some_and(|(key, row)| self.display_transcript().entries()[row].key == key);
         let queue = self
             .session
             .pending
@@ -93,7 +88,7 @@ impl Render for Chat {
                     self.queue_busy,
                 )
             });
-        let thinking = activity.is_some() && activity_head.is_none() && !tool_already_shown;
+        let thinking = activity.is_some() && activity_head.is_none() && !already_shown;
         // Streaming, TurnFinished, and the settled snapshot can be painted
         // separately. Share one line with the final timestamp / copy controls.
         // A tool can itself end a block at steering. Its activity is often
@@ -104,6 +99,7 @@ impl Render for Chat {
             && last_visible.is_some_and(|row| {
                 let entry = &self.display_transcript().entries()[row];
                 tail_chain.is_some()
+                    || already_shown
                     || entry.role == crate::transcript::Role::Assistant
                     || entry.compaction().is_some()
                     || entry.tool.is_some()
@@ -624,6 +620,7 @@ mod tests {
                 error: None,
             });
             session.feedback.execution(&session.execution);
+            session.transcript.set_root_thread(Some(uuid::Uuid::nil()));
             let change = session.transcript.reset(
                 ["code_mode".into(), "long_tool_name_".repeat(20)]
                     .into_iter()
@@ -707,14 +704,28 @@ mod tests {
         assert!(visual.debug_bounds("chat-activity-tail").is_none());
 
         chat.update(visual, |chat, cx| {
+            // The previous nested call has finished. A concurrently running
+            // child would own a distinct caption, not the thinking indicator.
             let change = chat.session.transcript.apply_runtime_owned(
                 uuid::Uuid::nil(),
-                proteus_contracts::domain::Event::AssistantReasoningTextDelta {
-                    offset: 0,
-                    message_id: uuid::Uuid::from_u128(10),
-                    text: "Reasoning between tool calls".into(),
+                proteus_contracts::domain::Event::ToolFinished {
+                    result: proteus_contracts::domain::ToolResult::error(
+                        "call-1".into(),
+                        "finished",
+                    ),
                 },
             );
+            chat.apply_change(change, cx);
+            let event = proteus_contracts::domain::Event::AssistantReasoningTextDelta {
+                offset: 0,
+                message_id: uuid::Uuid::from_u128(10),
+                text: "Reasoning between tool calls".into(),
+            };
+            chat.session.feedback.runtime(&event);
+            let change = chat
+                .session
+                .transcript
+                .apply_runtime_owned(uuid::Uuid::nil(), event);
             chat.apply_change(change, cx);
             cx.notify();
         });
@@ -729,6 +740,17 @@ mod tests {
         chat.read_with(visual, |chat, cx| {
             assert!(chat.thread_view.read(cx).footer.reserve_stamp);
         });
+        visual.simulate_click(running.center(), Default::default());
+        draw(visual);
+        assert!(visual.debug_bounds("chat-summary-line").is_some());
+        assert!(
+            visual.debug_bounds("chat-activity-tail").is_none(),
+            "the streaming summary already shows progress"
+        );
+        assert!(visual.debug_bounds("chat-status-caption").is_none());
+        let expanded = visual.debug_bounds("chat-tool-chain-header").unwrap();
+        visual.simulate_click(expanded.center(), Default::default());
+        draw(visual);
         chat.update(visual, |chat, cx| {
             let change = chat.session.transcript.apply_runtime_owned(
                 uuid::Uuid::nil(),

@@ -71,9 +71,17 @@ impl Chat {
         let row = v_flex()
             .w_full()
             .when(mark.is_some(), super::projection::dim);
-        let brain = || Icon::new(Lucide::Brain).xsmall().tone(IconTone::Muted);
+        let active = entry.streaming && self.session.connected && self.session.running();
+        let icon = if active {
+            Spinner::new().xsmall().into_any_element()
+        } else {
+            Icon::new(Lucide::Brain)
+                .xsmall()
+                .tone(IconTone::Muted)
+                .into_any_element()
+        };
         if let Some(summary) = summary_text(&entry.text, entry.streaming) {
-            if summary.is_empty() {
+            if summary.is_empty() && !active {
                 return Empty.into_any_element();
             }
             return row
@@ -85,7 +93,7 @@ impl Chat {
                         .gap_2()
                         .text_sm()
                         .text_color(cx.theme().chat_secondary_foreground)
-                        .child(h_flex().flex_none().h_5().child(brain()))
+                        .child(h_flex().flex_none().h_5().child(icon))
                         .child(
                             div()
                                 .min_w_0()
@@ -96,12 +104,6 @@ impl Chat {
                 .into_any_element();
         }
         let body = self.replies.rendered(key);
-        let active = entry.streaming && self.session.connected && self.session.running();
-        let icon = if active {
-            Spinner::new().xsmall().into_any_element()
-        } else {
-            brain().into_any_element()
-        };
         let header = h_flex()
             .gap_2()
             .child(icon)
