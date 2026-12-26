@@ -9,7 +9,7 @@ use std::time::Instant;
 use super::Chat;
 use super::row_layout::RowContext;
 use super::scroller::{ChatList, ChatScroller, FooterState};
-use crate::transcript::{ToolGroup, tool_chain_key, tool_group};
+use crate::transcript::tool_chain_key;
 use crate::ui::{motion, prefs};
 
 impl Render for Chat {
@@ -31,27 +31,15 @@ impl Render for Chat {
         self.prepare_tool_diffs(cx);
         let compact_tools = prefs::visual(cx).view.compact_tools;
         let last_visible = self.last_visible_row();
-        let tail_group = last_visible
-            .filter(|_| compact_tools)
-            .and_then(|row| tool_group(self.display_transcript().entries(), row));
-        // The last raw entry can be a *settled* summary, hidden inside
-        // the very same header that showed the status one frame ago.
-        let folded_tail = matches!(&tail_group, Some(ToolGroup::Folded(_)));
-        let tail_row = match &tail_group {
-            Some(ToolGroup::Folded(rows)) => Some(rows.start),
-            _ => last_visible,
-        };
+        let tail_chain = last_visible.and_then(|row| self.chain_at(row, compact_tools));
+        let tail_row = tail_chain.as_ref().map(|rows| rows.start).or(last_visible);
         self.prepare_turn_stamp(tail_row, cx);
         let live = !self.archived();
         let activity = live.then(|| self.session.activity()).flatten();
         let activity_chain = activity.as_ref().and_then(|_| {
             let entries = self.display_transcript().entries();
-            let rows = match tail_group? {
-                ToolGroup::Folded(rows) => rows,
-                ToolGroup::Tail(rows, head) => head..rows.start,
-                ToolGroup::Unfolded(_) => return None,
-            };
-            let head = tool_chain_key(entries, &rows);
+            let rows = tail_chain.as_ref()?;
+            let head = tool_chain_key(entries, rows);
             Some((entries[rows.start].key, self.chain_open(head)))
         });
         let receipt = live
@@ -115,7 +103,7 @@ impl Render for Chat {
             && self.session.running()
             && last_visible.is_some_and(|row| {
                 let entry = &self.display_transcript().entries()[row];
-                folded_tail
+                tail_chain.is_some()
                     || entry.role == crate::transcript::Role::Assistant
                     || entry.compaction().is_some()
                     || entry.tool.is_some()
@@ -732,22 +720,15 @@ mod tests {
         });
         draw(visual);
         assert!(visual.debug_bounds("chat-activity-tail").is_none());
-        let live_extent = visual
-            .debug_bounds("chat-tool-chain-header")
-            .unwrap()
-            .size
-            .height
-            + visual
-                .debug_bounds("chat-reasoning-header")
-                .unwrap()
-                .size
-                .height;
-        let slot = visual.update(|window, _| window.rem_size() * 1.5);
-        assert!(
-            (live_extent - header.size.height - slot).abs() <= px(0.5),
-            "summary height: {live_extent:?}, baseline: {:?}, slot: {slot:?}",
-            header.size.height,
-        );
+        assert!(visual.debug_bounds("chat-reasoning-header").is_none());
+        assert!(visual.debug_bounds("chat-summary-line").is_none());
+        let running = visual.debug_bounds("chat-tool-chain-header").unwrap();
+        assert_eq!(running.top(), header.top());
+        assert_eq!(running.size.height, header.size.height);
+        assert!(running.contains(&visual.debug_bounds("chat-status-caption").unwrap().center()));
+        chat.read_with(visual, |chat, cx| {
+            assert!(chat.thread_view.read(cx).footer.reserve_stamp);
+        });
         chat.update(visual, |chat, cx| {
             let change = chat.session.transcript.apply_runtime_owned(
                 uuid::Uuid::nil(),
@@ -761,6 +742,7 @@ mod tests {
         });
         draw(visual);
         assert!(visual.debug_bounds("chat-reasoning-header").is_none());
+        assert!(visual.debug_bounds("chat-summary-line").is_none());
         chat.read_with(visual, |chat, cx| {
             assert!(
                 chat.thread_view.read(cx).footer.reserve_stamp,
@@ -772,6 +754,8 @@ mod tests {
         draw(visual);
         let open_header = visual.debug_bounds("chat-tool-chain-header").unwrap();
         check_clock(visual);
+        assert!(visual.debug_bounds("chat-summary-line").is_some());
+        assert!(visual.debug_bounds("chat-reasoning-header").is_none());
         let tail = visual.debug_bounds("chat-activity-tail").unwrap();
         chat.read_with(visual, |chat, cx| {
             let footer = &chat.thread_view.read(cx).footer;

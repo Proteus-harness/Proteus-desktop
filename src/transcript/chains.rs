@@ -18,67 +18,27 @@ fn can_join_run(entry: &Entry) -> bool {
     is_tool(entry) || entry.role == Role::Reasoning
 }
 
-/// A call and its reasoning, or several calls, can fold together. Keep the live
-/// reasoning tail visible until it completes or the next call arrives.
+/// The fold belongs to the run, not to the transport state of its last
+/// message. A new summary is a member from its very first delta.
 pub fn tool_chain(entries: &[Entry], ix: usize) -> Option<Range<usize>> {
     match tool_group(entries, ix)? {
         ToolGroup::Folded(rows) => Some(rows),
-        ToolGroup::Unfolded(_) | ToolGroup::Tail(..) => None,
+        ToolGroup::Unfolded(_) => None,
     }
 }
 
 pub(crate) enum ToolGroup {
     Folded(Range<usize>),
-    /// Every row in this part of the candidate span stays independent.
+    /// Cache the whole reasoning-only run during a render pass.
     Unfolded(Range<usize>),
-    /// Visible reasoning and the start of the fold whose activity it shares.
-    Tail(Range<usize>, usize),
 }
 
 pub(crate) fn tool_group(entries: &[Entry], ix: usize) -> Option<ToolGroup> {
-    let mut saw_tool = false;
-    let mut live_tail = None;
-    let mut end = ix;
-    // The earliest streaming reasoning after the last call starts the
-    // unfolded tail. Track it while discovering the span, not in a new walk.
-    for entry in entries.get(ix..)? {
-        if entry.role == Role::Reasoning {
-            if entry.streaming && live_tail.is_none() {
-                live_tail = Some(end);
-            }
-        } else if is_tool(entry) {
-            saw_tool = true;
-            live_tail = None;
-        } else {
-            break;
-        }
-        end += 1;
-    }
-    if end == ix {
-        return None;
-    }
-
-    let mut start = ix;
-    for entry in entries[..ix].iter().rev() {
-        if entry.role == Role::Reasoning {
-            if !saw_tool && entry.streaming {
-                live_tail = Some(start - 1);
-            }
-        } else if is_tool(entry) {
-            saw_tool = true;
-        } else {
-            break;
-        }
-        start -= 1;
-    }
-    if !saw_tool {
-        return Some(ToolGroup::Unfolded(start..end));
-    }
-    let fold_end = live_tail.unwrap_or(end);
-    Some(if ix < fold_end {
-        ToolGroup::Folded(start..fold_end)
+    let rows = tool_run(entries, ix)?;
+    Some(if entries[rows.clone()].iter().any(is_tool) {
+        ToolGroup::Folded(rows)
     } else {
-        ToolGroup::Tail(fold_end..end, start)
+        ToolGroup::Unfolded(rows)
     })
 }
 
@@ -95,17 +55,6 @@ pub(crate) fn tool_chain_key(entries: &[Entry], rows: &Range<usize>) -> u64 {
 /// Rows whose look may change when row `ix` changes: the whole run of tool
 /// rows around it, since a growing run can start folding.
 pub fn affected_rows(entries: &[Entry], ix: usize) -> Range<usize> {
-    // A live reasoning row at the end cannot fold until it settles or a
-    // subsequent tool arrives. Don't rescan preceding calls on each delta.
-    if let Some((tail, previous)) = entries.split_last()
-        && ix == previous.len()
-        && tail.streaming
-        && tail.role == Role::Reasoning
-        && tail.tool.is_none()
-        && tail.subagent.is_none()
-    {
-        return ix..ix + 1;
-    }
     let mut rows = tool_chain(entries, ix).unwrap_or(ix..(ix + 1).min(entries.len()));
     if let Some(entry) = entries.get(ix) {
         if entry.tool.is_some() && !is_tool(entry) {
@@ -215,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_chain_folds_edge_reasoning_once_settled_and_keeps_the_answer_visible() {
+    fn tool_chain_keeps_the_same_members_before_and_after_summary_completion() {
         let mut rows: Vec<_> = (0..8).map(|key| entry(key, false)).collect();
         for ix in [0, 2, 3, 5, 7] {
             rows[ix].role = Role::Reasoning;
@@ -223,10 +172,10 @@ mod tests {
         rows[1] = entry(1, true);
         rows[4] = entry(4, true);
         rows[5].streaming = true;
-        assert_eq!(tool_chain(&rows, 0), Some(0..5));
-        assert_eq!(tool_chain(&rows, 2), Some(0..5));
-        assert_eq!(tool_chain(&rows, 5), None);
-        assert_eq!(affected_rows(&rows, 5), 5..6);
+        assert_eq!(tool_chain(&rows, 0), Some(0..6));
+        assert_eq!(tool_chain(&rows, 2), Some(0..6));
+        assert_eq!(tool_chain(&rows, 5), Some(0..6));
+        assert_eq!(affected_rows(&rows, 5), 0..6);
         assert_eq!(tool_run(&rows, 0), Some(0..6));
         rows[5].streaming = false;
         assert_eq!(tool_chain(&rows, 0), Some(0..6));
@@ -254,18 +203,18 @@ mod tests {
 
         rows[1] = entry(1, true);
         rows[2].streaming = true;
-        assert!(matches!(tool_group(&rows, 0), Some(ToolGroup::Folded(rows)) if rows == (0..2)));
-        assert!(matches!(tool_group(&rows, 3), Some(ToolGroup::Tail(rows, 0)) if rows == (2..4)));
+        assert!(matches!(tool_group(&rows, 0), Some(ToolGroup::Folded(rows)) if rows == (0..4)));
+        assert!(matches!(tool_group(&rows, 3), Some(ToolGroup::Folded(rows)) if rows == (0..4)));
     }
 
     #[test]
-    fn a_single_call_folds_with_reasoning_but_keeps_the_streaming_tail_visible() {
+    fn a_single_call_owns_the_streaming_tail_from_the_first_delta() {
         let mut rows = [entry(0, true), entry(1, false), entry(2, false)];
         rows[1].role = Role::Reasoning;
         rows[1].streaming = true;
         assert_eq!(tool_chain(&rows[..1], 0), Some(0..1));
-        assert_eq!(tool_chain(&rows, 0), Some(0..1));
-        assert_eq!(tool_chain(&rows, 1), None);
+        assert_eq!(tool_chain(&rows, 0), Some(0..2));
+        assert_eq!(tool_chain(&rows, 1), Some(0..2));
         rows[1].streaming = false;
         assert_eq!(tool_chain(&rows, 0), Some(0..2));
         assert_eq!(affected_rows(&rows, 1), 0..2);
@@ -400,7 +349,7 @@ mod tests {
         let mut rows = vec![entry(0, true), entry(1, false)];
         rows[1].role = Role::Reasoning;
         rows[1].streaming = true;
-        assert_eq!(preparation_groups(&rows, true), vec![0..1, 1..2]);
+        assert_eq!(preparation_groups(&rows, true), vec![0..2]);
         rows.push(entry(2, true));
         assert_eq!(preparation_groups(&rows, true), vec![0..3]);
         rows.extend((3..4096).map(|key| entry(key, true)));

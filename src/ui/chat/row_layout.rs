@@ -75,7 +75,7 @@ pub(super) fn row_context(
             .filter(|row| !context.trailing.contains(row))
         {
             context.footer = if compact {
-                crate::transcript::tool_chain(entries, last).unwrap_or(last..last + 1)
+                tool_chain(entries, last).unwrap_or(last..last + 1)
             } else {
                 last..last + 1
             };
@@ -105,18 +105,17 @@ pub(super) fn row_layout(entries: &[Entry], change: Change) -> Option<RowLayout>
         .then(|| entries.last().map(|entry| entry.key))
         .flatten();
     let chain = row.and_then(|row| {
+        // An append changes the header count. Subsequent text deltas can
+        // resize the last member, but never change its chain membership.
+        if matches!(change, Change::Updated(_))
+            && entries.get(row).is_some_and(|entry| {
+                row + 1 == entries.len() && entry.streaming && entry.role == Role::Reasoning
+            })
+        {
+            return None;
+        }
         let rows = affected_rows(entries, row);
-        if rows.len() > 1 {
-            return Some(rows);
-        }
-        // Appending another row settles the previously streaming tail.
-        // Its group may grow even if the appended row is independent.
-        let previous = row.checked_sub(1)?;
-        if change == Change::Pushed && entries[previous].role == Role::Reasoning {
-            tool_chain(entries, previous)
-        } else {
-            None
-        }
+        (rows.len() > 1).then_some(rows)
     });
     Some(RowLayout { fresh_key, chain })
 }
@@ -145,7 +144,7 @@ mod tests {
     use proteus_contracts::app_protocol::{AppTranscriptMessage, AppTranscriptTool};
 
     #[test]
-    fn settling_reasoning_remeasures_the_retained_group() {
+    fn appending_a_summary_invalidates_the_header_but_its_deltas_do_not() {
         let mut transcript = Transcript::default();
         transcript.reset(
             ["reasoning", "system", "system", "reasoning", "assistant"]
@@ -178,6 +177,10 @@ mod tests {
         let mut rows = transcript.entries().to_vec();
         rows[3].streaming = true;
         assert_eq!(
+            row_layout(&rows[..4], Change::Pushed).unwrap().chain,
+            Some(0..4)
+        );
+        assert_eq!(
             row_layout(&rows[..4], Change::Updated(3)).unwrap().chain,
             None
         );
@@ -186,7 +189,7 @@ mod tests {
             row_layout(&rows[..4], Change::Updated(3)).unwrap().chain,
             Some(0..4),
         );
-        assert_eq!(row_layout(&rows, Change::Pushed).unwrap().chain, Some(0..4));
+        assert_eq!(row_layout(&rows, Change::Pushed).unwrap().chain, None);
         assert_eq!(spliced_tool_runs(&rows, 0, 1), [None, Some(0..4)]);
         assert_eq!(spliced_tool_runs(&rows[1..], 0, 0), [None, Some(0..3)]);
     }

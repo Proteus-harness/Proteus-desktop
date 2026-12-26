@@ -26,23 +26,20 @@ pub(super) const ROW_GROUP: &str = "chat-row";
 enum ChainRender {
     Folded(FoldedChain),
     Unfolded(Range<usize>),
-    // A live summary after a call uses the line normally reserved for
-    // status / time. Standalone summaries retain their ordinary spacing.
-    LiveTail(Range<usize>),
 }
 
 impl ChainRender {
     fn covers(&self, index: usize) -> bool {
         match self {
             Self::Folded(chain) => chain.rows.contains(&index),
-            Self::Unfolded(rows) | Self::LiveTail(rows) => rows.contains(&index),
+            Self::Unfolded(rows) => rows.contains(&index),
         }
     }
 
     fn folded(&self) -> Option<&FoldedChain> {
         match self {
             Self::Folded(chain) => Some(chain),
-            Self::Unfolded(_) | Self::LiveTail(_) => None,
+            Self::Unfolded(_) => None,
         }
     }
 
@@ -264,7 +261,6 @@ impl Chat {
                         })
                     }
                     ToolGroup::Unfolded(rows) => ChainRender::Unfolded(rows),
-                    ToolGroup::Tail(rows, _) => ChainRender::LiveTail(rows),
                 });
         }
         let chain = last_chain.as_ref().and_then(ChainRender::folded);
@@ -297,13 +293,7 @@ impl Chat {
         let fresh = self.fresh_rows.is_fresh(entry.key);
         let key = entry.key;
         let mut spacing = row_spacing(entry);
-        let status_line = matches!(last_chain, Some(ChainRender::LiveTail(_)));
-        if status_line {
-            spacing = Spacing {
-                top: 0.,
-                bottom: 0.,
-            };
-        } else if head_chain.is_some_and(|chain| !chain.open && chain.moving.is_none()) {
+        if head_chain.is_some_and(|chain| !chain.open && chain.moving.is_none()) {
             // Hidden members must not change the outer edge of the header.
             spacing.bottom = TOOL_SPACING.bottom;
         } else if end > ix + 1 {
@@ -392,7 +382,7 @@ impl Chat {
                     render_assistant(entry, reply, self.projection.mark(entry), cx)
                 }
             }
-            (_, Role::Reasoning, _, _) => self.render_reasoning(entry, expanded, status_line, cx),
+            (_, Role::Reasoning, _, _) => self.render_reasoning(entry, expanded, cx),
             (_, Role::System, Some(tool), _) if crate::transcript::subagent::is_task(tool) => {
                 render_subagent(
                     entry.key,
@@ -506,7 +496,7 @@ impl Chat {
                     render_tool(self, entry, tool, expanded, moving_at.is_some(), cx),
                 )
             } else {
-                self.render_reasoning(entry, expanded, false, cx)
+                self.render_reasoning(entry, expanded, cx)
             };
             block = block.child(run_member(
                 div().child(body),
@@ -530,7 +520,7 @@ impl Chat {
     }
 }
 
-const REASONING_SPACING: Spacing = NOTE_SPACING;
+const REASONING_SPACING: Spacing = TOOL_SPACING;
 
 fn row_spacing(entry: &Entry) -> Spacing {
     match (&entry.role, &entry.tool) {
