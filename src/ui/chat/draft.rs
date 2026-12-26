@@ -1,6 +1,6 @@
 // Адаптировано из Zed: crates/agent_ui/src/conversation_view/message_queue.rs
 // (failed sends retain their complete content instead of replacing new input).
-use std::{cell::OnceCell, rc::Rc};
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::*;
 
@@ -11,8 +11,8 @@ use super::attachments::Attachments;
 pub(super) struct SavedDraft {
     pub id: String,
     // Keep one existing buffer shared by any live Copy closures.
-    text: Rc<String>,
-    caption: OnceCell<SharedString>,
+    text: Arc<String>,
+    caption: OnceLock<SharedString>,
     pub attachments: Attachments,
 }
 
@@ -20,13 +20,13 @@ impl SavedDraft {
     pub fn new(text: String, attachments: Attachments) -> Self {
         Self {
             id: uuid::Uuid::new_v4().simple().to_string(),
-            text: Rc::new(text),
-            caption: OnceCell::new(),
+            text: Arc::new(text),
+            caption: OnceLock::new(),
             attachments,
         }
     }
 
-    pub(super) fn text(&self) -> &Rc<String> {
+    pub(super) fn text(&self) -> &Arc<String> {
         &self.text
     }
 
@@ -51,10 +51,14 @@ impl Chat {
         if self.attachments_loading {
             return;
         }
-        let Some(index) = self.saved_drafts.iter().position(|draft| draft.id == id) else {
+        let saved = if let Some(index) = self.saved_drafts.iter().position(|draft| draft.id == id) {
+            self.saved_drafts.remove(index)
+        } else if let Some(draft) = self.session.feedback.take_unconfirmed(id) {
+            draft
+        } else {
+            // A late echo may have removed the draft since this button was painted.
             return;
         };
-        let saved = self.saved_drafts.remove(index);
         self.attachment_generation = self.attachment_generation.wrapping_add(1);
         if self.has_draft(cx) {
             self.saved_drafts.push(SavedDraft::new(

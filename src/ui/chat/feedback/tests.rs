@@ -396,3 +396,52 @@ fn identified_receipt_remembers_its_id_if_it_was_seen_before_the_http_reply() {
     // TCP or SSE timing must not make one echo acknowledge both sends.
     assert_eq!(feedback.visible_sends().count(), 1);
 }
+
+#[test]
+fn timeout_preserves_a_recoverable_draft_until_an_echo_or_manual_restore() {
+    let mut feedback = Feedback::default();
+    feedback.begin("old".into(), "same".into(), &[], &[]);
+    feedback.timeout("old", Some("  same ".into()), &running("other"));
+    assert!(feedback.latest_receipt().is_none());
+    let stale = feedback.unconfirmed().next().unwrap().id.clone();
+    feedback.begin("new".into(), "newer".into(), &[], &[]);
+    feedback.submitted("same", &[]);
+    assert!(feedback.take_unconfirmed(&stale).is_none());
+    assert_eq!(feedback.latest_receipt().unwrap().id, "new");
+    feedback.timeout("new", Some("  newer ".into()), &Default::default());
+    let recover = feedback.unconfirmed().next().unwrap().id.clone();
+    assert_eq!(
+        feedback.take_unconfirmed(&recover).unwrap().text().as_str(),
+        "  newer "
+    );
+    assert!(feedback.take_unconfirmed(&recover).is_none());
+    assert!(feedback.visible_sends().next().is_none());
+}
+
+#[test]
+fn timeout_uses_run_identity_and_fresh_queue_entries_without_resending() {
+    let mut feedback = Feedback::default();
+    let existing = AppQueuedUserMessage::new(new_message_id(), "same");
+    feedback.begin(
+        "old".into(),
+        "same".into(),
+        &[],
+        std::slice::from_ref(&existing),
+    );
+    feedback.timeout("old", None, &Default::default());
+    feedback.queued(&[existing]);
+    assert_eq!(feedback.unconfirmed().count(), 1);
+    feedback.queued(&[AppQueuedUserMessage::new(new_message_id(), "same")]);
+    assert_eq!(feedback.unconfirmed().count(), 0);
+    feedback.begin("now".into(), "now".into(), &[], &[]);
+    feedback.timeout("now", None, &running("now"));
+    assert!(feedback.visible_sends().next().is_none());
+    feedback.begin("later".into(), "later".into(), &[], &[]);
+    feedback.timeout("later", None, &Default::default());
+    feedback.execution(&running("later"));
+    assert!(feedback.visible_sends().next().is_none());
+    feedback.begin("snapshot".into(), "hello".into(), &[], &[]);
+    feedback.timeout("snapshot", None, &Default::default());
+    feedback.snapshot(&running("snapshot"), || false, |_| false);
+    assert!(feedback.visible_sends().next().is_none());
+}

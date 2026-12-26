@@ -9,7 +9,7 @@ use gpui_kit::SharedString;
 use proteus_contracts::app_protocol::{AppExecutionState, AppQueuedUserMessage, AppRunStatus};
 use proteus_contracts::domain::{Event, ImageRef, MessageId};
 
-use super::attachments::Attachments;
+use super::{attachments::Attachments, draft::SavedDraft};
 
 #[derive(Default)]
 pub(super) struct Feedback {
@@ -29,6 +29,9 @@ pub(super) struct PendingSend {
     images: Vec<String>,
     pub attachments: Attachments,
     message_id: Option<MessageId>,
+    // The same receipt owns the recovery draft, so any authoritative echo
+    // (including after reconnect) removes both in a single operation.
+    unconfirmed: Option<Box<SavedDraft>>,
     /// Taken only within one queue update, so a receipt can match at most once in it.
     queue_baseline: Option<HashSet<MessageId>>,
 }
@@ -89,6 +92,7 @@ impl Feedback {
             images,
             attachments,
             message_id: None,
+            unconfirmed: None,
             queue_baseline: Some(queued.iter().map(|message| message.message_id).collect()),
         });
     }
@@ -98,7 +102,45 @@ impl Feedback {
     }
 
     pub fn latest_receipt(&self) -> Option<&PendingSend> {
-        self.sends.last()
+        self.sends
+            .iter()
+            .rev()
+            .find(|send| send.unconfirmed.is_none())
+    }
+
+    pub fn timeout(&mut self, id: &str, original: Option<String>, execution: &AppExecutionState) {
+        let Some(index) = self.sends.iter().position(|send| send.id == id) else {
+            return;
+        };
+        if execution
+            .active
+            .iter()
+            .chain(&execution.last)
+            .any(|run| run.run_id == id)
+        {
+            self.sends.remove(index);
+            return;
+        }
+        let send = &mut self.sends[index];
+        send.unconfirmed = Some(Box::new(SavedDraft::new(
+            original.unwrap_or_else(|| send.text.to_string()),
+            send.attachments.clone(),
+        )));
+    }
+
+    pub fn unconfirmed(&self) -> impl Iterator<Item = &SavedDraft> {
+        self.sends
+            .iter()
+            .filter_map(|send| send.unconfirmed.as_deref())
+    }
+
+    pub fn take_unconfirmed(&mut self, draft: &str) -> Option<SavedDraft> {
+        let index = self.sends.iter().position(|send| {
+            send.unconfirmed
+                .as_ref()
+                .is_some_and(|item| item.id == draft)
+        })?;
+        self.sends.remove(index).unconfirmed.map(|item| *item)
     }
 
     /// Successful HTTP acceptance alone does not remove the visible receipt:
@@ -206,6 +248,14 @@ impl Feedback {
     }
 
     pub fn execution(&mut self, execution: &AppExecutionState) {
+        self.sends.retain(|send| {
+            send.unconfirmed.is_none()
+                || !execution
+                    .active
+                    .iter()
+                    .chain(&execution.last)
+                    .any(|run| run.run_id == send.id)
+        });
         let active = execution
             .active
             .as_ref()

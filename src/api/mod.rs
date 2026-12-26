@@ -47,6 +47,27 @@ impl SwitchScope {
     }
 }
 
+/// A missing transport acknowledgement is not a rejection from Core. Never
+/// infer that from a server error string which happens to mention a timeout.
+pub(crate) fn is_timeout(error: &anyhow::Error) -> bool {
+    fn timed_out(io: &io::Error) -> bool {
+        // Buffered /resume/stream reads pass through ureq::Error::into_io.
+        io.kind() == io::ErrorKind::TimedOut
+            || matches!(
+                io.get_ref()
+                    .and_then(|inner| inner.downcast_ref::<ureq::Error>()),
+                Some(ureq::Error::Timeout(_))
+            )
+    }
+    error
+        .chain()
+        .any(|cause| match cause.downcast_ref::<ureq::Error>() {
+            Some(ureq::Error::Timeout(_)) => true,
+            Some(ureq::Error::Io(io)) => timed_out(io),
+            _ => cause.downcast_ref::<io::Error>().is_some_and(timed_out),
+        })
+}
+
 /// Blocking HTTP client for the app server; call it off the UI thread.
 #[derive(Clone)]
 pub struct Api {

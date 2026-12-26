@@ -159,3 +159,18 @@ fn stream_accepts_partial_next_record_and_falls_back_for_multiline_data() {
         assert!(stream.next().is_none());
     }
 }
+
+#[test]
+fn transport_timeout_is_not_a_remote_rejection() {
+    let wrapped = ureq::Error::Timeout(ureq::Timeout::Global).into_io();
+    assert!(super::is_timeout(&wrapped.into()));
+    assert!(super::is_timeout(
+        &anyhow::Error::new(ureq::Error::Timeout(ureq::Timeout::Global)).context("send")
+    ));
+    assert!(super::is_timeout(
+        &std::io::Error::from(std::io::ErrorKind::TimedOut).into()
+    ));
+    assert!(!super::is_timeout(&anyhow::anyhow!(
+        "/send-async: timeout: global"
+    )));
+}

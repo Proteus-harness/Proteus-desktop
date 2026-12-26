@@ -1,6 +1,6 @@
 // Адаптировано из Zed: crates/agent_ui/src/conversation_view/thread_view.rs
 // (send readiness, retained queued drafts and focus after sending).
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -168,19 +168,32 @@ impl Chat {
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         });
 
+        let mut uncertain = self.session.feedback.unconfirmed().peekable();
         super::shared::input_body()
-            .children((!self.saved_drafts.is_empty()).then(|| {
-                v_flex()
-                    .id("unsent-messages")
-                    .max_h(prefs::scaled(160.))
-                    .overflow_y_scrollbar()
-                    .gap_1()
-                    .children(
-                        self.saved_drafts
-                            .iter()
-                            .map(|draft| render_saved(draft, self.attachments_loading, cx)),
-                    )
-            }))
+            .children(
+                (!self.saved_drafts.is_empty() || uncertain.peek().is_some()).then(|| {
+                    v_flex()
+                        .id("unsent-messages")
+                        .max_h(prefs::scaled(160.))
+                        .overflow_y_scrollbar()
+                        .gap_1()
+                        .children(
+                            self.saved_drafts
+                                .iter()
+                                .map(|draft| {
+                                    render_saved(draft, "Черновик", self.attachments_loading, cx)
+                                })
+                                .chain(uncertain.map(|draft| {
+                                    render_saved(
+                                        draft,
+                                        "Доставка не подтверждена",
+                                        self.attachments_loading,
+                                        cx,
+                                    )
+                                })),
+                        )
+                }),
+            )
             .children(self.render_attachments(cx))
             .child(self.composer_input.clone())
             .child(
@@ -297,7 +310,7 @@ impl Render for SendButton {
 }
 
 /// Only locally saved drafts belong inside the composer.
-fn unsent_row(caption: impl IntoElement, image_count: usize, retained: bool, cx: &App) -> Div {
+fn unsent_row(caption: impl IntoElement, image_count: usize, label: &'static str, cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
         .gap_2()
@@ -306,19 +319,13 @@ fn unsent_row(caption: impl IntoElement, image_count: usize, retained: bool, cx:
         .rounded(theme.radius)
         .bg(theme.muted)
         .text_xs()
-        .child(Icon::new(IconName::Inbox).xsmall().tone(if retained {
-            IconTone::Warning
-        } else {
-            IconTone::Muted
-        }))
-        .when(retained, |row| {
-            row.child(
-                div()
-                    .flex_none()
-                    .text_color(theme.muted_foreground)
-                    .child("Черновик"),
-            )
-        })
+        .child(Icon::new(IconName::Inbox).xsmall().tone(IconTone::Warning))
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme.muted_foreground)
+                .child(label),
+        )
         .child(div().flex_1().min_w_0().child(caption))
         .when(image_count > 0, |row| {
             let count = format::plural(image_count, "изображение", "изображения", "изображений");
@@ -326,10 +333,15 @@ fn unsent_row(caption: impl IntoElement, image_count: usize, retained: bool, cx:
         })
 }
 
-fn render_saved(draft: &SavedDraft, loading: bool, cx: &Context<Chat>) -> impl IntoElement {
+fn render_saved(
+    draft: &SavedDraft,
+    label: &'static str,
+    loading: bool,
+    cx: &Context<Chat>,
+) -> impl IntoElement {
     let restore_id = draft.id.clone();
-    let copy = Rc::clone(draft.text());
-    unsent_row(faded(draft.caption()), draft.attachments.len(), true, cx)
+    let copy = Arc::clone(draft.text());
+    unsent_row(faded(draft.caption()), draft.attachments.len(), label, cx)
         .child(
             kit::copy_button(
                 SharedString::from(format!("copy-draft-{}", draft.id)),

@@ -14,6 +14,11 @@ use super::draft::SavedDraft;
 use super::{Chat, ChatEvent};
 use crate::context_usage::ContextUsage;
 
+enum SendFailure {
+    Timeout,
+    Rejected(String),
+}
+
 pub(super) enum QueueCommand {
     Edit,
     Discard,
@@ -275,9 +280,19 @@ impl Chat {
                         .into_iter()
                         .map(|image| image.encode())
                         .collect::<anyhow::Result<_>>()
-                        .map_err(|error| format!("Не удалось подготовить вложения: {error:#}"))?;
+                        .map_err(|error| {
+                            SendFailure::Rejected(format!(
+                                "Не удалось подготовить вложения: {error:#}"
+                            ))
+                        })?;
                     let receipt = api.send(&request).map_err(|error| {
-                        format!("Core не подтвердил приём сообщения.\n{error:#}")
+                        if crate::api::is_timeout(&error) {
+                            SendFailure::Timeout
+                        } else {
+                            SendFailure::Rejected(format!(
+                                "Core не подтвердил приём сообщения.\n{error:#}"
+                            ))
+                        }
                     })?;
                     let first_input = receipt.get("accepted").and_then(serde_json::Value::as_bool)
                         == Some(true)
@@ -285,7 +300,7 @@ impl Chat {
                     let message_id = receipt
                         .get("message_id")
                         .and_then(|id| serde::Deserialize::deserialize(id).ok());
-                    Ok::<_, String>((message_id, first_input))
+                    Ok::<_, SendFailure>((message_id, first_input))
                 })
                 .await;
             let Ok(owner) = this.read_with(cx, |this, _| this.window_handle) else {
@@ -294,6 +309,14 @@ impl Chat {
             owner
                 .update(cx, |_, window, cx| {
                     this.update(cx, |this, cx| {
+                        if matches!(result, Err(SendFailure::Timeout)) {
+                            let session = &mut this.session;
+                            session
+                                .feedback
+                                .timeout(&request_id, original, &session.execution);
+                            cx.notify();
+                            return;
+                        }
                         let (message_id, first_input) =
                             result.as_ref().copied().unwrap_or_default();
                         let restore =
@@ -303,7 +326,7 @@ impl Chat {
                         if first_input {
                             cx.emit(ChatEvent::DraftSubmitted);
                         }
-                        let Err(error) = result else {
+                        let Err(SendFailure::Rejected(error)) = result else {
                             cx.notify();
                             return;
                         };
