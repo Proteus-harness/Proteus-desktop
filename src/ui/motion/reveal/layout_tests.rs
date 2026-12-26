@@ -163,6 +163,32 @@ fn nested_reveals_and_their_following_sibling_use_one_layout_generation() {
 }
 
 #[::core::prelude::v1::test]
+fn long_output_animates_visible_travel_from_its_preview_before_settling() {
+    let mut app = TestAppContext::single();
+    let cx = app.add_empty_window();
+    cx.simulate_resize(size(px(320.), px(600.)));
+    let observed = Observed::default();
+    for (progress, height) in [
+        (0., 200.),
+        (0.0625, 225.),
+        (0.125, 250.),
+        (0.25, 300.),
+        (0.5, 400.),
+        (0.75, 500.),
+        (0.25, 300.),
+    ] {
+        let reveal = Reveal::preview(
+            "long",
+            Some(progress),
+            true,
+            div().w_full().h(px(200.)).into_any_element(),
+            content(400., &observed),
+        );
+        assert_eq!(draw(cx, 200., reveal.into_any_element()), px(height));
+    }
+}
+
+#[::core::prelude::v1::test]
 fn preview_reversal_and_settled_endpoints_have_continuous_native_heights() {
     let mut app = TestAppContext::single();
     let cx = app.add_empty_window();

@@ -8,7 +8,8 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 
 use super::reveal::Reveal;
-use super::{SLOW, Tween, ease_enter, moves};
+use super::{SLOW, Tween, moves};
+use gpui_kit::base::animation::ease_in_out_cubic;
 
 const SPRING: SpringConfig = SpringConfig::new(420., 34., 1.);
 
@@ -107,7 +108,7 @@ impl Toggle {
 
     fn progress(&self, now: Instant) -> f32 {
         let target = if self.open { 1. } else { 0. };
-        self.from + (target - self.from) * ease_enter(self.tween.linear(now))
+        self.from + (target - self.from) * ease_in_out_cubic(self.tween.linear(now))
     }
 }
 
