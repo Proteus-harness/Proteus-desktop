@@ -7,6 +7,7 @@ mod files;
 mod options;
 mod projection;
 mod projects;
+mod quota;
 
 use crate::api::Api;
 use proteus_contracts::{
@@ -30,6 +31,7 @@ pub(in crate::ui) struct Chats {
     local_files: bool,
     browser: Mutex<projects::Browser>,
     tools: details::Registry,
+    quotas: quota::Cache,
 }
 
 #[derive(Default)]
@@ -131,6 +133,7 @@ impl Chats {
             local_files,
             browser: Mutex::default(),
             tools: Default::default(),
+            quotas: Default::default(),
         }
     }
 
@@ -302,7 +305,7 @@ impl Backend for Chats {
             return Ok(());
         }
         let tools = self.tools.watch(&chat);
-        projection::follow(&self.api, dir, item, updates, &tools)
+        projection::follow(&self.api, dir, item, updates, &tools, &self.quotas)
     }
 
     fn execute(&self, permit: &Permit, id: ActionId, action: Action) -> Result<Ack, Error> {

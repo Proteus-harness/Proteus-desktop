@@ -12,7 +12,7 @@ use super::super::{
     stamp::{TurnEnd, compact_receipt, turn_end},
     stream_batch::{self, BatchItem},
 };
-use super::{Address, children};
+use super::{Address, children, quota};
 use crate::{
     api::{Api, ContextProjection},
     connection::{self, PumpItem},
@@ -121,6 +121,8 @@ struct View {
     tool_stats: Option<ToolCountsCache>,
     context: Arc<ContextProjection>,
     refresh_context: bool,
+    refresh_quota: bool,
+    quota: Option<proteus_remote::Quota>,
     live_usage: Option<proteus_remote::TurnInfo>,
 }
 
@@ -151,6 +153,7 @@ impl View {
                 {
                     self.live_usage = None;
                 }
+                self.refresh_quota |= !self.baseline || !previous.same_stream;
                 self.history = snapshot.history.clone();
                 session.apply_tail_snapshot(*snapshot, previous);
                 self.baseline = true;
@@ -160,6 +163,10 @@ impl View {
                 // Pending requests have their own complete snapshots and
                 // clock. A dropped transcript event does not clear them.
                 self.baseline = false;
+                return Ok(false);
+            }
+            AppServerEvent::ModulesReloaded { .. } => {
+                self.refresh_quota = true;
                 return Ok(false);
             }
             AppServerEvent::ExecutionUpdated { execution } => {
@@ -272,6 +279,7 @@ impl View {
                     breakdown: c.breakdown.as_deref().cloned(),
                 }),
             live_usage: self.live_usage.clone(),
+            quota: self.quota.clone(),
             run_id: session
                 .execution
                 .active
@@ -919,13 +927,18 @@ pub(super) fn follow(
     address: Address,
     updates: Updates,
     tools: &super::details::Watch,
+    quotas: &quota::Cache,
 ) -> Result<(), Error> {
     use futures_lite::StreamExt;
     enum Input {
+        Model,
+        Quota(quota::Reply),
         Context(ContextUpdate),
         History(Read),
         Event(PumpItem),
     }
+    let models = api.watch_model(&dir);
+    let (mut limits, replies) = quota::Watch::new(quotas, &address.id, api.clone(), dir.clone());
     let (refresh, projections) = watch_context(api.clone(), dir.clone());
     let events = connection::spawn_pump(api.clone(), dir.clone());
     let mut view = View {
@@ -937,19 +950,25 @@ pub(super) fn follow(
         tool_stats: None,
         context: Arc::default(),
         refresh_context: false,
+        refresh_quota: false,
+        quota: None,
         live_usage: None,
     };
     // A history query borrows the exact live projection, not a second copy of
     // the transcript. The RPC worker, not this event loop, reads disk pages.
     let mut inputs = std::pin::pin!(
-        projections
-            .map(Input::Context)
+        models
+            .map(|()| Input::Model)
+            .or(projections.map(Input::Context))
             .or(tools.requests.clone().map(Input::History))
             .or(events.clone().map(Input::Event))
+            .or(replies.map(Input::Quota))
     );
     while let Some(next) = updates.wait(inputs.next()) {
         let mut changed = false;
         match next.ok_or(Error::Unavailable)? {
+            Input::Model => view.refresh_quota = true,
+            Input::Quota(reply) => changed = limits.apply(reply, &mut view.quota),
             Input::History(read) => {
                 let _ = read.reply.send(view.previous(read.cursor));
                 continue;
@@ -980,6 +999,10 @@ pub(super) fn follow(
                     let _ = refresh.try_send(());
                 }
             }
+        }
+        if view.baseline && std::mem::take(&mut view.refresh_quota) {
+            changed |= view.quota.take().is_some();
+            limits.reset();
         }
         if changed && view.baseline {
             if !updates.publish(view.snapshot(Some(tools))) {
@@ -1137,6 +1160,8 @@ mod tests {
             tool_stats: None,
             context: Arc::default(),
             refresh_context: false,
+            refresh_quota: false,
+            quota: None,
             live_usage: None,
         }
     }
@@ -2249,6 +2274,7 @@ mod tests {
         };
         assert!(view.apply(snapshot(2, "Ответ", Some(1))).unwrap());
         assert!(std::mem::take(&mut view.refresh_context));
+        assert!(std::mem::take(&mut view.refresh_quota));
         assert!(!view.apply(snapshot(1, "Старый текст", None)).unwrap());
         assert!(!view.refresh_context);
         let state = view.state();
@@ -2257,6 +2283,16 @@ mod tests {
         assert_eq!(state.messages[1].text, "Ответ");
         assert_eq!(state.messages[1].timestamp_ms, Some(1_793_295_600_000));
         assert!(view.apply(snapshot(3, "Ответ", Some(0))).unwrap());
+        assert!(!view.refresh_quota);
+        view.apply(BatchItem::Barrier(PumpItem::Event(Box::new(
+            AppServerEvent::ModulesReloaded {
+                old_epoch: 1,
+                new_epoch: 2,
+                tool_names: Vec::new(),
+            },
+        ))))
+        .unwrap();
+        assert!(view.refresh_quota);
         assert!(!view.state().truncated);
         for _ in 0..120 {
             view.session.transcript.push_user(None, "Текст", vec![]);

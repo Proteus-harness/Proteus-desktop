@@ -157,6 +157,34 @@ impl Turn {
                 model: "Orion".into(),
                 tps: None,
             }),
+            quota: active.then(|| Quota {
+                observed_at: 1_803_978_000,
+                plan: Some("Pro".into()),
+                credits: None,
+                buckets: vec![QuotaBucket {
+                    id: "shared".into(),
+                    name: Some("Общий лимит".into()),
+                    allowed: Some(true),
+                    limit_reached: Some(false),
+                    informational: false,
+                    windows: vec![
+                        QuotaWindow {
+                            id: "rolling".into(),
+                            used_percent: 58.0,
+                            duration_seconds: Some(18_000),
+                            resets_at: Some(1_803_981_600),
+                            amount: None,
+                        },
+                        QuotaWindow {
+                            id: "weekly".into(),
+                            used_percent: 32.0,
+                            duration_seconds: Some(604_800),
+                            resets_at: Some(1_804_582_800),
+                            amount: None,
+                        },
+                    ],
+                }],
+            }),
             run_id: active.then(|| "turn".into()),
             messages,
             requests,
@@ -169,6 +197,31 @@ impl Turn {
             truncated: true,
         }
     }
+}
+
+#[test]
+fn quota_is_optional_on_old_frames_and_round_trips_spent_windows() {
+    let old = serde_json::to_value(Turn::default().state()).unwrap();
+    assert!(old.get("quota").is_none());
+    assert!(
+        serde_json::from_value::<State>(old)
+            .unwrap()
+            .quota
+            .is_none()
+    );
+    let active = Turn {
+        sent: true,
+        ..Turn::default()
+    }
+    .state();
+    let encoded = serde_json::to_value(&active).unwrap();
+    let bucket = &encoded["quota"]["buckets"][0];
+    assert!(bucket.get("informational").is_none());
+    assert!(bucket["windows"][0].get("amount").is_none());
+    assert_eq!(
+        serde_json::from_value::<State>(encoded).unwrap().quota,
+        active.quota
+    );
 }
 
 impl Backend for Fixture {
@@ -621,6 +674,10 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
             "estimated":false,"categories":[{"name":"messages","tokens":1200}]
         }})
     );
+    let windows = state["quota"]["buckets"][0]["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0]["used_percent"], 58.0);
+    assert_eq!(windows[1]["used_percent"], 32.0);
     assert_eq!(state["live_usage"]["output_tokens"], 80);
     assert!(state["live_usage"].get("tps").is_none());
     assert_eq!(state["messages"][1]["streaming"], true);
@@ -675,6 +732,7 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     let stopped = next_state(&mut stream).await;
     assert_eq!(stopped["messages"][1]["text"], "Остановлено");
     assert!(stopped.get("live_usage").is_none());
+    assert!(stopped.get("quota").is_none());
     assert_eq!(stopped["messages"][1]["outside_context"], true);
     stream.stop(0u32.into()).unwrap();
     viewer_count(&fixture, 0).await;

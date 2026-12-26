@@ -25,7 +25,8 @@ pub use protocol::{
 };
 pub use protocol::{
     ChildLink, ChildPage, ContextBreakdown, ContextCategory, ContextUsage, HistoryCursor,
-    HistoryPage, Setting, SettingChoice, ToolDetail, ToolLayout, TurnInfo,
+    HistoryPage, Quota, QuotaAmount, QuotaBucket, QuotaCredits, QuotaWindow, Setting,
+    SettingChoice, ToolDetail, ToolLayout, TurnInfo,
 };
 pub use remember::TrustedDevices;
 pub use upload::{Attachment, AttachmentKind};

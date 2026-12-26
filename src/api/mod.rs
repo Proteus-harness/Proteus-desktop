@@ -55,6 +55,7 @@ pub struct Api {
     origin: Arc<str>,
     token: Arc<str>,
     drafts: Arc<SessionDrafts>,
+    model_watchers: Arc<Mutex<Vec<(PathBuf, async_channel::Sender<()>)>>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -100,6 +101,7 @@ impl Api {
             origin: origin.into(),
             token: token.into(),
             drafts: Arc::default(),
+            model_watchers: Arc::default(),
         }
     }
 
@@ -400,6 +402,23 @@ impl Api {
         self.get("/config/local", Some(session_dir))
     }
 
+    pub(crate) fn model_quota(
+        &self,
+        session_dir: &Path,
+    ) -> Result<Option<proteus_contracts::contracts::ModelQuotaSnapshot>> {
+        self.get("/model/quota", Some(session_dir))
+    }
+
+    // Switching models within a provider need not emit ModulesReloaded. Observe
+    // successful selections made through this connection, from any window.
+    pub(crate) fn watch_model(&self, session_dir: &Path) -> async_channel::Receiver<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        let mut watchers = self.model_watchers.lock().unwrap();
+        watchers.retain(|(_, tx)| !tx.is_closed());
+        watchers.push((session_dir.to_owned(), tx));
+        rx
+    }
+
     pub fn context_projection(
         &self,
         session_dir: &Path,
@@ -435,6 +454,14 @@ impl Api {
             catalog_pending: bool,
         }
         let output: Output = self.command("/session/setting?catalog=local", None, &body)?;
+        if body.setting.id == "model" {
+            self.model_watchers.lock().unwrap().retain(|(dir, tx)| {
+                if dir == session_dir {
+                    let _ = tx.try_send(());
+                }
+                !tx.is_closed()
+            });
+        }
         Ok((output.config, output.catalog_pending))
     }
 
@@ -606,6 +633,8 @@ impl Api {
         let body =
             if matches!(path, "/history/page" | "/history/cached-tail") && status.is_success() {
                 read_history_body(body)?
+            } else if path == "/model/quota" {
+                body.into_with_config().limit(64 * 1024).read_to_string()?
             } else {
                 body.into_with_config().read_to_string()?
             };
