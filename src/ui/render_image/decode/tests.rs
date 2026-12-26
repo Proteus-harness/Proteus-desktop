@@ -38,11 +38,11 @@ fn gif(count: usize, width: u32, height: u32) -> Vec<u8> {
 
 #[::core::prelude::v1::test]
 fn scale_has_a_hard_device_pixel_cap() {
-    assert_eq!(edge(1.), 160);
-    assert_eq!(edge(2.), 320);
-    assert_eq!(edge(1.25), 200);
+    assert_eq!(edge(1.), 288);
+    assert_eq!(edge(2.), 384);
+    assert_eq!(edge(1.25), 360);
     assert_eq!(edge(100.), 384);
-    assert_eq!(edge(f32::NAN), 160);
+    assert_eq!(edge(f32::NAN), 288);
 }
 
 #[::core::prelude::v1::test]
@@ -242,4 +242,11 @@ fn borrowed_quarter_turns_match_full_orientation_pixel_for_pixel() {
             }
         }
     }
+}
+
+#[::core::prelude::v1::test]
+fn local_thumbnail_metadata_does_not_decode_pixels_or_require_a_valid_header() {
+    assert_eq!(aspect(&gif(2, 8, 32)), Some(0.25));
+    assert_eq!(aspect(b"\x89PNG\r\n\x1a\n"), None);
+    assert_eq!(oriented_size(40, 90, Orientation::Rotate90), (90, 40));
 }

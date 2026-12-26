@@ -22,11 +22,37 @@ pub(in crate::ui) struct Preview {
     pub pixels: u64,
 }
 
+/// Read just the header on the attachment worker. A malformed header must
+/// not change the existing validation and send policy for draft images.
+pub(in crate::ui) fn aspect(bytes: &[u8]) -> Option<f32> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), image::guess_format(bytes).ok()?);
+    reader.limits(limits());
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let (width, height) = oriented_size(width, height, decoder.orientation().ok()?);
+    Some(width as f32 / height as f32)
+}
+
+fn oriented_size(width: u32, height: u32, orientation: Orientation) -> (u32, u32) {
+    match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (height, width),
+        _ => (width, height),
+    }
+}
+
+pub(in crate::ui) const PREVIEW_WIDTH: f32 = 288.;
+
 pub(in crate::ui) fn edge(scale: f32) -> u32 {
     if !scale.is_finite() || scale <= 0. {
-        return 160;
+        return PREVIEW_WIDTH as u32;
     }
-    (160. * scale).ceil().clamp(1., 384.) as u32
+    (PREVIEW_WIDTH * scale).ceil().clamp(1., 384.) as u32
 }
 
 fn limits() -> Limits {
@@ -233,13 +259,7 @@ fn animation<'a>(
     decoder.set_limits(limits())?;
     let orientation = decoder.orientation()?;
     let mut frames: Vec<Frame> = Vec::new();
-    let (width, height) = match orientation {
-        Orientation::Rotate90
-        | Orientation::Rotate270
-        | Orientation::Rotate90FlipH
-        | Orientation::Rotate270FlipH => (height, width),
-        _ => (width, height),
-    };
+    let (width, height) = oriented_size(width, height, orientation);
     let mut actual_edge = edge.min(width.max(height));
     // Iterate, never collect full-size frames. The decoder's disposal canvas
     // remains bounded by source dimensions; each returned full frame is moved

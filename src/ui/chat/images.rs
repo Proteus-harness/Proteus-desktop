@@ -1,4 +1,4 @@
-//! Sent-message previews have fixed UI geometry, bounded native bitmaps and
+//! Sent-message previews have bounded proportional geometry, bounded native bitmaps and
 //! application-wide fetch/decode admission. Encoded originals never enter GPUI.
 mod cache;
 use crate::ui::render_image::decode;
@@ -21,8 +21,18 @@ use crate::ui::prefs;
 use crate::ui::render_image::load as render_bitmap;
 use crate::ui::tip::Tip as _;
 
-pub(super) const WIDTH: f32 = 160.;
-pub(super) const HEIGHT: f32 = 96.;
+const HEIGHT: f32 = 96.;
+
+/// The image defines the hit box, not the other way around. Normal images
+/// share one height; panoramas can also reach the width cap. No matte.
+pub(super) fn thumbnail_size(aspect: Option<f32>) -> (f32, f32) {
+    let Some(aspect) = aspect.filter(|n| n.is_finite() && *n > 0.) else {
+        return (160., HEIGHT);
+    };
+    let width = (HEIGHT * aspect).clamp(1., decode::PREVIEW_WIDTH);
+    (width, (width / aspect).clamp(1., HEIGHT))
+}
+
 static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -314,15 +324,22 @@ pub(super) fn render_sent_images(
     let theme = cx.theme();
     let thumbs = images.iter().enumerate().map(|(index, image)| {
         let slot = store.by_id.get(&image.id);
+        let aspect = match slot.map(|slot| &slot.state) {
+            Some(Stored::Ready(bitmap)) => render_bitmap(bitmap).map(|image| {
+                let size = image.size(0);
+                size.width.0 as f32 / size.height.0 as f32
+            }),
+            _ => None,
+        };
+        let (width, height) = thumbnail_size(aspect);
         let frame = div()
             // Repeated bytes share a bitmap, not a hover/animation owner.
             .id(ElementId::named_usize(image.id.clone(), index))
-            .w(prefs::scaled(WIDTH))
+            .w(prefs::scaled(width))
             .max_w_full()
-            .h(prefs::scaled(HEIGHT))
+            .h(prefs::scaled(height))
             .flex_none()
-            .rounded(theme.radius)
-            .bg(theme.muted);
+            .rounded(theme.radius);
         let frame = match sent_image_tooltip(&image.name, slot.map(|slot| &slot.state)) {
             Some(tooltip) => frame.tip_text(tooltip),
             None => frame,
@@ -359,7 +376,11 @@ pub(super) fn render_sent_images(
                         "bitmap-lease",
                         key.clone(),
                         bitmap.clone(),
-                        crate::ui::render_image::contained(image, WIDTH / HEIGHT).id("bitmap"),
+                        crate::ui::render_image::contained(
+                            image.rounded(theme.radius),
+                            width / height,
+                        )
+                        .id("bitmap"),
                     )
                 })
                 .into_any_element(),
@@ -368,6 +389,7 @@ pub(super) fn render_sent_images(
                 // A static icon distinguishes waiting from failure without a ticker.
                 let icon = sent_image_placeholder_icon(state);
                 frame
+                    .bg(theme.muted)
                     .flex()
                     .items_center()
                     .justify_center()

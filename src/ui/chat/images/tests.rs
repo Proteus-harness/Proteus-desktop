@@ -487,3 +487,15 @@ fn duplicate_thumbnail_demands_keep_one_fetch_per_image_in_row_order() {
         );
     }
 }
+
+#[::core::prelude::v1::test]
+fn message_and_queue_thumbnails_fit_the_actual_picture() {
+    assert_eq!(thumbnail_size(Some(1.)), (96., 96.));
+    assert_eq!(thumbnail_size(Some(0.25)), (24., 96.));
+    assert_eq!(thumbnail_size(Some(4.)), (288., 72.));
+    for aspect in [1390. / 525., 424. / 232., 32. / 37., 1. / 5.] {
+        let (width, height) = thumbnail_size(Some(aspect));
+        assert!((width / height - aspect).abs() < 1e-5);
+    }
+    assert_eq!(thumbnail_size(Some(f32::NAN)), thumbnail_size(None));
+}

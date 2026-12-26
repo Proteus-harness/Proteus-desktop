@@ -28,6 +28,9 @@ pub(in crate::ui) fn open(
     let target = view.downgrade();
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            // A nearly window-sized photo should not slide out from under
+            // the pointer on close, especially while zoomed in.
+            .entrance(dialog::DialogEntrance::Fade)
             .centered()
             .w(window.viewport_size().width * 0.95)
             .title(div().min_w_0().pr_8().child(faded(name.clone())))

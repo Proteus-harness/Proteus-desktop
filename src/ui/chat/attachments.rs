@@ -25,10 +25,11 @@ pub(super) struct Attachment {
     id: u64,
     name: String,
     preview: Arc<Image>,
+    aspect: Option<f32>,
 }
 
 impl Attachment {
-    fn thumbnail(&self, aspect: f32) -> Stateful<Div> {
+    fn thumbnail(&self, aspect: f32, cx: &App) -> Stateful<Div> {
         let source = self.preview.clone();
         let name = SharedString::from(self.name.clone());
         div()
@@ -46,7 +47,7 @@ impl Attachment {
                 );
             })
             .child(crate::ui::render_image::contained(
-                img(self.preview.clone()),
+                img(self.preview.clone()).rounded(cx.theme().radius),
                 aspect,
             ))
     }
@@ -79,23 +80,21 @@ impl Attachments {
     }
 
     pub(super) fn render_pending(&self, cx: &App) -> Option<AnyElement> {
-        let theme = cx.theme();
         (!self.is_empty()).then(|| {
             h_flex()
                 .flex_wrap()
                 .justify_end()
                 .gap_2()
                 .children(self.items.iter().enumerate().map(|(index, item)| {
+                    let (width, height) = super::images::thumbnail_size(item.aspect);
                     div()
                         .id(("pending-attachment", index))
-                        .w(prefs::scaled(super::images::WIDTH))
+                        .w(prefs::scaled(width))
                         .max_w_full()
-                        .h(prefs::scaled(super::images::HEIGHT))
+                        .h(prefs::scaled(height))
                         .flex_none()
-                        .rounded(theme.radius)
-                        .bg(theme.muted)
                         .tip_text(item.name.as_str())
-                        .child(item.thumbnail(super::images::WIDTH / super::images::HEIGHT))
+                        .child(item.thumbnail(width / height, cx))
                 }))
                 .into_any_element()
         })
@@ -125,6 +124,7 @@ impl Attachments {
 
     fn add_prepared(&mut self, prepared: Prepared) -> Result<(), String> {
         let Prepared {
+            aspect,
             name,
             mime_type,
             bytes,
@@ -144,6 +144,7 @@ impl Attachments {
         self.items.push(Attachment {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name,
+            aspect,
             preview: Arc::new(Image::from_bytes(format, bytes)),
         });
         Ok(())
@@ -358,17 +359,19 @@ impl Chat {
         }
         let thumbs = self.attachments.items.iter().map(|item| {
             let id = item.id;
+            // Leave room for the remove control on narrow portraits.
+            let width = (THUMB * item.aspect.unwrap_or(1.5)).clamp(36., THUMB * 3.);
             div()
                 .id(("attachment", id))
                 .group("attachment")
                 .relative()
-                .w(prefs::scaled(THUMB * 1.5))
+                .w(prefs::scaled(width))
                 .h(prefs::scaled(THUMB))
                 .flex_none()
                 .frame(cx)
                 .tip_text(item.name.as_str())
                 .child(
-                    item.thumbnail(1.5).relative().child(
+                    item.thumbnail(width / THUMB, cx).relative().child(
                         div()
                             .absolute()
                             .top_0p5()
