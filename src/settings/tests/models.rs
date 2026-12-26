@@ -55,6 +55,64 @@ fn snapshot() -> ConfigBuilderSnapshot {
 }
 
 #[test]
+fn disabled_connection_keeps_only_unchanged_unselected_presets_valid() {
+    use proteus_contracts::app_protocol::config_builder::ConfigBuilderModule;
+
+    let mut saved = snapshot();
+    saved.model_roles[1].model = None;
+    saved.models.get_mut("cheap").unwrap().provider = "custom-api".into();
+    saved.model_modules.push(ConfigBuilderModule {
+        id: "connection".into(),
+        slot: "model".into(),
+        ..Default::default()
+    });
+    saved.plugins = serde_json::from_value(serde_json::json!([{
+        "id":"pack", "command":"fixture", "tool_packs":[],
+        "exports":[{"slot":"model","id":"custom-api","active":false}]
+    }]))
+    .unwrap();
+    let baseline = Draft::from_snapshot(&saved);
+    let mut draft = baseline.clone();
+    assert!(model_problems(&draft, &baseline, &saved).is_empty());
+    draft.models.get_mut("main").unwrap().model = "different-id".into();
+    assert!(model_problems(&draft, &baseline, &saved).is_empty());
+    let submitted = draft.changes(&baseline).models.unwrap();
+    assert_eq!(submitted["cheap"], baseline.models["cheap"]);
+
+    draft.model = Some("cheap".into());
+    assert_eq!(
+        model_problems(&draft, &baseline, &saved),
+        ["Основной агент: подключение custom-api недоступно"]
+    );
+    draft.model = baseline.model.clone();
+    draft
+        .role_models
+        .insert("explore".into(), Some("cheap".into()));
+    assert_eq!(
+        model_problems(&draft, &baseline, &saved),
+        ["explore: подключение custom-api недоступно"]
+    );
+    let live = std::mem::take(&mut saved.model_modules);
+    assert_eq!(model_problems(&draft, &baseline, &saved).len(), 1);
+    saved.model_modules = live;
+    draft.role_models.insert("explore".into(), None);
+    draft.models.get_mut("cheap").unwrap().model = "local-edit".into();
+    assert_eq!(model_problems(&draft, &baseline, &saved).len(), 1);
+    draft
+        .models
+        .insert("cheap".into(), baseline.models["cheap"].clone());
+    saved.plugins[0].exports[0].slot = "tool".into();
+    assert_eq!(model_problems(&draft, &baseline, &saved).len(), 1);
+    saved.model_modules.push(ConfigBuilderModule {
+        id: "custom-api".into(),
+        slot: "model".into(),
+        ..Default::default()
+    });
+    draft.model = Some("cheap".into());
+    assert!(model_problems(&draft, &baseline, &saved).is_empty());
+}
+
+#[test]
 fn model_presets_and_role_choices_are_independent_minimal_draft_changes() {
     let snapshot = snapshot();
     let baseline = Draft::from_snapshot(&snapshot);

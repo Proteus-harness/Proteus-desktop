@@ -398,40 +398,50 @@ pub fn model_problems(
         problems.push("Модели принадлежат другому файлу. Правьте их в исходном конфиге.".into());
     }
     for (name, model) in &draft.models {
-        // Valid presets (and the alias-only error) need no role label.
-        // Resolve it once only if a diagnostic actually names this model.
-        let mut title = None;
-        let mut target = || {
-            *title.get_or_insert_with(|| {
-                if draft.model.as_deref() == Some(name) {
-                    "Основной агент"
-                } else {
-                    draft
-                        .role_models
-                        .iter()
-                        .find_map(|(role, choice)| {
-                            (choice.as_deref() == Some(name)).then_some(role.as_str())
-                        })
-                        .unwrap_or(&model.model)
-                }
-            })
-        };
+        // An external, read-only role can shadow a name in this catalogue.
+        // Only resolve a local owner for missing connections and diagnostics.
+        let owner = std::cell::LazyCell::new(|| {
+            if draft.model.as_deref() == Some(name) {
+                Some("Основной агент")
+            } else {
+                draft.role_models.iter().find_map(|(role, choice)| {
+                    (choice.as_deref() == Some(name)).then_some(role.as_str())
+                })
+            }
+        });
+        let target = || (*owner).unwrap_or(&model.model);
         if name.trim().is_empty() {
             problems.push("У модели должно быть непустое имя".into());
         }
         if model.provider.trim().is_empty() {
             problems.push(format!("{}: выберите подключение", target()));
-        } else if !snapshot.model_modules.is_empty()
-            && !snapshot
-                .model_modules
-                .iter()
-                .any(|module| module.id == model.provider)
+        } else if !snapshot
+            .model_modules
+            .iter()
+            .any(|module| module.id == model.provider)
         {
-            problems.push(format!(
-                "{}: подключение {} недоступно",
-                target(),
-                model.provider
-            ));
+            // A disabled connection stays declared but leaves the live catalogue.
+            // Keep its saved presets intact, never offer them as usable routes.
+            let declared = snapshot
+                .plugins
+                .iter()
+                .flat_map(|plugin| &plugin.exports)
+                .any(|export| {
+                    export.slot == super::catalog::MODEL_SLOT && export.id == model.provider
+                });
+            let unavailable = if declared {
+                owner.is_some() || baseline.models.get(name) != Some(model)
+            } else {
+                // Older snapshots without a catalogue cannot establish availability.
+                !snapshot.model_modules.is_empty()
+            };
+            if unavailable {
+                problems.push(format!(
+                    "{}: подключение {} недоступно",
+                    target(),
+                    model.provider
+                ));
+            }
         }
         if model.model.trim().is_empty() {
             problems.push(format!("{}: укажите ID модели", target()));
