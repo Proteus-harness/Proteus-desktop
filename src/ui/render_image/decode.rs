@@ -12,21 +12,21 @@ use image::{
     ImageReader, Limits,
 };
 
-pub(super) const MAX_SOURCE_PIXELS: u64 = 32 * 1024 * 1024;
-pub(super) const MAX_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
-pub(super) const MAX_FRAMES: usize = 256;
-pub(super) const MAX_ANIMATION_PIXELS: u64 = 4 * 1024 * 1024;
+const MAX_SOURCE_PIXELS: u64 = 32 * 1024 * 1024;
+const MAX_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_FRAMES: usize = 256;
+const MAX_ANIMATION_PIXELS: u64 = 4 * 1024 * 1024;
 
-pub(super) struct Preview {
+pub(in crate::ui) struct Preview {
     pub image: Arc<RenderImage>,
     pub pixels: u64,
 }
 
-pub(super) fn edge(scale: f32) -> u32 {
+pub(in crate::ui) fn edge(scale: f32) -> u32 {
     if !scale.is_finite() || scale <= 0. {
-        return 96;
+        return 160;
     }
-    (96. * scale).ceil().clamp(1., 384.) as u32
+    (160. * scale).ceil().clamp(1., 384.) as u32
 }
 
 fn limits() -> Limits {
@@ -51,7 +51,7 @@ fn check_dimensions(width: u32, height: u32, bytes: u64) -> Result<()> {
 }
 
 // The image crate materializes a second full-size buffer for quarter turns.
-// Read the oriented pixels directly, so even an odd center crop uses the
+// Read the oriented pixels directly, so that the scaled image uses the
 // same coordinates and filter order as orienting before resize.
 struct QuarterTurn<'a, I> {
     source: &'a I,
@@ -86,7 +86,6 @@ fn oriented_thumbnail(
     orientation: Orientation,
     edge: u32,
 ) -> image::RgbaImage {
-    let side = image.width().min(image.height());
     let flips = match orientation {
         Orientation::Rotate90 => Some((false, true)),
         Orientation::Rotate270 => Some((true, false)),
@@ -95,7 +94,6 @@ fn oriented_thumbnail(
         _ => None,
     };
     if let Some((reverse_x, reverse_y)) = flips {
-        let edge = edge.min(side);
         match &image {
             DynamicImage::ImageRgb8(source) => {
                 let view = QuarterTurn {
@@ -103,7 +101,7 @@ fn oriented_thumbnail(
                     reverse_x,
                     reverse_y,
                 };
-                let rgb = resize_center(&view, side, edge);
+                let rgb = resize_to_fit(&view, edge);
                 return bgra(DynamicImage::ImageRgb8(rgb).into_rgba8());
             }
             DynamicImage::ImageRgba8(source) => {
@@ -112,7 +110,7 @@ fn oriented_thumbnail(
                     reverse_x,
                     reverse_y,
                 };
-                return bgra(resize_center(&view, side, edge));
+                return bgra(resize_to_fit(&view, edge));
             }
             _ => {}
         }
@@ -121,47 +119,31 @@ fn oriented_thumbnail(
     thumbnail(image, edge)
 }
 
-fn resize_center<P: image::Pixel<Subpixel = u8> + 'static>(
-    image: &impl GenericImageView<Pixel = P>,
-    side: u32,
-    edge: u32,
-) -> image::ImageBuffer<P, Vec<u8>> {
-    let view = image::imageops::crop_imm(
-        image,
-        (image.width() - side) / 2,
-        (image.height() - side) / 2,
-        side,
-        side,
-    );
-    image::imageops::resize(&*view, edge, edge, image::imageops::FilterType::Triangle)
+// The long edge bounds both dimensions. Round the other one only once, even
+// for animated frames that must be rescaled again as the budget shrinks.
+fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    let bound = edge.min(longest);
+    let scale = |n: u32| ((n * bound + longest / 2) / longest).max(1);
+    (scale(width), scale(height))
 }
 
-fn thumbnail(mut image: DynamicImage, edge: u32) -> image::RgbaImage {
-    // Cover matches the existing square UI frame; cropping prevents extremely
-    // wide sources from retaining large offscreen strips in the GPU atlas.
-    let (width, height) = (image.width(), image.height());
-    let side = width.min(height);
-    let edge = edge.min(side);
-    // A view retains the decoded source through resize. For large 8-bit
-    // RGB(A) downsamplings, the float scratch (16 * side * edge bytes)
-    // and bounded output still cost less than the avoided square crop.
-    let borrow_crop = width != height && side >= 16 && side >= 8 * edge;
-    let rgba = match &image {
-        DynamicImage::ImageRgba8(source) if borrow_crop => resize_center(source, side, edge),
-        DynamicImage::ImageRgb8(source) if borrow_crop => {
-            DynamicImage::ImageRgb8(resize_center(source, side, edge)).into_rgba8()
-        }
-        _ => {
-            // Crop BEFORE resizing, notably for very thin sources.
-            if width != height {
-                image = image.crop((width - side) / 2, (height - side) / 2, side, side);
-            }
-            image
-                .resize_exact(edge, edge, image::imageops::FilterType::Triangle)
-                .into_rgba8()
-        }
+fn resize_to_fit<P: image::Pixel<Subpixel = u8> + 'static>(
+    image: &impl GenericImageView<Pixel = P>,
+    edge: u32,
+) -> image::ImageBuffer<P, Vec<u8>> {
+    let (w, h) = fit(image.width(), image.height(), edge);
+    image::imageops::resize(image, w, h, image::imageops::FilterType::Triangle)
+}
+
+fn thumbnail(image: DynamicImage, edge: u32) -> image::RgbaImage {
+    let (w, h) = fit(image.width(), image.height(), edge);
+    let image = if (w, h) == image.dimensions() {
+        image
+    } else {
+        image.resize_exact(w, h, image::imageops::FilterType::Triangle)
     };
-    bgra(rgba)
+    bgra(image.into_rgba8())
 }
 
 fn bgra(mut rgba: image::RgbaImage) -> image::RgbaImage {
@@ -171,8 +153,16 @@ fn bgra(mut rgba: image::RgbaImage) -> image::RgbaImage {
     rgba
 }
 
-pub(super) fn prepare(bytes: Vec<u8>, edge: u32) -> Result<Preview> {
-    let edge = edge.clamp(1, 384);
+pub(in crate::ui) fn prepare(bytes: Vec<u8>, edge: u32) -> Result<Preview> {
+    decode(bytes, edge.clamp(1, 384))
+}
+
+pub(super) fn large(bytes: Vec<u8>) -> Result<Preview> {
+    // Keep a single foreground texture under 64 MiB even on a HiDPI screen.
+    decode(bytes, 4096)
+}
+
+fn decode(bytes: Vec<u8>, edge: u32) -> Result<Preview> {
     let format = image::guess_format(&bytes)?;
     if !matches!(
         format,
@@ -216,8 +206,7 @@ fn animation_edge(current: u32, count: u64) -> u32 {
         return current;
     }
     let allowed = ((MAX_ANIMATION_PIXELS / count) as f64).sqrt().floor() as u32;
-    // Geometric headroom bounds reprocessing to two passes at edge <=384 and
-    // <=256 frames. Shrinking by a pixel on every next frame would be O(n^2).
+    // Geometric headroom avoids a quadratic sequence of one-pixel resizes.
     (current / 2).max(1).min(allowed)
 }
 
@@ -244,7 +233,14 @@ fn animation<'a>(
     decoder.set_limits(limits())?;
     let orientation = decoder.orientation()?;
     let mut frames: Vec<Frame> = Vec::new();
-    let mut actual_edge = edge.min(width.min(height));
+    let (width, height) = match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (height, width),
+        _ => (width, height),
+    };
+    let mut actual_edge = edge.min(width.max(height));
     // Iterate, never collect full-size frames. The decoder's disposal canvas
     // remains bounded by source dimensions; each returned full frame is moved
     // into resizing and freed before the following frame is requested.
@@ -257,14 +253,15 @@ fn animation<'a>(
         let next_edge = animation_edge(actual_edge, count);
         if next_edge < actual_edge {
             actual_edge = next_edge;
+            let (w, h) = fit(width, height, actual_edge);
             for previous in &mut frames {
                 let delay = previous.delay();
                 // Already BGRA: resize channel-agnostically without swapping.
                 let old = std::mem::replace(previous, Frame::new(image::RgbaImage::new(0, 0)));
                 let resized = image::imageops::resize(
                     &old.into_buffer(),
-                    actual_edge,
-                    actual_edge,
+                    w,
+                    h,
                     image::imageops::FilterType::Triangle,
                 );
                 *previous = Frame::from_parts(resized, 0, 0, delay);

@@ -556,7 +556,7 @@ fn render_user(
     entry: &Entry,
     images: &SentImages,
     reply: Option<super::replies::Part>,
-    cx: &App,
+    cx: &Context<Chat>,
 ) -> AnyElement {
     let has_text = reply.is_some();
     v_flex()

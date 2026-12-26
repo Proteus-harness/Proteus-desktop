@@ -1,7 +1,7 @@
 //! Sent-message previews have fixed UI geometry, bounded native bitmaps and
 //! application-wide fetch/decode admission. Encoded originals never enter GPUI.
 mod cache;
-mod decode;
+use crate::ui::render_image::decode;
 mod schedule;
 
 use std::cell::RefCell;
@@ -21,7 +21,8 @@ use crate::ui::prefs;
 use crate::ui::render_image::load as render_bitmap;
 use crate::ui::tip::Tip as _;
 
-pub(super) const THUMB: f32 = 96.;
+pub(super) const WIDTH: f32 = 160.;
+pub(super) const HEIGHT: f32 = 96.;
 static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,7 +157,11 @@ impl SentImages {
         let mut seen = (images.len() > 8).then(std::collections::HashSet::new);
         for (index, image) in images.iter().enumerate() {
             let first = seen.as_mut().map_or_else(
-                || !images[..index].iter().any(|previous| previous.id == image.id),
+                || {
+                    !images[..index]
+                        .iter()
+                        .any(|previous| previous.id == image.id)
+                },
                 |seen| seen.insert(image.id.as_str()),
             );
             if !first {
@@ -301,7 +306,7 @@ fn sent_image_placeholder_icon(state: &Stored) -> Lucide {
 pub(super) fn render_sent_images(
     images: &[ImageRef],
     store: &SentImages,
-    cx: &App,
+    cx: &Context<Chat>,
 ) -> Option<AnyElement> {
     if images.is_empty() {
         return None;
@@ -312,7 +317,9 @@ pub(super) fn render_sent_images(
         let frame = div()
             // Repeated bytes share a bitmap, not a hover/animation owner.
             .id(ElementId::named_usize(image.id.clone(), index))
-            .size(prefs::scaled(THUMB))
+            .w(prefs::scaled(WIDTH))
+            .max_w_full()
+            .h(prefs::scaled(HEIGHT))
             .flex_none()
             .rounded(theme.radius)
             .bg(theme.muted);
@@ -320,22 +327,39 @@ pub(super) fn render_sent_images(
             Some(tooltip) => frame.tip_text(tooltip),
             None => frame,
         };
+        let frame = if let Some(slot) = slot {
+            let key = slot.key.clone();
+            let name = SharedString::from(image.name.clone());
+            frame
+                .cursor_pointer()
+                .on_click(cx.listener(move |chat, _, window, cx| {
+                    cx.stop_propagation();
+                    let Some(api) = chat.api.clone() else { return };
+                    if api.connection_id() != key.connection || chat.session.dir() != key.dir {
+                        return;
+                    }
+                    let (dir, id) = (key.dir.clone(), key.id.clone());
+                    crate::ui::render_image::open(
+                        name.clone(),
+                        move || api.image(&dir, &id),
+                        window,
+                        cx,
+                    );
+                }))
+        } else {
+            frame
+        };
         match slot.map(|slot| (&slot.key, &slot.state)) {
             Some((key, Stored::Ready(bitmap))) if bitmap.strong_count() > 0 => frame
                 .child({
                     let source = bitmap.clone();
                     let image =
-                        img(move |_: &mut Window, _: &mut App| render_bitmap(&source).map(Ok))
-                            // GPUI keeps frame timing only for stateful images.
-                            .id("bitmap")
-                            .size_full()
-                            .rounded(theme.radius)
-                            .object_fit(ObjectFit::Cover);
+                        img(move |_: &mut Window, _: &mut App| render_bitmap(&source).map(Ok));
                     crate::ui::render_image::retain(
                         "bitmap-lease",
                         key.clone(),
                         bitmap.clone(),
-                        image,
+                        crate::ui::render_image::contained(image, WIDTH / HEIGHT).id("bitmap"),
                     )
                 })
                 .into_any_element(),

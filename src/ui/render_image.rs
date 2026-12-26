@@ -6,7 +6,11 @@
 //! Raw RenderImage Arcs from an old frame cannot revive an evicted bitmap
 //! after its atlas removal has been scheduled.
 pub(super) mod cache;
+pub(super) mod decode;
 mod element;
+mod viewer;
+
+pub(super) use viewer::open;
 
 pub(super) use element::{retain, visible, with_lease};
 
@@ -14,6 +18,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use gpui_kit::{App, AsyncApp, RenderImage};
+
+/// Set the layout aspect *before* painting with Contain. Otherwise GPUI can
+/// assign a portrait Img its intrinsic height, far outside its parent frame.
+pub(super) fn contained(image: gpui_kit::Img, frame_aspect: f32) -> gpui_kit::Img {
+    use gpui_kit::*;
+    image
+        .size_full()
+        .aspect_ratio(frame_aspect)
+        .object_fit(ObjectFit::Contain)
+}
 
 pub(super) struct Bitmap {
     image: Option<Arc<RenderImage>>,

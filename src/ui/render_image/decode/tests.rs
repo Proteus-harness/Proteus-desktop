@@ -38,31 +38,47 @@ fn gif(count: usize, width: u32, height: u32) -> Vec<u8> {
 
 #[::core::prelude::v1::test]
 fn scale_has_a_hard_device_pixel_cap() {
-    assert_eq!(edge(1.), 96);
-    assert_eq!(edge(2.), 192);
-    assert_eq!(edge(1.25), 120);
+    assert_eq!(edge(1.), 160);
+    assert_eq!(edge(2.), 320);
+    assert_eq!(edge(1.25), 200);
     assert_eq!(edge(100.), 384);
-    assert_eq!(edge(f32::NAN), 96);
+    assert_eq!(edge(f32::NAN), 160);
 }
 
 #[::core::prelude::v1::test]
-fn actual_png_is_resized_cover_cropped_and_bgra() {
-    let image = RgbaImage::from_fn(1000, 100, |x, _| {
-        if (450..550).contains(&x) {
-            Rgba([255, 0, 0, 255])
-        } else {
-            Rgba([0, 0, 255, 255])
-        }
+fn fitting_preserves_both_edges_and_center_of_wide_and_tall_images() {
+    let image = RgbaImage::from_fn(1000, 100, |x, _| match x {
+        0..400 => Rgba([255, 0, 0, 255]),
+        400..600 => Rgba([0, 255, 0, 255]),
+        _ => Rgba([0, 0, 255, 255]),
     });
-    let preview = prepare(png(image), 96).unwrap();
-    assert_eq!(preview.image.size(0).width.0, 96);
-    assert_eq!(preview.image.size(0).height.0, 96);
-    assert_eq!(preview.pixels, 96 * 96);
-    let bytes = preview.image.as_bytes(0).unwrap();
-    assert_eq!(&bytes[(48 * 96 + 48) * 4..][..4], &[0, 0, 255, 255]);
-    // The center strip fills the square; preserving the complete 10:1 source
-    // then stretching would turn the red strip into only 10% of the square.
-    assert_eq!(&bytes[(48 * 96 + 20) * 4..][..4], &[0, 0, 255, 255]);
+    for (input, w, h) in [
+        (image.clone(), 96, 10),
+        (image::imageops::rotate90(&image), 10, 96),
+    ] {
+        let bytes = png(input);
+        let preview = prepare(bytes.clone(), 96).unwrap();
+        let size = preview.image.size(0);
+        assert_eq!((size.width.0, size.height.0), (w, h));
+        assert_eq!(preview.pixels, 960);
+        let pixels = preview.image.as_bytes(0).unwrap();
+        let center = ((h / 2 * w + w / 2) * 4) as usize;
+        assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+        assert_eq!(&pixels[center..center + 4], &[0, 255, 0, 255]);
+        assert_eq!(&pixels[pixels.len() - 4..], &[255, 0, 0, 255]);
+        assert_eq!(large(bytes).unwrap().pixels, 100_000);
+    }
+    assert_eq!(fit(1, 32768, 96), (1, 96));
+    assert_eq!(fit(8192, 4096, 4096), (4096, 2048));
+}
+
+#[test]
+fn shrinking_an_animation_keeps_the_original_aspect_on_all_frames() {
+    let preview = prepare(gif(40, 400, 120), 384).unwrap();
+    for i in 0..40 {
+        let size = preview.image.size(i);
+        assert_eq!((size.width.0, size.height.0), (192, 58));
+    }
 }
 
 #[::core::prelude::v1::test]
@@ -101,7 +117,7 @@ fn overlong_gif_is_explicit_error_instead_of_frozen_or_truncated_preview() {
 }
 
 #[::core::prelude::v1::test]
-fn jpeg_exif_orientation_is_applied_before_cover() {
+fn jpeg_exif_orientation_is_applied_before_fitting() {
     let source = RgbaImage::from_fn(64, 32, |x, y| {
         Rgba([
             if x < 32 { 240 } else { 20 },
@@ -157,13 +173,13 @@ fn small_rasters_and_animations_are_never_upscaled() {
         384,
     )
     .unwrap();
-    assert_eq!(still.image.size(0).width.0, 8);
-    assert_eq!(still.pixels, 64);
+    assert_eq!(still.image.size(0).width.0, 12);
+    assert_eq!(still.pixels, 96);
     let animation = prepare(gif(3, 12, 8), 384).unwrap();
     assert_eq!(animation.image.frame_count(), 3);
-    assert_eq!(animation.image.size(0).width.0, 8);
-    assert_eq!(animation.image.size(2).width.0, 8);
-    assert_eq!(animation.pixels, 3 * 64);
+    assert_eq!(animation.image.size(0).width.0, 12);
+    assert_eq!(animation.image.size(2).width.0, 12);
+    assert_eq!(animation.pixels, 3 * 96);
 }
 
 #[::core::prelude::v1::test]

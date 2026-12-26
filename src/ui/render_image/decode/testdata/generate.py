@@ -1,6 +1,6 @@
 """Regenerate synthetic lossless WebP test fixtures with Pillow/libwebp.
 No production input, downloads, fonts or application state are used.
-Run manually: python3 src/ui/chat/images/decode/testdata/generate.py
+Run manually: python3 src/ui/render_image/decode/testdata/generate.py
 Pillow is needed only for regeneration, not Rust builds or tests.
 """
 from pathlib import Path

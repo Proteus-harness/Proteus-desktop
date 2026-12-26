@@ -205,3 +205,29 @@ fn replacing_a_painted_scene_key_releases_the_previous_bitmap() {
 fn a_same_key_reload_leases_the_new_img_source_instead_of_the_old_bitmap() {
     assert_source_replacement(1);
 }
+
+#[::core::prelude::v1::test]
+fn a_portrait_bitmap_cannot_grow_past_its_landscape_frame() {
+    let mut cx = TestAppContext::single();
+    let window = cx.add_empty_window();
+    let painted = Rc::new(Cell::new(None));
+    let measured = painted.clone();
+    window.draw(
+        point(px(0.), px(0.)),
+        size(px(160.), px(96.)),
+        move |_, _| {
+            let bitmap = Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(40, 160),
+            )]));
+            div()
+                .w(px(160.))
+                .h(px(96.))
+                .on_children_prepainted(move |children, _, _| {
+                    measured.set(children.first().copied());
+                })
+                .child(contained(img(bitmap), 160. / 96.))
+                .into_any_element()
+        },
+    );
+    assert_eq!(painted.get().unwrap().size, size(px(160.), px(96.)));
+}

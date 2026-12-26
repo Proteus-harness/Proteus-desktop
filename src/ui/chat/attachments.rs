@@ -28,6 +28,29 @@ pub(super) struct Attachment {
 }
 
 impl Attachment {
+    fn thumbnail(&self, aspect: f32) -> Stateful<Div> {
+        let source = self.preview.clone();
+        let name = SharedString::from(self.name.clone());
+        div()
+            .id("preview")
+            .size_full()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let source = source.clone();
+                crate::ui::render_image::open(
+                    name.clone(),
+                    move || Ok(source.bytes.clone()),
+                    window,
+                    cx,
+                );
+            })
+            .child(crate::ui::render_image::contained(
+                img(self.preview.clone()),
+                aspect,
+            ))
+    }
+
     pub(super) fn encode(self) -> anyhow::Result<ImageAttachment> {
         ImageAttachment::from_bytes(self.name, &self.preview.bytes)
     }
@@ -65,17 +88,14 @@ impl Attachments {
                 .children(self.items.iter().enumerate().map(|(index, item)| {
                     div()
                         .id(("pending-attachment", index))
-                        .size(prefs::scaled(super::images::THUMB))
+                        .w(prefs::scaled(super::images::WIDTH))
+                        .max_w_full()
+                        .h(prefs::scaled(super::images::HEIGHT))
                         .flex_none()
                         .rounded(theme.radius)
                         .bg(theme.muted)
                         .tip_text(item.name.as_str())
-                        .child(
-                            img(item.preview.clone())
-                                .size_full()
-                                .rounded(theme.radius)
-                                .object_fit(ObjectFit::Cover),
-                        )
+                        .child(item.thumbnail(super::images::WIDTH / super::images::HEIGHT))
                 }))
                 .into_any_element()
         })
@@ -336,40 +356,39 @@ impl Chat {
         if self.attachments.is_empty() {
             return None;
         }
-        let theme = cx.theme();
         let thumbs = self.attachments.items.iter().map(|item| {
             let id = item.id;
             div()
                 .id(("attachment", id))
                 .group("attachment")
                 .relative()
-                .size(prefs::scaled(THUMB))
+                .w(prefs::scaled(THUMB * 1.5))
+                .h(prefs::scaled(THUMB))
+                .flex_none()
                 .frame(cx)
                 .tip_text(item.name.as_str())
                 .child(
-                    img(item.preview.clone())
-                        .size_full()
-                        .rounded(theme.radius)
-                        .object_fit(ObjectFit::Cover),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top_0p5()
-                        .right_0p5()
-                        .invisible()
-                        .group_hover("attachment", |style| style.visible())
-                        .child(
-                            kit::button(("attachment-remove", id))
-                                .icon(IconName::Close)
-                                .hint("Убрать", cx)
-                                .xsmall()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.attachments.remove(id) {
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
+                    item.thumbnail(1.5).relative().child(
+                        div()
+                            .absolute()
+                            .top_0p5()
+                            .right_0p5()
+                            .invisible()
+                            .group_hover("attachment", |style| style.visible())
+                            .child(
+                                kit::button(("attachment-remove", id))
+                                    .icon(IconName::Close)
+                                    .hint("Убрать", cx)
+                                    .xsmall()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        // Removing a draft must not activate its viewer.
+                                        cx.stop_propagation();
+                                        if this.attachments.remove(id) {
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    ),
                 )
         });
         Some(
