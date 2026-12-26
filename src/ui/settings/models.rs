@@ -452,7 +452,12 @@ impl SettingsView {
             checked: selected.is_none(),
         })
         .chain(snapshot.models.iter().filter_map(|(alias, candidate)| {
-            if !ModelAccess::accepted_alias(&self.draft, alias, candidate) {
+            if !snapshot
+                .model_modules
+                .iter()
+                .any(|m| m.id == candidate.provider)
+                || !ModelAccess::accepted_alias(&self.draft, alias, candidate)
+            {
                 return None;
             }
             let checked = Some(alias.as_str()) == selected;

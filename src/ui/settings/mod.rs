@@ -124,6 +124,7 @@ pub struct SettingsView {
     page: PageId,
     tabs: tabs::Tabs,
     component_switches: modules::Switches,
+    provider_switches: modules::Switches,
     /// Scroll positions of the visited pages.
     scrolls: HashMap<PageId, ScrollHandle>,
     focus_reveal: std::rc::Rc<reveal::Owner>,
@@ -241,6 +242,7 @@ impl SettingsView {
             page,
             tabs: tabs::Tabs::default(),
             component_switches: modules::Switches::default(),
+            provider_switches: modules::Switches::default(),
             scrolls: HashMap::new(),
             focus_reveal: Default::default(),
             search,
@@ -575,7 +577,7 @@ impl Render for SettingsView {
         self.disclosures.retain_open(&self.open);
         self.sync_tabs();
         self.prepare_provider_templates(cx);
-        self.prepare_component_switches(cx);
+        self.prepare_switches(cx);
         self.release_closed_instructions(cx);
         let extension = match &self.page {
             PageId::Extension(id) => super::extensions::find(id),

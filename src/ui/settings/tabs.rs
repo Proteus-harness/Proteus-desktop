@@ -18,17 +18,44 @@ pub(super) struct Tabs {
     shown: Option<(PageId, Option<String>, usize)>,
 }
 
+// Runtime modules omit disabled connections. The source plugin declarations
+// still name them; keep their tabs in the same order for re-enabling.
+pub(super) fn provider_ids(
+    snapshot: &proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot,
+) -> Vec<&str> {
+    let mut ids: Vec<_> = snapshot
+        .model_modules
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    // Core sorts its catalogue by ID. Insert only missing entries, leaving
+    // existing module order untouched for hosts with a custom ordering.
+    for id in snapshot
+        .plugins
+        .iter()
+        .flat_map(|p| &p.exports)
+        .filter(|export| export.slot == MODEL_SLOT)
+        .map(|export| export.id.as_str())
+    {
+        if !ids.contains(&id) {
+            let at = ids.iter().position(|key| *key > id).unwrap_or(ids.len());
+            ids.insert(at, id);
+        }
+    }
+    ids
+}
+
 impl SettingsView {
     pub(super) fn selected_provider(&self) -> Option<&str> {
         if self.creating_provider() {
             return None;
         }
-        let providers = &self.snapshot()?.model_modules;
+        let providers = provider_ids(self.snapshot()?);
         self.tabs
             .provider
             .as_deref()
-            .filter(|id| providers.iter().any(|m| m.id == *id))
-            .or_else(|| providers.first().map(|m| m.id.as_str()))
+            .filter(|id| providers.contains(id))
+            .or_else(|| providers.first().copied())
     }
 
     pub(super) fn select_provider(&mut self, id: &str) {
@@ -93,16 +120,16 @@ impl SettingsView {
                 (None, index + 1)
             }
             PageId::Providers if self.creating_provider() => {
-                (None, self.snapshot().map_or(0, |s| s.model_modules.len()))
+                (None, self.snapshot().map_or(0, |s| provider_ids(s).len()))
             }
             PageId::Providers => {
                 let provider = self.selected_provider().map(str::to_owned);
                 let index = self
                     .snapshot()
                     .and_then(|s| {
-                        s.model_modules
-                            .iter()
-                            .position(|m| Some(&m.id) == provider.as_ref())
+                        provider_ids(s)
+                            .into_iter()
+                            .position(|id| Some(id) == provider.as_deref())
                     })
                     .unwrap_or_default();
                 self.tabs.provider.clone_from(&provider);
@@ -147,10 +174,9 @@ impl SettingsView {
                 let strip = strip
                     .flex_1()
                     .children(
-                        self.snapshot()?
-                            .model_modules
-                            .iter()
-                            .map(|module| self.settings_tab(PageId::Providers, &module.id, cx)),
+                        provider_ids(self.snapshot()?)
+                            .into_iter()
+                            .map(|id| self.settings_tab(PageId::Providers, id, cx)),
                     )
                     .when_some(self.provider_creation.as_ref(), |strip, _| {
                         strip.child(self.creation_tab(cx))

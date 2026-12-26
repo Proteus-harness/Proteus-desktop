@@ -21,6 +21,7 @@ use super::widgets::{
     Tone, card, card_cell, chip, described, hashed_id, item_row, named, note,
     package_heading_with_icon,
 };
+use crate::api::SwitchScope;
 use crate::settings::Draft;
 use crate::settings::catalog::{
     CONTEXT_PROVIDER_SLOT, HOOK_SLOT, PackState, PageId, TOOL_SLOT, export_page, export_selected,
@@ -59,12 +60,30 @@ pub(super) fn disclosure_for_spot(snapshot: &ConfigBuilderSnapshot, key: &str) -
 }
 
 impl SettingsView {
-    // Keep the builder compatible with older Core versions. Only the Modules
-    // page needs this small list; never start a second discovery pass for it.
-    pub(super) fn prepare_component_switches(&mut self, cx: &mut Context<Self>) {
+    fn switches_mut(&mut self, scope: SwitchScope) -> &mut Switches {
+        match scope {
+            SwitchScope::Component => &mut self.component_switches,
+            SwitchScope::Provider => &mut self.provider_switches,
+        }
+    }
+
+    pub(super) fn provider_enabled(&self, id: &str) -> Option<bool> {
+        if self.provider_switches.revision != Some(self.profile_revision) {
+            return None;
+        }
+        self.provider_switches.enabled.get(id).copied()
+    }
+
+    // Fetch only the visible scope. A component and one of its model exports
+    // may have the same ID; their revisions and switches are independent.
+    pub(super) fn prepare_switches(&mut self, cx: &mut Context<Self>) {
+        let scope = match self.page {
+            PageId::Modules => SwitchScope::Component,
+            PageId::Providers => SwitchScope::Provider,
+            _ => return,
+        };
         let revision = self.profile_revision;
-        if self.page != PageId::Modules
-            || self.component_switches.revision == Some(revision)
+        if self.switches_mut(scope).revision == Some(revision)
             || !self.snapshot().is_some_and(|s| s.writable)
         {
             return;
@@ -72,19 +91,21 @@ impl SettingsView {
         let Some(profile) = self.context.profile.clone() else {
             return;
         };
-        self.component_switches.revision = Some(revision);
-        self.component_switches.enabled.clear();
+        let switches = self.switches_mut(scope);
+        switches.revision = Some(revision);
+        switches.enabled.clear();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { profile.api.component_switches(&profile.dir) })
+                .spawn(async move { profile.api.profile_switches(scope, &profile.dir) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.profile_revision != revision {
                     return;
                 }
                 match result {
-                    Ok(enabled) => this.component_switches.enabled = enabled,
+                    Ok(enabled) => this.switches_mut(scope).enabled = enabled,
+                    Err(_) if scope == SwitchScope::Provider => (), // Older Core: no per-provider switch.
                     Err(error) => this.show_feedback(
                         format!("Переключение модулей недоступно: {error:#}"),
                         true,
@@ -98,11 +119,19 @@ impl SettingsView {
         .detach();
     }
 
-    fn switch_component(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
-        if self.has_unsaved_changes()
+    pub(super) fn switch_profile(
+        &mut self,
+        scope: SwitchScope,
+        id: String,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = self.profile_revision;
+        let switches = self.switches_mut(scope);
+        if switches.revision != Some(revision)
+            || switches.enabled.get(&id) != Some(&!enabled)
+            || self.has_unsaved_changes()
             || self.reloading
-            || self.component_switches.revision != Some(self.profile_revision)
-            || self.component_switches.enabled.get(&id) != Some(&!enabled)
         {
             return;
         }
@@ -120,7 +149,7 @@ impl SettingsView {
                 .spawn(async move {
                     profile
                         .api
-                        .set_component_enabled(&profile.dir, &id, enabled)
+                        .set_profile_enabled(scope, &profile.dir, &id, enabled)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -134,10 +163,15 @@ impl SettingsView {
                         );
                         this.load_addons(cx);
                         this.show_feedback(
-                            if enabled {
-                                "Модуль включён"
-                            } else {
-                                "Модуль отключён · настройки сохранены"
+                            match (scope, enabled) {
+                                (SwitchScope::Component, true) => "Модуль включён",
+                                (SwitchScope::Component, false) => {
+                                    "Модуль отключён · настройки сохранены"
+                                }
+                                (SwitchScope::Provider, true) => "Подключение включено",
+                                (SwitchScope::Provider, false) => {
+                                    "Подключение отключено · настройки сохранены"
+                                }
                             },
                             false,
                             cx,
@@ -145,7 +179,7 @@ impl SettingsView {
                         cx.emit(super::SettingsEvent::Saved);
                     }
                     Err(error) => this.show_feedback(
-                        format!("Не удалось переключить модуль: {error:#}"),
+                        format!("Не удалось изменить состояние: {error:#}"),
                         true,
                         cx,
                     ),
@@ -193,7 +227,7 @@ impl SettingsView {
                 .disabled(self.has_unsaved_changes() || self.reloading)
                 .hint(hint, cx)
                 .on_click(cx.listener(move |this, _: &bool, _, cx| {
-                    this.switch_component(id.clone(), !on, cx)
+                    this.switch_profile(SwitchScope::Component, id.clone(), !on, cx)
                 }))
         });
         let header = item_row(

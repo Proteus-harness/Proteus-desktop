@@ -222,3 +222,33 @@ fn bound_subscriptions_do_not_offer_transport_edits_or_prepare_raw_profile_edito
         });
     });
 }
+
+#[::core::prelude::v1::test]
+fn disabled_export_stays_at_its_original_tab_even_if_all_providers_are_off() {
+    let mut snapshot = ConfigBuilderSnapshot {
+        plugins: serde_json::from_value(
+            json!([{"id":"pack","command":"fixture","tool_packs":[],"exports":[
+                {"slot":"model","id":"alpha","active":false},
+                {"slot":"model","id":"zeta","active":false},
+                {"slot":"tool","id":"other","active":true}
+            ]}]),
+        )
+        .unwrap(),
+        ..Default::default()
+    };
+    for id in ["alpha", "zeta"] {
+        assert_eq!(
+            super::super::tabs::provider_ids(&snapshot),
+            ["alpha", "zeta"]
+        );
+        snapshot.model_modules.push(ConfigBuilderModule {
+            id: id.into(),
+            slot: MODEL_SLOT.into(),
+            ..Default::default()
+        });
+    }
+    assert_eq!(
+        super::super::tabs::provider_ids(&snapshot),
+        ["alpha", "zeta"]
+    );
+}

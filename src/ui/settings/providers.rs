@@ -124,7 +124,7 @@ impl SettingsView {
         {
             return vec![self.provider_creation_form(creation, cx)];
         }
-        if snapshot.model_modules.is_empty() {
+        if self.selected_provider().is_none() {
             parts.push(card(
                 [note(
                     "Подключений пока нет. Нажмите «+» справа в строке вкладок и выберите провайдера.",
@@ -186,6 +186,7 @@ impl SettingsView {
                 .when(!form.compact || json, |line| {
                     line.children(self.mode_switch(MODEL_SLOT, id, cx))
                 })
+                .children(self.provider_switch(id, cx))
                 .child(self.provider_menu(id, cx));
             let mut rows = vec![header.into_any_element()];
             if json {
@@ -205,8 +206,47 @@ impl SettingsView {
             }
             parts.push(self.spotted(&spot::module(MODEL_SLOT, id), card(rows, cx), cx));
             parts.push(self.provider_model_list(id, cx));
+        } else if let Some(id) = self.selected_provider() {
+            let header = h_flex()
+                .px_4()
+                .py_2()
+                .gap_3()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_sm()
+                        .font_semibold()
+                        .child(faded(id.to_owned())),
+                )
+                .child(chip("отключено", Tone::Muted, cx))
+                .children(self.provider_switch(id, cx))
+                .child(self.provider_menu(id, cx));
+            parts.push(card([header.into_any_element()], cx));
         }
         parts
+    }
+
+    fn provider_switch(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        let on = self.provider_enabled(id)?;
+        let id = id.to_owned();
+        let hint = if self.dirty() {
+            "Сначала сохраните или сбросьте изменения"
+        } else if on {
+            "Отключить все модели подключения, сохранив настройки"
+        } else {
+            "Включить подключение с прежними настройками"
+        };
+        Some(
+            kit::switch(hashed_id("provider-switch", &id))
+                .checked(on)
+                .disabled(self.has_unsaved_changes() || self.reloading)
+                .hint(hint, cx)
+                .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                    this.switch_profile(crate::api::SwitchScope::Provider, id.clone(), !on, cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     fn provider_advanced(

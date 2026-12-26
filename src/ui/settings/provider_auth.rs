@@ -79,7 +79,11 @@ impl SettingsView {
         let Some(provider) = self.selected_provider() else {
             return;
         };
-        if self.provider_auth.checked.contains(provider) {
+        if self.provider_auth.checked.contains(provider)
+            || !self
+                .snapshot()
+                .is_some_and(|s| s.model_modules.iter().any(|m| m.id == provider))
+        {
             return;
         }
         let provider = provider.to_owned();

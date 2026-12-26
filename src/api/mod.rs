@@ -32,6 +32,21 @@ mod transport;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwitchScope {
+    Component,
+    Provider,
+}
+
+impl SwitchScope {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Component => "/config/components",
+            Self::Provider => "/config/model-connections",
+        }
+    }
+}
+
 /// Blocking HTTP client for the app server; call it off the UI thread.
 #[derive(Clone)]
 pub struct Api {
@@ -480,22 +495,24 @@ impl Api {
         self.profile_update(session_dir, "/config/builder", request)
     }
 
-    pub fn component_switches(
+    pub fn profile_switches(
         &self,
+        scope: SwitchScope,
         session_dir: &Path,
     ) -> Result<std::collections::HashMap<String, bool>> {
-        self.get("/config/components", Some(session_dir))
+        self.get(scope.path(), Some(session_dir))
     }
 
-    pub fn set_component_enabled(
+    pub fn set_profile_enabled(
         &self,
+        scope: SwitchScope,
         session_dir: &Path,
         id: &str,
         enabled: bool,
     ) -> Result<ConfigBuilderSnapshot> {
         self.profile_update(
             session_dir,
-            "/config/components",
+            scope.path(),
             &serde_json::json!({"id":id,"enabled":enabled}),
         )
     }
