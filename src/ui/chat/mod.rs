@@ -17,6 +17,7 @@ mod generation_metrics;
 mod history;
 mod history_probe;
 mod images;
+mod links;
 pub(in crate::ui) mod mobile;
 mod notice;
 mod patch;

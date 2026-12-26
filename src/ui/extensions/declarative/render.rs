@@ -434,7 +434,7 @@ impl DeclarativeView {
                 .fields
                 .rich_text
                 .get(id)
-                .map(|text| text.element())
+                .map(|text| text.element(self.host(cx).and_then(|host| host.content_chat())))
                 .unwrap_or_else(|| div().into_any_element()),
             Node::Content { id, .. } => {
                 let content = self

@@ -64,17 +64,22 @@ impl RichText {
         self.slots.rehost(workspace, window, cx);
     }
 
-    pub(super) fn element(&self) -> AnyElement {
+    pub(super) fn element(&self, chat: Option<WeakEntity<crate::ui::chat::Chat>>) -> AnyElement {
         let view = match &self.slots.extensions {
             Some(extensions) => {
                 TextView::new_with_markdown_extensions(&self.state, extensions.clone())
             }
             None => TextView::new(&self.state),
         };
-        view.selectable(true)
-            .with_scroll_identity(self.scroll_identity.clone())
-            .inline_code_style(StyleRefinement::default().bg(transparent_black()).px_0())
-            .into_any_element()
+        view.when_some(chat, |view, chat| {
+            view.on_link_click(move |href, event, _, cx| {
+                let _ = chat.update(cx, |chat, cx| chat.open_link(href, event, cx));
+            })
+        })
+        .selectable(true)
+        .with_scroll_identity(self.scroll_identity.clone())
+        .inline_code_style(StyleRefinement::default().bg(transparent_black()).px_0())
+        .into_any_element()
     }
 }
 

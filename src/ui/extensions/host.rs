@@ -232,6 +232,17 @@ impl Host {
         }
     }
 
+    /// A link in a reply belongs to that chat, never to the currently focused
+    /// tab. Panels, settings and previews have no such file-link destination.
+    pub(super) fn content_chat(&self) -> Option<WeakEntity<Chat>> {
+        match &self.destination {
+            Destination::Content(chat, _) if self.runtime_scope.lifetime.session() => {
+                Some(chat.clone())
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::ui) fn for_chat(mut self, chat: WeakEntity<Chat>, key: ChatKey) -> Self {
         self.runtime_scope.content_only |= key.proteus_dir().is_none();
         self.destination = Destination::Content(chat, key);
