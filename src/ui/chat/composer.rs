@@ -129,12 +129,6 @@ impl Chat {
     ) -> impl IntoElement {
         self.update_send_button(cx);
         let session = &self.session;
-        if self.composer_input.read(cx).connected != session.connected {
-            self.composer_input.update(cx, |input, cx| {
-                input.connected = session.connected;
-                cx.notify();
-            });
-        }
         let running = session.running();
         let attach = self.supports_core().then(|| {
             kit::button("attach")
@@ -214,19 +208,16 @@ impl Chat {
 
 /// InputBase reads its state while building its frame. Keep that dependency
 /// inside this view so cursor and text edits do not invalidate the thread.
+/// The draft is local even when the event stream reconnects. Only submission
+/// needs a live session (checked both on the button and in the send actions).
 pub(super) struct ComposerInput {
     chat: WeakEntity<Chat>,
     state: Entity<TextareaState>,
-    connected: bool,
 }
 
 impl ComposerInput {
     pub(super) fn new(chat: WeakEntity<Chat>, state: Entity<TextareaState>) -> Self {
-        Self {
-            chat,
-            state,
-            connected: false,
-        }
+        Self { chat, state }
     }
 }
 
@@ -237,7 +228,6 @@ impl Render for ComposerInput {
             Textarea::new(&self.state)
                 .font_family(prefs::user_chat_font(cx))
                 .text_size(prefs::chat_text(cx))
-                .disabled(!self.connected)
                 .appearance(false)
                 .bordered(false)
                 .on_paste(move |item, _, cx| {

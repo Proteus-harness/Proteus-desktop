@@ -52,7 +52,15 @@ pub(crate) const SCROLL_LINES: f32 = 3.0;
 // Values match the defaults on GTK.
 // Taken from https://github.com/GNOME/gtk/blob/main/gtk/gtksettings.c#L320
 #[cfg(any(feature = "wayland", feature = "x11"))]
-pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+
+// Events can be dispatched together after a slow frame. X11 and Wayland
+// both supply a wrapping millisecond clock at the time of the press.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn within_click_interval(previous_ms: u32, current_ms: u32) -> bool {
+    Duration::from_millis(u64::from(current_ms.wrapping_sub(previous_ms))) < DOUBLE_CLICK_INTERVAL
+}
+
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
 pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
@@ -1827,6 +1835,15 @@ mod tests {
             error.to_string(),
             "libxkbcommon failed to create an XKB context"
         );
+    }
+
+    #[test]
+    fn click_interval_tracks_queued_presses_and_native_clock_wrap() {
+        assert!(!within_click_interval(1000, 1600));
+        assert!(!within_click_interval(1000, 1400));
+        assert!(within_click_interval(1000, 1399));
+        assert!(within_click_interval(u32::MAX - 50, 40));
+        assert!(!within_click_interval(900, 800));
     }
 
     #[test]

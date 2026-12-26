@@ -8,3 +8,7 @@ When synchronous input makes an active, visible Wayland window dirty, wait
 one refresh interval for the pending frame callback. If the callback is late,
 give that same callback one extra opportunity to submit an updated frame.
 Normal callbacks still pace animations and idle windows.
+
+X11 and Wayland count repeated clicks using native button timestamps, not
+wall time at dispatch after a slow frame. X11 also preserves consecutive key
+releases before considering a release/press pair for repeat suppression.
