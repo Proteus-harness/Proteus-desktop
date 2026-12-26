@@ -303,13 +303,13 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
             }
         })
     });
-    let send = |visual: &mut ::gpui::VisualTestContext, number, offset, text: &str| {
+    let send = |visual: &mut ::gpui::VisualTestContext, number, message, offset, text: &str| {
         chat.update(visual, |chat, cx| {
             let envelope = EventEnvelope::new(
                 EventContext::new(id(1), id(10), Some(id(3))),
                 number,
                 RuntimeEvent::AssistantTextDelta {
-                    message_id: id(159),
+                    message_id: id(message),
                     offset,
                     phase: None,
                     text: text.into(),
@@ -327,13 +327,13 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
             shown
         })
     };
-    assert!(send(visual, 2, 5, "…"));
+    assert!(send(visual, 2, 159, 5, "…"));
     scroller.update(visual, |state, cx| state.jump_to_loaded_row(5, None, cx));
     settle(visual);
     let anchor = visual.update(|_, cx| scroller.read(cx).visible_rows());
     assert!(anchor.contains(&5) && !anchor.contains(&59));
-    assert!(!send(visual, 3, 8, " старый ответ"));
-    assert!(!send(visual, 4, 8, " новый"));
+    assert!(!send(visual, 3, 159, 8, " старый ответ"));
+    assert!(!send(visual, 4, 159, 8, " новый"));
     assert_eq!(
         visual.update(|_, cx| scroller.read(cx).visible_rows()),
         anchor
@@ -341,7 +341,7 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
     scroller.update(visual, |state, cx| state.scroll_to_end_immediately(cx));
     settle(visual);
     assert!(visual.update(|_, cx| scroller.read(cx).visible_rows().contains(&59)));
-    assert!(send(visual, 5, "start… новый".len(), " ответ"));
+    assert!(send(visual, 5, 159, "start… новый".len(), " ответ"));
     settle(visual);
     visual.update(|_, cx| {
         let entries = chat.read(cx).session.transcript.entries();
@@ -349,6 +349,15 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
         assert_eq!(&*entries[59].text, "start… новый ответ");
     });
     assert_eq!(&*events.borrow(), &[Change::Updated(59); 4]);
+
+    // A fresh row at the visible edge need not wait for its opacity to rise.
+    assert!(send(visual, 6, 160, 0, "Сразу"));
+    chat.read_with(visual, |chat, _| {
+        let first = chat.session.transcript.entries().last().unwrap();
+        assert_eq!(first.text.as_ref(), "Сразу");
+        assert_eq!(chat.row_of(first.key), Some(60));
+        assert!(!chat.fresh_rows.is_fresh(first.key));
+    });
 }
 
 #[::core::prelude::v1::test]

@@ -510,7 +510,12 @@ impl Chat {
             }
             if let Some(key) = layout.fresh_key {
                 self.row_positions.insert(key, entries.len() - 1);
-                self.fresh_rows.mark(key);
+                // Growing text is its own entrance. Fading the whole row from
+                // transparent hides the first few deltas of short answers.
+                // Decide only on insertion, so completion cannot replay it.
+                if !matches!(update, RowUpdate::AssistantDelta) {
+                    self.fresh_rows.mark(key);
+                }
                 if !self.open_chains.is_empty()
                     && let Some(rows) = &layout.chain
                     && entries.last().is_some_and(|entry| {
