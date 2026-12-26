@@ -135,7 +135,9 @@ pub(super) fn pressable_badge(
     });
     resting_badge(place, cx)
         .id(ElementId::Name(format!("badge-{id}").into()))
-        .when(highlighted, |badge| badge.bg(hover))
+        .when(highlighted, |badge| {
+            badge.bg(cx.theme().list_active_border.opacity(0.22))
+        })
         .when_some(press, |badge, press| {
             badge
                 .cursor_pointer()
@@ -145,7 +147,9 @@ pub(super) fn pressable_badge(
                     press(window, cx);
                 })
         })
-        .hover(move |style| style.bg(hover))
+        .when(!highlighted, |badge| {
+            badge.hover(move |style| style.bg(hover))
+        })
         // The title bar must not turn widget clicks into window move/zoom.
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();

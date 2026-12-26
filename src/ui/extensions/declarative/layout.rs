@@ -109,7 +109,7 @@ impl DeclarativeView {
                 kit::button(ElementId::Name(format!("decl-tab-{path}-{index}").into()))
                     .small()
                     .quiet(cx)
-                    .selected(active)
+                    .map(|button| super::button::choice(button, active, cx))
                     .faded_label(tab.label.clone())
                     .flex_1()
                     .min_w_0()

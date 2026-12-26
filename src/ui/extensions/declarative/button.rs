@@ -4,7 +4,7 @@
 //! `ButtonSize::Compact` buttons of Zed's panel footers.
 
 use crate::ui::kit::ButtonLabel as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,6 +15,34 @@ use super::view::DeclarativeView;
 use crate::declarative::widget::{Node, Variant};
 use crate::ui::kit;
 use crate::ui::tip::Tip as _;
+
+// A committed choice is not a pressed secondary button. On dark palettes
+// those secondary fills can almost disappear against the panel.
+fn selected_colors(theme: &Theme) -> (Hsla, Hsla) {
+    let surface = if theme.is_dark() {
+        gpui_kit::black()
+    } else {
+        gpui_kit::white()
+    }
+    .blend(theme.background)
+    .blend(theme.popover);
+    let accent = readable_on(theme.list_active_border, &[surface], theme.foreground, 3.);
+    let fill = surface.blend(accent);
+    (
+        fill,
+        readable_on(theme.primary_foreground, &[fill], surface, 4.5),
+    )
+}
+
+pub(super) fn choice(button: Button, selected: bool, cx: &App) -> Button {
+    if !selected {
+        return button;
+    }
+    let (fill, ink) = selected_colors(cx.theme());
+    button
+        .custom(ButtonCustomVariant::new(cx).active(fill).foreground(ink))
+        .selected(true)
+}
 
 /// Where a button sits and so how it is sized.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,6 +142,7 @@ pub(super) fn button(
         .disabled(*disabled)
         .on_click(menu::action_handler(&view, action, value, confirm, prompt));
     let button = match variant {
+        Variant::Default | Variant::Ghost if *selected => choice(button, true, cx),
         Variant::Primary => button.primary(),
         Variant::Default => button,
         Variant::Ghost => button.quiet(cx),
@@ -147,4 +176,27 @@ pub(super) fn button(
         move |popup, _, _| menu::fill(popup, &items, &view),
     )
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn choices_stand_out_from_both_panels_and_keep_their_labels_legible() {
+        for (base, text, accent) in [
+            (0x282828, 0xdfdfdf, 0x7c93ff),
+            (0x302f41, 0xcdd6f4, 0x89b4fa),
+            (0xffffff, 0x202020, 0x2950af),
+            (0x242424, 0xeeeeee, 0x252525),
+        ] {
+            let mut theme = Theme::default();
+            theme.popover = rgb(base).into();
+            theme.foreground = rgb(text).into();
+            theme.list_active_border = rgb(accent).into();
+            let (fill, ink) = selected_colors(&theme);
+            assert!(contrast_ratio(fill, theme.popover) >= 3.);
+            assert!(contrast_ratio(ink, fill) >= 4.5);
+        }
+    }
 }

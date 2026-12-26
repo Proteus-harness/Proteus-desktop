@@ -1,5 +1,4 @@
-//! Page of one extension: what it adds, where its widget lives and where it
-//! comes from.
+//! Page of one extension: what it adds and where it comes from.
 
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::kit::Frame as _;
@@ -9,8 +8,7 @@ use gpui_kit::*;
 
 use super::SettingsView;
 use super::widgets::{
-    Tone, card, chip, choice_rows, disclosure, hashed_id, item_row, mono, note, row,
-    row_with_reset, section, select_menu,
+    Tone, card, chip, disclosure, hashed_id, item_row, mono, note, row, row_with_reset, section,
 };
 use crate::declarative::manifest::Installed;
 use crate::preferences::BadgePlace;
@@ -36,24 +34,6 @@ pub(super) fn extension_enabled_switch(
             prefs::update_visual(cx, |prefs| prefs.extensions.set_enabled(id, *checked));
         })
 }
-
-const BADGE_PLACES: [(BadgePlace, &str); BadgePlace::SHOWN.len() + 1] = [
-    (BadgePlace::ComposerStart, "Над полем ввода, слева"),
-    (BadgePlace::ComposerEnd, "Над полем ввода, справа"),
-    (
-        BadgePlace::ComposerControlsStart,
-        "В поле ввода, рядом с «+»",
-    ),
-    (
-        BadgePlace::ComposerControlsEnd,
-        "В поле ввода, рядом с отправкой",
-    ),
-    (BadgePlace::HeaderStart, "В верхней полосе, слева"),
-    (BadgePlace::HeaderEnd, "В верхней полосе, справа"),
-    (BadgePlace::RailStart, "На боковой полосе, сверху"),
-    (BadgePlace::RailEnd, "На боковой полосе, снизу"),
-    (BadgePlace::Hidden, "Скрыт"),
-];
 
 pub(super) type SurfaceSlot = Option<(SettingsSurface, &'static str, AnyView)>;
 
@@ -295,65 +275,63 @@ impl SettingsView {
         if let Some(widget) = &surfaces.badge {
             let id = entry.id();
             let saved = &prefs::visual(cx).extensions;
-            // A saved placement can equal the package default today but
-            // still override a different default after an update.
-            let place_reset = saved.badges.contains_key(id).then(|| {
-                kit::setting_reset(
-                    "extension-widget-place-reset".into(),
-                    "Вернуть расположение из расширения",
-                    move |_, cx| {
-                        prefs::update_visual(cx, |prefs| {
-                            prefs.extensions.badges.remove(id);
-                        });
-                    },
-                    cx,
-                )
-            });
-            let pin_reset = saved.is_pinned(id).then(|| {
-                kit::setting_reset(
-                    "extension-widget-pin-reset".into(),
-                    "Разрешить перенос виджета",
-                    move |_, cx| {
-                        prefs::update_visual(cx, |prefs| prefs.extensions.set_pinned(id, false))
-                    },
-                    cx,
-                )
-            });
-            rows.push(
-                row_with_reset(
-                    "Расположение виджета",
-                    Some(if widget.initially_hidden {
-                        "Контекстный виджет появляется, когда у расширения есть содержимое. \
-                         Расположение и закрепление не делают его постоянно видимым."
-                            .into()
-                    } else {
-                        "Виджет можно перетащить мышью между полосами чата и окна.".into()
-                    }),
-                    badge_select(entry, cx),
-                    false,
-                    place_reset,
-                    cx,
-                )
-                .into_any_element(),
-            );
-            rows.push(
-                row_with_reset(
-                    "Закрепить виджет",
-                    Some("Запрещает перенос мышью. Не меняет условия появления виджета.".into()),
-                    kit::switch("extension-page-pinned")
-                        .checked(prefs::visual(cx).extensions.is_pinned(id))
-                        .on_click(move |checked: &bool, _, cx| {
-                            let checked = *checked;
-                            prefs::update_visual(cx, |prefs| {
-                                prefs.extensions.set_pinned(id, checked)
-                            });
-                        }),
-                    false,
-                    pin_reset,
-                    cx,
-                )
-                .into_any_element(),
-            );
+            // Dragging is the only placement control. A hidden widget has no
+            // drag handle, so offer a way back without a permanent picker.
+            if extensions::badge_place(entry, cx) == BadgePlace::Hidden {
+                let default = widget.place;
+                rows.push(
+                    item_row(
+                        "Виджет скрыт",
+                        [kit::button("restore-badge")
+                            .label("Показать виджет")
+                            .small()
+                            .on_click(move |_, _, cx| {
+                                prefs::update_visual(cx, |prefs| {
+                                    if default == BadgePlace::Hidden {
+                                        prefs
+                                            .extensions
+                                            .set_badge_place(id, BadgePlace::ComposerStart);
+                                    } else {
+                                        prefs.extensions.badges.remove(id);
+                                    }
+                                });
+                            })
+                            .into_any_element()],
+                    )
+                    .into_any_element(),
+                );
+            } else {
+                let pin_reset = saved.is_pinned(id).then(|| {
+                    kit::setting_reset(
+                        "extension-widget-pin-reset".into(),
+                        "Разрешить перенос виджета",
+                        move |_, cx| {
+                            prefs::update_visual(cx, |prefs| prefs.extensions.set_pinned(id, false))
+                        },
+                        cx,
+                    )
+                });
+                rows.push(
+                    row_with_reset(
+                        "Закрепить виджет",
+                        Some(
+                            "Запрещает перенос мышью. Не меняет условия появления виджета.".into(),
+                        ),
+                        kit::switch("extension-page-pinned")
+                            .checked(prefs::visual(cx).extensions.is_pinned(id))
+                            .on_click(move |checked: &bool, _, cx| {
+                                let checked = *checked;
+                                prefs::update_visual(cx, |prefs| {
+                                    prefs.extensions.set_pinned(id, checked)
+                                });
+                            }),
+                        false,
+                        pin_reset,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
         }
         if SettingsSurface::page(entry) == Some(SettingsSurface::FullPage) {
             rows.push(info(
@@ -432,23 +410,6 @@ fn dependency_status(state: super::tools::ToolState) -> (&'static str, Tone) {
         (true, false) if state.unavailable => ("Недоступен", Tone::Warning),
         (true, false) => ("Доступен", Tone::Muted),
     }
-}
-
-/// Where the extension widget lives; it can also be dragged or hidden from
-/// its context menu.
-fn badge_select(entry: &'static Installed, cx: &App) -> AnyElement {
-    let current = extensions::badge_place(entry, cx);
-    let fits = |place| extensions::fits(place, entry);
-    let (label, options) = choice_rows(&BADGE_PLACES, current, fits);
-    let id = entry.id();
-    select_menu(
-        "extension-page-badge".into(),
-        label.unwrap_or("Скрыт"),
-        options,
-        move |place, cx| {
-            prefs::update_visual(cx, |prefs| prefs.extensions.set_badge_place(id, place))
-        },
-    )
 }
 
 #[cfg(test)]

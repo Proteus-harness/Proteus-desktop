@@ -82,6 +82,7 @@ pub(super) struct Picker<T: Clone + PartialEq + 'static> {
     scroll: UniformListScrollHandle,
     pick: Pick<T>,
     render_label: Option<RenderLabel<T>>,
+    marked_selection: bool,
     height_limit: Option<fn(&Window) -> Pixels>,
     _search: Subscription,
 }
@@ -116,6 +117,7 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
             scroll: UniformListScrollHandle::new(),
             pick: Rc::new(pick),
             render_label: None,
+            marked_selection: false,
             height_limit: None,
             _search: subscription,
         };
@@ -200,6 +202,13 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
     /// Name search for assistive technology without adding visible copy.
     pub fn search_label(mut self, label: impl Into<SharedString>) -> Self {
         self.search_label = Some(label.into());
+        self
+    }
+
+    /// A committed widget choice uses the panel's accent and checkmark;
+    /// moving the keyboard cursor should not move either of them.
+    pub fn marked_selection(mut self) -> Self {
+        self.marked_selection = true;
         self
     }
 
@@ -491,6 +500,7 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                                 .child(fade::caption("caption", title.clone()))
                                 .into_any_element();
                         }
+                        let marked = option.selected && this.marked_selection;
                         let cursor = index == this.cursor;
                         let value = option.value.clone();
                         let label = match &this.render_label {
@@ -514,14 +524,26 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                             .items_center()
                             .text_sm()
                             .cursor_pointer()
-                            .child(selection::background(
-                                option.selected,
-                                cursor && focused,
-                                "picker-selection",
-                                true,
-                                cx,
-                            ))
+                            .child(
+                                selection::background(
+                                    option.selected,
+                                    cursor && focused,
+                                    "picker-selection",
+                                    true,
+                                    cx,
+                                )
+                                .when(marked, |bg| {
+                                    bg.bg(cx.theme().list_active_border.opacity(0.22))
+                                }),
+                            )
                             .child(div().flex_1().min_w_0().child(label))
+                            .when(marked, |row| {
+                                row.child(
+                                    Icon::new(IconName::Check)
+                                        .size(prefs::scaled(14.))
+                                        .text_color(cx.theme().link),
+                                )
+                            })
                             .when(cursor && focused && super::kit::keyboard(), |row| {
                                 row.child(selection::focus(cx))
                             })

@@ -367,7 +367,8 @@ impl DeclarativeView {
                             window,
                             cx,
                             pick,
-                        );
+                        )
+                        .marked_selection();
                         picker.set_header(title.clone().map(Into::into), back, cx);
                         picker.set_searchable(*search, window, cx);
                         picker

@@ -26,6 +26,7 @@ pub(super) struct DeclarativeBadge {
     pub(super) popup: crate::ui::motion::Popup<super::popup::BadgePopup>,
     pub(super) last_popup: Option<Snapshot>,
     pub(super) popup_epoch: u64,
+    pub(super) hover: super::popup::HoverPreview,
     pub(super) bounds: Rc<Cell<Bounds<Pixels>>>,
     _view: Subscription,
 }
@@ -51,6 +52,7 @@ pub(in crate::ui) fn build(host: Host, window: &mut Window, cx: &mut App) -> Any
         popup: crate::ui::motion::Popup::default(),
         last_popup: None,
         popup_epoch: 0,
+        hover: Default::default(),
         bounds: Rc::default(),
     })
     .into()
@@ -98,9 +100,15 @@ impl Render for DeclarativeBadge {
         let rail = place.is_rail();
         let open = self.popup.is_open();
         let title = presentation.map_or(manifest.title.as_str(), |p| p.title.as_str());
+        let previews = error.is_none()
+            && manifest
+                .surfaces
+                .popup
+                .as_ref()
+                .is_some_and(|spec| spec.preview_on_hover);
         let hover = badge_hover(
             manifest.surfaces.popup.is_some(),
-            open,
+            open || previews,
             rail || presentation.is_none_or(|p| matches!(&p.face, Face::Icon { .. })),
             error.is_some(),
         );
@@ -130,6 +138,11 @@ impl Render for DeclarativeBadge {
                     icon,
                     title: title.into(),
                     place,
+                    ring_number_inside: manifest
+                        .surfaces
+                        .badge
+                        .as_ref()
+                        .is_some_and(|badge| badge.ring_number_inside),
                     caret_open: (!composer_selector).then_some(open),
                 },
                 cx,
@@ -175,6 +188,21 @@ impl Render for DeclarativeBadge {
         div()
             .relative()
             .on_prepaint(move |rect, _, _| bounds.set(rect))
+            .id("extension-badge-anchor")
+            .when(previews, |badge| {
+                badge
+                    .on_hover(cx.listener(|this, entered: &bool, window, cx| {
+                        this.hover_trigger(*entered, window, cx);
+                    }))
+                    .capture_any_mouse_down(cx.listener(
+                        |this, event: &MouseDownEvent, window, cx| {
+                            this.hover.cancel();
+                            if event.button == MouseButton::Right {
+                                this.close_popup(window, cx);
+                            }
+                        },
+                    ))
+            })
             .child(pressable_badge(
                 face,
                 details,
@@ -215,6 +243,7 @@ pub(super) fn preview_face(extension_id: &str, id: ElementId, face: &Face, cx: &
             icon: super::super::icon(entry),
             title: entry.manifest.title.as_str().into(),
             place,
+            ring_number_inside: badge.ring_number_inside,
             caret_open: (!is_composer_selector(has_popup, place, face)).then_some(false),
         },
         cx,
@@ -263,6 +292,7 @@ struct FaceStyle {
     icon: IconName,
     title: SharedString,
     place: BadgePlace,
+    ring_number_inside: bool,
     caret_open: Option<bool>,
 }
 
@@ -272,6 +302,7 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
         icon,
         title,
         place,
+        ring_number_inside,
         caret_open,
     } = style;
     let icon_size = icon_size(place.is_rail());
@@ -365,7 +396,7 @@ fn render_face(face: &Face, style: FaceStyle, cx: &App) -> Rc<dyn Fn() -> AnyEle
             };
             let ring_color =
                 crate::ui::theme::glyph_color(super::tone::icon_tone(*tone), cx.theme());
-            let layout = metric::Layout::new(display, place.is_rail());
+            let layout = metric::Layout::new(display, place.is_rail(), ring_number_inside);
             Rc::new(move || layout.face(id.clone(), title.clone(), percent, ring_color, text_color))
         }
     }

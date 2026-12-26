@@ -16,32 +16,106 @@ pub(super) struct BadgePopup {
     view: Entity<super::view::DeclarativeView>,
     width: width::Width,
     anchor_width: Pixels,
+    preview: bool,
     restore: Option<FocusHandle>,
 }
 
+/// The trigger and its deferred popup have independent GPUI hitboxes. A
+/// single cancellable delay bridges the gap in either direction. A click
+/// cancels any outstanding timer, including one waiting to show a preview.
+#[derive(Default)]
+pub(super) struct HoverPreview {
+    trigger: bool,
+    panel: bool,
+    timer: Option<Task<()>>,
+}
+
+impl HoverPreview {
+    pub(super) fn cancel(&mut self) {
+        self.timer = None;
+    }
+}
+
 impl DeclarativeBadge {
-    pub(super) fn toggle_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.popup.is_open() {
-            self.close_popup(window, cx);
-        } else {
-            let restore = window.focused(cx);
-            let anchor_width = self.bounds.get().size.width;
-            let popup = local_view(self.host.clone(), SurfaceKind::Popup, window, cx);
-            if let Some(frame) = self.last_popup.clone() {
-                popup.update(cx, |view, cx| view.seed_popup(frame, cx));
+    pub(super) fn hover_trigger(
+        &mut self,
+        entered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hover.trigger = entered;
+        self.schedule_preview(window, cx);
+    }
+
+    fn schedule_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hover.cancel();
+        let delay = match self.popup.current() {
+            None if self.hover.trigger => crate::ui::tip::show_delay(cx),
+            Some(panel) if panel.preview && !self.hover.trigger && !self.hover.panel => {
+                std::time::Duration::from_millis(130)
             }
-            popup.read(cx).focus().focus(window, cx);
-            self.popup.show(BadgePopup {
-                view: popup,
-                width: width::Width::default(),
-                anchor_width,
-                restore,
-            });
+            _ => return,
+        };
+        self.hover.timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.hover.trigger
+                    && !this.popup.is_open()
+                    && !cx.has_active_drag()
+                    && this.bounds.get().contains(&window.mouse_position())
+                {
+                    this.open_popup(true, window, cx);
+                } else if !this.hover.trigger
+                    && !this.hover.panel
+                    && this.popup.current().is_some_and(|panel| panel.preview)
+                {
+                    this.close_popup(window, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn open_popup(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor_width = self.bounds.get().size.width;
+        let popup = local_view(self.host.clone(), SurfaceKind::Popup, window, cx);
+        if let Some(frame) = self.last_popup.clone() {
+            popup.update(cx, |view, cx| view.seed_popup(frame, cx));
         }
+        let restore = window.focused(cx);
+        if !preview {
+            popup.read(cx).focus().focus(window, cx);
+        }
+        self.popup.show(BadgePopup {
+            view: popup,
+            width: width::Width::default(),
+            anchor_width,
+            preview,
+            restore,
+        });
         cx.notify();
     }
 
+    pub(super) fn toggle_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hover.cancel();
+        if !self.popup.is_open() {
+            self.open_popup(false, window, cx);
+        } else if let Some(panel) = self.popup.value_mut()
+            && panel.preview
+        {
+            // Promote the existing view. Do not replay the opening, reset the
+            // scroll position or issue another read to the extension process.
+            panel.preview = false;
+            panel.restore = window.focused(cx);
+            panel.view.read(cx).focus().focus(window, cx);
+            cx.notify();
+        } else {
+            self.close_popup(window, cx);
+        }
+    }
+
     pub(super) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hover = HoverPreview::default();
         if self.popup.close()
             && let Some(popup) = self.popup.value_mut()
         {
@@ -73,8 +147,7 @@ impl DeclarativeBadge {
         let frame = self
             .popup
             .frame(anchor, window, cx)?
-            .widget_panel(placement)
-            .border_color(crate::ui::kit::settings_selector_border(cx));
+            .widget_panel(placement);
         let max_width = prefs::scaled(width)
             .to_pixels(window.rem_size())
             .min(motion::popup_inner_width(window));
@@ -82,6 +155,7 @@ impl DeclarativeBadge {
             .to_pixels(window.rem_size())
             .min(motion::popup_inner_height(window));
         let mounted = self.popup.value_mut()?;
+        let preview = mounted.preview;
         let view = mounted.view.read(cx);
         let width = mounted.width.fit(view, max_width, window, cx);
         let focus = view.focus();
@@ -97,6 +171,14 @@ impl DeclarativeBadge {
             .max_h(height)
             .text_sm()
             .child(AnyView::from(popup))
+            .when(frame.open && preview, |surface| {
+                surface.on_hover(cx.listener(move |this, entered: &bool, window, cx| {
+                    if this.popup.is_current(generation) {
+                        this.hover.panel = *entered;
+                        this.schedule_preview(window, cx);
+                    }
+                }))
+            })
             .when(frame.open, |surface| {
                 surface
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -137,7 +219,7 @@ impl DeclarativeBadge {
                         }
                     })
             });
-        let surface = if frame.open {
+        let surface = if frame.open && !preview {
             surface
                 .focus_trap("extension-popup-trap", &focus)
                 .into_any_element()

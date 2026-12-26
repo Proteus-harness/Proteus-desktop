@@ -467,6 +467,7 @@ impl Chat {
             TextareaState::new(window, cx)
                 .auto_grow(1, 12)
                 .placeholder("Сообщение для Proteus")
+                .placeholder_opacity(0.65)
                 .submit_on_enter(enter_sends)
                 .submit_on_secondary_enter()
         });

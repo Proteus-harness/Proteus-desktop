@@ -67,6 +67,8 @@ impl DeclarativeView {
                     .gap_1p5()
                     .border_t_1()
                     .border_color(border.opacity(0.8)),
+                // A floating page already supplies its own outer padding.
+                Edge::Open if self.popup_page() => bar.gap_1(),
                 Edge::Open => bar.px_2().py_1p5().gap_1(),
                 Edge::Editor { long } => bar.p_1p5().gap_1p5().when(long, |bar| {
                     bar.border_t_1().border_color(border.opacity(0.6))

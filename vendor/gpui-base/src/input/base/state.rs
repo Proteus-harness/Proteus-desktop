@@ -570,6 +570,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// its default mask when the user has not made an explicit choice.
     pub(super) mask_pattern_set: bool,
     pub(super) placeholder: SharedString,
+    pub(super) placeholder_opacity: f32,
 
     /// Diagnostic currently requested by pointer hover; applications render it.
     pub(super) diagnostic_popover: Option<Rc<crate::input::DiagnosticEntry>>,
@@ -1080,6 +1081,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             editor_paddings: Edges::default(),
             deferred_scroll_offset: None,
             placeholder: SharedString::default(),
+            placeholder_opacity: 1.,
             mask_pattern: MaskPattern::default(),
             mask_pattern_set: false,
             editor_style: InputEditorStyle::default(),
@@ -1171,6 +1173,12 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Set placeholder
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Scale only the empty-field hint, never the caret or entered text.
+    pub fn placeholder_opacity(mut self, opacity: f32) -> Self {
+        self.placeholder_opacity = opacity.clamp(0., 1.);
         self
     }
 

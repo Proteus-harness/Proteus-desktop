@@ -7,7 +7,7 @@ use gpui_kit::*;
 use crate::declarative::presentation::RingDisplay;
 use crate::ui::{motion::Number, prefs};
 
-const RAIL_DIAMETER: f32 = 26.;
+const NUMBER_DIAMETER: f32 = 26.;
 const STROKE_RATIO: f32 = 0.12;
 const INNER_DIAMETER_RATIO: f32 = 1. - 2. * STROKE_RATIO;
 static TABULAR: LazyLock<FontFeatures> =
@@ -34,11 +34,11 @@ pub(super) enum Layout {
 }
 
 impl Layout {
-    pub(super) fn new(display: RingDisplay, rail: bool) -> Self {
+    pub(super) fn new(display: RingDisplay, rail: bool, inside: bool) -> Self {
         match display {
             RingDisplay::Number => Self::Number,
             RingDisplay::Ring => Self::Ring,
-            RingDisplay::RingNumber if rail => Self::Inside,
+            RingDisplay::RingNumber if rail || inside => Self::Inside,
             RingDisplay::RingNumber => Self::Beside,
         }
     }
@@ -67,7 +67,7 @@ impl Layout {
             return number().into_any_element();
         }
         let diameter = match self {
-            Self::Inside => RAIL_DIAMETER,
+            Self::Inside => NUMBER_DIAMETER,
             Self::Beside => 18.,
             _ => 20.,
         };
@@ -111,18 +111,22 @@ impl RenderOnce for RingNumber {
         let rem = window.rem_size();
         let mut size = prefs::scaled(11.).to_pixels(rem);
         let mut line = system.shape_line(text.clone(), size, &runs, None);
-        // Fit the centered digits inside the same stroke used by the ring.
-        let inner = prefs::scaled(RAIL_DIAMETER).to_pixels(rem) * INNER_DIAMETER_RATIO;
-        if line.width() > inner {
-            size *= inner / line.width();
-            line = system.shape_line(text, size, &runs, None);
-        }
-        let digit_height = line
+        // Leave a gap even at the outside corners of “100”. Fitting just
+        // the baseline width lets those corners touch the circular stroke.
+        let mut digit_height = line
             .runs
             .first()
             .map(|run| system.cap_height(run.font_id, size))
             .filter(|height| *height > px(0.))
             .unwrap_or(size * 0.7);
+        let inner = prefs::scaled(NUMBER_DIAMETER * INNER_DIAMETER_RATIO - 2.).to_pixels(rem);
+        let diagonal = px(line.width().as_f32().hypot(digit_height.as_f32()));
+        if diagonal > inner {
+            let ratio = inner / diagonal;
+            size *= ratio;
+            digit_height *= ratio;
+            line = system.shape_line(text, size, &runs, None);
+        }
         let line_height = size.round();
         canvas(
             |_, _, _| (),
@@ -151,13 +155,24 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn only_the_vertical_rail_fits_a_percentage_inside_its_ring() {
+    fn quota_digits_stay_inside_without_changing_single_part_modes() {
         for rail in [false, true] {
-            assert_eq!(Layout::new(RingDisplay::Number, rail), Layout::Number);
-            assert_eq!(Layout::new(RingDisplay::Ring, rail), Layout::Ring);
+            for inside in [false, true] {
+                assert_eq!(
+                    Layout::new(RingDisplay::Number, rail, inside),
+                    Layout::Number
+                );
+                assert_eq!(Layout::new(RingDisplay::Ring, rail, inside), Layout::Ring);
+                assert_eq!(
+                    Layout::new(RingDisplay::RingNumber, rail, inside),
+                    if rail || inside {
+                        Layout::Inside
+                    } else {
+                        Layout::Beside
+                    }
+                );
+            }
         }
-        assert_eq!(Layout::new(RingDisplay::RingNumber, true), Layout::Inside);
-        assert_eq!(Layout::new(RingDisplay::RingNumber, false), Layout::Beside);
     }
 
     #[::core::prelude::v1::test]

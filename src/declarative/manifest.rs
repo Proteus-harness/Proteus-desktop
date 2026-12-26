@@ -109,6 +109,9 @@ pub struct ContentSurface {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PopupSurface {
+    /// A metric can show its normal popup without taking keyboard focus.
+    #[serde(default)]
+    pub preview_on_hover: bool,
     #[serde(default)]
     pub escape_action: Option<String>,
     #[serde(default = "popup_width")]
@@ -197,6 +200,9 @@ pub struct DocumentSurface {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BadgeSurface {
+    /// Center the digits of a combined ring even in horizontal strips.
+    #[serde(default)]
+    pub ring_number_inside: bool,
     /// Wait for the extension's first presentation instead of flashing an empty icon.
     #[serde(default)]
     pub initially_hidden: bool,
