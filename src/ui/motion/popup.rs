@@ -9,11 +9,7 @@ use gpui_kit::base::{Align, POPUP_PRIORITY, Placement, Positioner, ResolvedPosit
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{
-    SLOW,
-    appearance::{Appearance, PopupOrigin},
-    ease_enter,
-};
+use super::{SLOW, ease_enter};
 
 const POPUP_MARGIN: Pixels = px(12.);
 
@@ -29,16 +25,13 @@ pub(in crate::ui) fn popup_inner_width(window: &Window) -> Pixels {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Effect {
-    Reveal,
     Fade,
     None,
 }
 
-fn effect(moves: bool, plays: bool, reduced: bool) -> Effect {
+fn effect(plays: bool, reduced: bool) -> Effect {
     if !plays || reduced {
         Effect::None
-    } else if moves {
-        Effect::Reveal
     } else {
         Effect::Fade
     }
@@ -58,14 +51,6 @@ pub(in crate::ui) struct PopupFrame {
 }
 
 impl PopupFrame {
-    /// Change visibility without moving the surface or clipping its content.
-    pub fn fade(mut self) -> Self {
-        if self.effect != Effect::None {
-            self.effect = Effect::Fade;
-        }
-        self
-    }
-
     /// Keep a settings list inside its content column by aligning its right
     /// edge with the trigger rather than extending outward from the left edge.
     pub fn align_end(mut self) -> Self {
@@ -83,7 +68,7 @@ impl PopupFrame {
     pub fn widget_panel(mut self, placement: Placement) -> Self {
         self.placement = placement;
         self.align = Align::Center;
-        self.fade()
+        self
     }
 }
 
@@ -229,10 +214,7 @@ impl<T> Popup<T> {
         cx: &App,
     ) -> Option<PopupFrame> {
         self.update_anchor(bounds);
-        let frame = self.frame_at(
-            Instant::now(),
-            effect(super::moves(cx), super::plays(cx), cx.reduce_motion()),
-        )?;
+        let frame = self.frame_at(Instant::now(), effect(super::plays(cx), cx.reduce_motion()))?;
         // A first position pass resolves possible flipping. Schedule one more
         // frame so attached styling uses that actual side, including when
         // motion is disabled.
@@ -274,9 +256,11 @@ pub(in crate::ui) fn popup(
     frame: PopupFrame,
     cx: &App,
 ) -> AnyElement {
-    let id = id.into();
     let fixed = (!frame.open).then(|| frame.position.get()).flatten();
+    // Every trigger (including icon-only overflow menus) uses the final
+    // geometry for its entire lifetime. Animate opacity, never a clip mask.
     let surface = crate::ui::kit::popup_surface(cx)
+        .id(id)
         .when_some(frame.border_color, |surface, color| {
             surface.border_color(color)
         })
@@ -304,17 +288,6 @@ pub(in crate::ui) fn popup(
             )
         });
     let surface = match frame.effect {
-        Effect::Reveal => Appearance::reveal(
-            id,
-            frame.progress,
-            if fixed.is_some_and(|position| position.placement == Some(Placement::Top)) {
-                PopupOrigin::Bottom
-            } else {
-                PopupOrigin::Anchor(frame.anchor)
-            },
-            surface.into_any_element(),
-        )
-        .into_any_element(),
         Effect::Fade => surface.opacity(frame.progress).into_any_element(),
         Effect::None => surface.into_any_element(),
     };
@@ -360,19 +333,11 @@ mod tests {
     use std::time::Duration;
 
     #[::core::prelude::v1::test]
-    fn selectors_fade_in_place_unless_motion_is_disabled() {
-        let now = Instant::now();
-        for (effect, expected) in [
-            (Effect::Reveal, Effect::Fade),
-            (Effect::Fade, Effect::Fade),
-            (Effect::None, Effect::None),
-        ] {
-            let mut popup = Popup::default();
-            popup.show_at((), now);
-            let frame = popup.frame_at(now, effect).unwrap();
-            assert_eq!(frame.effect, effect);
-            assert_eq!(frame.fade().effect, expected);
-        }
+    fn all_popup_triggers_fade_at_full_size_unless_motion_is_disabled() {
+        assert_eq!(effect(true, false), Effect::Fade);
+        assert_eq!(effect(true, true), Effect::None);
+        assert_eq!(effect(false, false), Effect::None);
+        assert_eq!(effect(false, true), Effect::None);
     }
 
     #[::core::prelude::v1::test]
@@ -420,9 +385,6 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn reduced_fades_and_off_snaps_without_replaying_when_motion_returns() {
-        assert_eq!(effect(true, true, false), Effect::Reveal);
-        assert_eq!(effect(false, true, false), Effect::Fade);
-        assert_eq!(effect(false, false, true), Effect::None);
         let now = Instant::now();
         let mut popup = Popup::default();
         popup.show_at(1, now);
@@ -486,7 +448,7 @@ mod tests {
         let mut popup = Popup::default();
         popup.show_at((), now);
         popup.update_anchor(trigger);
-        let frame = popup.frame_at(now + SLOW / 2, Effect::Reveal).unwrap();
+        let frame = popup.frame_at(now + SLOW / 2, Effect::Fade).unwrap();
         for placement in [Placement::Top, Placement::Bottom, Placement::Right] {
             let panel = frame.clone().widget_panel(placement);
             assert_eq!(panel.anchor, trigger);

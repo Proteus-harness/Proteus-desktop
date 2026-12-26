@@ -174,7 +174,6 @@ pub(super) trait PickerOwner: Sized + 'static {
             body,
             "picker-popup-motion",
             frame
-                .fade()
                 .align_end()
                 .border_color(kit::settings_selector_border(cx)),
             cx,

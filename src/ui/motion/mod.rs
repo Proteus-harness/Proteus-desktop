@@ -17,7 +17,6 @@
 //! drops movement, «выключены» also sets gpui's reduce-motion flag so every
 //! animation renders its final frame.
 
-mod appearance;
 mod collapse;
 mod disclosure;
 mod enter;
