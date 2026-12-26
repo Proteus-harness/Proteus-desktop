@@ -689,8 +689,11 @@ fn render_subagent(
         _ => ToolStatus::Interrupted,
     };
     let available = link.is_some();
-    let unavailable =
-        (!available).then_some("У этой задачи нет сохранённой привязки к чату субагента");
+    let unavailable = (!available).then_some(match status {
+        ToolStatus::Failed => "Субагент завершился с ошибкой. Чат недоступен.",
+        ToolStatus::Running if connected => "Чат субагента пока недоступен.",
+        _ => "Чат субагента недоступен.",
+    });
     h_flex()
         .id(row_id("subagent", key))
         .when(mark.is_some(), super::projection::dim)
