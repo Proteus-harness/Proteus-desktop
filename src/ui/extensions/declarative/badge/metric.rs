@@ -7,7 +7,6 @@ use gpui_kit::*;
 use crate::declarative::presentation::RingDisplay;
 use crate::ui::{motion::Number, prefs};
 
-const RAIL_DIAMETER: f32 = 26.;
 const STRIP_DIAMETER: f32 = 18.;
 const STROKE_RATIO: f32 = 0.12;
 const INNER_DIAMETER_RATIO: f32 = 1. - 2. * STROKE_RATIO;
@@ -30,7 +29,7 @@ pub(super) fn count(value: u32) -> String {
 pub(super) enum Layout {
     Number,
     Ring,
-    Inside { rail: bool },
+    Inside,
     Beside,
 }
 
@@ -39,7 +38,7 @@ impl Layout {
         match display {
             RingDisplay::Number => Self::Number,
             RingDisplay::Ring => Self::Ring,
-            RingDisplay::RingNumber if rail || inside => Self::Inside { rail },
+            RingDisplay::RingNumber if rail || inside => Self::Inside,
             RingDisplay::RingNumber => Self::Beside,
         }
     }
@@ -67,18 +66,15 @@ impl Layout {
         if self == Self::Number {
             return number().into_any_element();
         }
-        let diameter = match self {
-            Self::Inside { rail: true } => RAIL_DIAMETER,
-            Self::Inside { rail: false } | Self::Beside => STRIP_DIAMETER,
-            _ => 20.,
-        };
+        // Moving a widget changes the surrounding hit target, not the glyph.
+        let diameter = prefs::scaled(STRIP_DIAMETER);
         let ring = ProgressCircle::new(id)
             .value(percent)
             .color(ring_color)
             .stroke_ratio(STROKE_RATIO)
             .accessibility_label(label)
             .relative()
-            .size(prefs::scaled(diameter))
+            .size(diameter)
             .flex_none();
         match self {
             Self::Beside => h_flex()
@@ -88,10 +84,10 @@ impl Layout {
                 .child(ring)
                 .child(number())
                 .into_any_element(),
-            Self::Inside { .. } => ring
+            Self::Inside => ring
                 .child(RingNumber {
                     number: Number::new(number_id, percent, |value| format!("{value:.0}")),
-                    diameter: prefs::scaled(diameter),
+                    diameter,
                     ink: text_color,
                 })
                 .into_any_element(),
@@ -188,7 +184,7 @@ mod tests {
                 assert_eq!(
                     Layout::new(RingDisplay::RingNumber, rail, inside),
                     if rail || inside {
-                        Layout::Inside { rail }
+                        Layout::Inside
                     } else {
                         Layout::Beside
                     }
