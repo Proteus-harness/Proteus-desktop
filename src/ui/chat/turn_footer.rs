@@ -19,8 +19,8 @@ fn footer_row(always: bool, cx: &App) -> Div {
         .gap_1()
         .items_center()
         .when(!always, |row| {
-            row.invisible()
-                .group_hover(super::thread::ROW_GROUP, |style| style.visible())
+            // Keep the reserved line, but reveal it only over its own controls.
+            row.opacity(0.).hover(|style| style.opacity(1.))
         })
         .text_color(cx.theme().chat_secondary_foreground)
 }
@@ -139,7 +139,7 @@ impl Chat {
         let (label, _) = turn_label(&end, view);
         footer_row(view.turn_info_always, cx)
             .self_start()
-            .w_full()
+            .max_w_full()
             .min_w_0()
             .when(end.copyable, |row| {
                 let copy = kit::button(ElementId::NamedInteger("copy-turn".into(), key))

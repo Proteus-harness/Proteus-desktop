@@ -95,11 +95,10 @@ impl ContextProjection {
     }
 }
 
-/// Fade the whole surface (including formatted output), not the turn footer.
-/// Restore contrast for reading and selection without removing the archive icon.
-pub(super) fn dim<T: Styled + InteractiveElement>(row: T) -> T {
+/// Context membership is stable. Only the actual disclosure (or other
+/// interactive child) should react to the pointer, not the row's padding.
+pub(super) fn dim<T: Styled>(row: T) -> T {
     row.opacity(crate::ui::shared::OUTSIDE_CONTEXT_OPACITY)
-        .group_hover(super::thread::ROW_GROUP, |style| style.opacity(1.))
 }
 
 pub(super) fn marker(hint: impl Into<SharedString>) -> Div {

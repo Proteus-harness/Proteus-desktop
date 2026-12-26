@@ -21,8 +21,6 @@ use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, fade_in_if};
 use crate::ui::{format, prefs};
 
-pub(super) const ROW_GROUP: &str = "chat-row";
-
 enum ChainRender {
     Folded(FoldedChain),
     Unfolded(Range<usize>),
@@ -432,7 +430,6 @@ impl Chat {
             self.fetch_images(missing, image_edge, cx);
         }
         let row = h_flex()
-            .group(ROW_GROUP)
             .on_prepaint(move |bounds, window, _| {
                 #[cfg(debug_assertions)]
                 if let Some((head, chain_moving)) = trace_chain {
