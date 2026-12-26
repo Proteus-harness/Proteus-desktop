@@ -105,12 +105,17 @@ impl Render for Chat {
         let thinking = activity.is_some() && activity_head.is_none() && !tool_already_shown;
         // Streaming, TurnFinished, and the settled snapshot can be painted
         // separately. Share one line with the final timestamp / copy controls.
+        // A tool can itself end a block at steering. Its activity is often
+        // inside the header, not in the footer that normally fills this line.
         let reserve_stamp = !thinking
             && live
             && self.session.running()
             && last_visible.is_some_and(|row| {
                 let entry = &self.display_transcript().entries()[row];
-                entry.role == crate::transcript::Role::Assistant || entry.compaction().is_some()
+                entry.role == crate::transcript::Role::Assistant
+                    || entry.compaction().is_some()
+                    || entry.tool.is_some()
+                    || entry.subagent.is_some()
             });
         let footer_state = FooterState {
             queue,
@@ -679,6 +684,13 @@ mod tests {
         draw(visual);
         let header = visual.debug_bounds("chat-tool-chain-header").unwrap();
         let caption = visual.debug_bounds("chat-status-caption").unwrap();
+        chat.read_with(visual, |chat, cx| {
+            let footer = &chat.thread_view.read(cx).footer;
+            assert!(
+                footer.reserve_stamp && !footer.thinking,
+                "a tool may receive the response stamp before a steering message"
+            );
+        });
         let check_clock = |visual: &mut VisualTestContext| {
             let count = visual.debug_bounds("chat-tool-chain-count").unwrap();
             let elapsed = visual.debug_bounds("chat-run-seconds").unwrap();
@@ -722,6 +734,13 @@ mod tests {
         let open_header = visual.debug_bounds("chat-tool-chain-header").unwrap();
         check_clock(visual);
         let tail = visual.debug_bounds("chat-activity-tail").unwrap();
+        chat.read_with(visual, |chat, cx| {
+            let footer = &chat.thread_view.read(cx).footer;
+            assert!(
+                !footer.reserve_stamp && footer.thinking,
+                "visible activity already occupies the stamp line"
+            );
+        });
         assert_eq!(open_header.size.height, header.size.height);
         assert!(tail.top() >= open_header.bottom());
         assert!(tail.contains(&visual.debug_bounds("chat-status-caption").unwrap().center()));

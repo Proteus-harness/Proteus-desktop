@@ -1,4 +1,4 @@
-//! Local status is real list content, while disclosure retention is only a
+//! Local status is real list content, while anchor retention is only a
 //! minimum height. Neither changes persisted row indexes or history counts.
 
 use gpui_kit::*;

@@ -172,7 +172,14 @@ impl Chat {
             open,
             cx,
         );
-        self.toggled_row(key, true, cx);
+        if open {
+            self.toggled_row(key, true, cx);
+        } else if let Some(row) = self.row_of(key) {
+            let animated = motion::moves(cx) && !cx.reduce_motion();
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.collapse_result(row, animated, cx)
+            });
+        }
         cx.notify();
     }
 

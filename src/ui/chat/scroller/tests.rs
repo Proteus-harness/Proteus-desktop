@@ -578,7 +578,7 @@ impl Render for DisclosureRows {
 }
 
 #[test]
-fn a_middle_disclosure_reserves_native_room_without_a_temporary_scrollbar_extent() {
+fn a_middle_disclosure_keeps_its_anchor_without_a_temporary_scrollbar_extent() {
     let mut app = ::gpui::TestAppContext::single();
     app.update(|cx| {
         gpui_kit::init(cx);
@@ -631,11 +631,7 @@ fn a_middle_disclosure_reserves_native_room_without_a_temporary_scrollbar_extent
     draw(cx);
     cx.update(|_, cx| {
         let state = scroller.read(cx);
-        assert_eq!(
-            state.tail.height(),
-            px(600.),
-            "native collapse protection is still reserved"
-        );
+        assert_eq!(state.tail.height(), px(0.));
         assert_eq!(
             state.scrollbar.content_size().height,
             extent,
@@ -682,7 +678,7 @@ fn a_middle_disclosure_reserves_native_room_without_a_temporary_scrollbar_extent
 }
 
 #[test]
-fn closing_a_disclosure_keeps_the_anchor_until_the_reader_scrolls_down() {
+fn closing_a_disclosure_backfills_before_the_next_wheel_event() {
     let mut app = ::gpui::TestAppContext::single();
     app.update(|cx| {
         gpui_kit::init(cx);
@@ -742,22 +738,72 @@ fn closing_a_disclosure_keeps_the_anchor_until_the_reader_scrolls_down() {
         });
     });
     draw(cx);
-    cx.update(|_, cx| {
-        let state = scroller.read(cx);
-        assert_eq!(state.list.logical_scroll_top(), anchor);
-        assert!(state.tail.height() > px(0.));
+    draw(cx);
+    let end = cx.update(|_, cx| {
+        scroller.update(cx, |state, _| {
+            assert!(state.list.logical_scroll_top().item_ix < anchor.item_ix);
+            assert!(state.hold.is_none());
+            assert_eq!(state.tail.height(), px(0.));
+            assert!(state.gap(None) <= super::SETTLED);
+            let end = state.scroll_offset();
+            state.user_scroll(point(px(0.), px(3.)));
+            end
+        })
     });
     draw(cx);
     cx.update(|_, cx| {
-        scroller.update(cx, |state, _| {
-            assert_eq!(state.list.logical_scroll_top(), anchor);
-            assert!(state.hold.is_none());
-            assert!(state.tail.height() > px(0.));
-            assert!(!state.scrolled_up(), "blank reserve is not new content");
-            state.user_scroll(point(px(0.), px(-30.)));
-            assert_eq!(state.tail.height(), px(0.));
-        });
+        let state = scroller.read(cx);
+        assert_eq!(state.scroll_offset(), end - px(3.));
     });
+}
+
+#[test]
+fn bottom_collapse_keeps_the_next_message_still_even_away_from_the_end() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    let height = std::rc::Rc::new(std::cell::Cell::new(px(4200.)));
+    let scroller = cx.update(|_, cx| {
+        cx.new(|_| {
+            let mut state = ChatScroller::new(false);
+            state.list.splice(0..0, 15);
+            state.following = false;
+            state.list.scroll_to(ListOffset {
+                item_ix: 3,
+                offset_in_item: px(3810.),
+            });
+            state
+        })
+    });
+    let view = cx.update(|_, cx| {
+        cx.new(|_| DisclosureRows {
+            scroller: scroller.clone(),
+            height: height.clone(),
+        })
+    });
+    let draw = |cx: &mut ::gpui::VisualTestContext| {
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(600.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        cx.update(|_, cx| scroller.read(cx).list.bounds_for_item(4).unwrap().top())
+    };
+    let y = draw(cx);
+    assert_eq!(y, px(390.));
+    cx.update(|_, cx| scroller.update(cx, |state, cx| state.collapse_result(3, true, cx)));
+    for shrinking in [2600., 800., 320., 180.] {
+        height.set(px(shrinking));
+        assert_eq!(draw(cx), y);
+    }
+    cx.update(|_, cx| {
+        scroller.update(cx, |state, _| {
+            state.user_scroll(point(px(0.), px(4.)));
+            assert!(state.hold.is_none());
+        })
+    });
+    assert_eq!(draw(cx), y + px(4.));
 }
 
 #[test]
@@ -857,7 +903,11 @@ fn a_short_codex_archive_requests_only_the_explicit_scroll_direction() {
     assert_eq!(state.page_edges(), (true, false));
 
     state.scroll_direction = None;
-    assert_eq!(state.page_edges(), (true, true), "idle fallback is unchanged");
+    assert_eq!(
+        state.page_edges(),
+        (true, true),
+        "idle fallback is unchanged"
+    );
 }
 
 #[test]
@@ -1366,6 +1416,7 @@ fn wheel_down_releases_disclosure_room_at_the_natural_content_end() {
     state.tail.hold(px(600.));
     state.hold = Some(Hold::Rows {
         rows: 0..1,
+        below: None,
         until: Some(Instant::now() + Duration::from_secs(1)),
     });
     state.user_scroll(point(px(0.), px(30.)));

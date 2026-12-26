@@ -7,9 +7,9 @@
 //! Following stops when the user moves up (the offset drops while content
 //! remains below) and resumes once the view reaches the end again.
 //!
-//! While a disclosure changes height, an empty tail keeps the list from
-//! clamping its scroll position to the smaller content. Closing a tool group
-//! releases its reserve after the last disclosure layout.
+//! Disclosures keep the reader's top row until the real end of the document
+//! enters the viewport. A collapse from below a tall result can instead hold
+//! the next row in place and fill upwards from that boundary.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -53,7 +53,7 @@ const JUMP_VIEWPORTS: f32 = 2.;
 const SETTLED: Pixels = px(0.5);
 const EDGE: Pixels = px(8.);
 const STARTUP_FILL_PAGES: u8 = 4;
-/// Frames past a disclosure's motion during which the list still holds.
+/// Allow the final disclosure layout to replace provisional row heights.
 const HOLD_TAIL: Duration = Duration::from_millis(50);
 
 pub(super) fn height_hash(value: impl AsRef<[u8]>) -> [u8; 32] {
@@ -144,6 +144,8 @@ enum FrameStep {
 enum Hold {
     Rows {
         rows: Range<usize>,
+        /// Height above the row following a bottom-edge collapse.
+        below: Option<Pixels>,
         // Instant changes reserve the anchor only until the next layout.
         until: Option<Instant>,
     },
@@ -419,6 +421,12 @@ impl ChatScroller {
         let trim_tail = range.end == total && count == 0;
         let start = range.start;
         self.history_probe.clear_rows();
+        if let Some(Hold::Rows { rows, below, .. }) = &mut self.hold
+            && start < rows.end
+        {
+            // A saved position is not an identity across page splices.
+            *below = None;
+        }
         self.list.splice(range, count);
         self.turn_revision = self.turn_revision.wrapping_add(1);
         self.history_edges = (false, false);
@@ -907,15 +915,54 @@ impl ChatScroller {
         self.scrollbar.exclude_disk(rows.clone());
         self.wheel.clear();
         self.following = false;
-        if self.tail.hold(self.list.viewport_bounds().size.height) {
-            self.remeasure_tail();
-        }
+        // Keep the normal top anchor. When the shrinking content no longer
+        // fills the window, native backfill moves the header down *during*
+        // the transition, not on the reader's next wheel event.
         self.hold = Some(Hold::Rows {
             rows: rows.clone(),
+            below: None,
             until: animated.then(|| Instant::now() + motion::SLOW + HOLD_TAIL),
         });
         // Expanding a row changes its height, never its author or turn boundary.
         self.remeasure_rows(rows, false, cx);
+    }
+
+    /// The full-output button is at the *bottom* of its block. If the top
+    /// of the viewport lies inside this row, preserving its absolute offset
+    /// would scroll right past the button and into the answer below it.
+    pub(super) fn collapse_result(&mut self, row: usize, animated: bool, cx: &mut Context<Self>) {
+        let anchor = self.list.logical_scroll_top();
+        let viewport = self.list.viewport_bounds();
+        let distance = self
+            .list
+            .bounds_for_item(row)
+            .map(|bounds| bounds.bottom() - viewport.top());
+        self.toggled(row..row + 1, animated, cx);
+        if anchor.item_ix == row
+            && anchor.offset_in_item > px(0.)
+            && let Some(distance) = distance.filter(|d| *d > px(0.) && *d < viewport.size.height)
+            && let Some(Hold::Rows { below, .. }) = &mut self.hold
+        {
+            *below = Some(distance);
+        }
+    }
+
+    /// Ask GPUI to measure backwards from the next row. The new height is
+    /// not known yet, so a correction based on last frame's height is late.
+    fn anchor_below_result(&self) {
+        if let Some(Hold::Rows {
+            rows,
+            below: Some(distance),
+            ..
+        }) = &self.hold
+            && rows.end <= self.row_count()
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix: rows.end,
+                offset_in_item: px(0.),
+            });
+            self.list.scroll_by_anchored(-*distance);
+        }
     }
 
     /// Bring the latest row into view; follows again when autoscroll is on.
@@ -1072,7 +1119,7 @@ impl ChatScroller {
     }
 
     fn scrolled_up(&self) -> bool {
-        // Collapsing a row retains blank room to keep the viewport steady.
+        // Removing a status or resizing the viewport can retain blank room.
         // Only actual content below the viewport warrants a jump button.
         (self.archived && (self.unseen_live_edit || !self.scrollbar.document_tail_loaded()))
             || !self.following
@@ -1311,8 +1358,8 @@ impl ChatScroller {
         self.list.remeasure_items(tail..tail + 1);
     }
 
-    /// The native tail keeps a conservative anti-clamp minimum while a
-    /// disclosure animates. Only real footer content and blank room still
+    /// The native tail can protect a paused reader during status or
+    /// viewport changes. Only real footer content and blank room still
     /// visible below the viewport belong in the document's scrollbar extent.
     fn measure_footer_layout(&mut self, bounds: Bounds<Pixels>) -> bool {
         let changed = self.measure_footer(bounds.size.height);
@@ -1357,7 +1404,7 @@ impl ChatScroller {
     /// One frame of a held list; false once nothing is held. The list does
     /// not scroll while held.
     fn hold(&mut self, now: Instant, offset: Pixels) -> bool {
-        let Some(Hold::Rows { rows, until }) = &self.hold else {
+        let Some(Hold::Rows { rows, until, .. }) = &self.hold else {
             return false;
         };
         if until.is_none_or(|deadline| now >= deadline) {
@@ -1367,8 +1414,7 @@ impl ChatScroller {
                 self.list.remeasure_items(rows);
             }
             self.hold = None;
-            // The disclosure can keep its full height until its last frame.
-            // Lay out the settled rows before trimming the scroll reserve.
+            // Draw one settled frame without the transient combined rows.
             return true;
         }
         self.last_offset = Some(offset);
@@ -1483,6 +1529,7 @@ impl RenderOnce for ChatList {
             if let Some(target) = state.scrollbar.take_target() {
                 state.scroll_to_history(target, cx);
             }
+            state.anchor_below_result();
             if let Some(owner) = owner {
                 state.schedule_frame_step(owner, window, cx);
                 (false, false)
@@ -1660,11 +1707,17 @@ impl RenderOnce for ChatList {
                                 let (edges, jump_visibility, startup_fill) = laid_out_scroller
                                     .read_with(cx, |state, _| {
                                         state.history_probe.after_layout(|inserted| {
-                                            state.list.with_item_bounds(|start, viewport, bounds| {
-                                                let end = inserted.min(state.row_count());
-                                                !measured_timeline_rows(start..end, viewport, bounds)
+                                            state.list.with_item_bounds(
+                                                |start, viewport, bounds| {
+                                                    let end = inserted.min(state.row_count());
+                                                    !measured_timeline_rows(
+                                                        start..end,
+                                                        viewport,
+                                                        bounds,
+                                                    )
                                                     .is_empty()
-                                            })
+                                                },
+                                            )
                                         });
                                         let edges = state.scroll_fades();
                                         (

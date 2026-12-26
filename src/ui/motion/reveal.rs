@@ -89,6 +89,13 @@ impl Element for Reveal {
         style.flex_direction = FlexDirection::Column;
         style.flex_shrink = 0.;
         style.size.width = relative(1.).into();
+        // For a header disclosure only one viewport can be visible below
+        // the header. Spending most of the tween shrinking off-screen rows
+        // would bring the next message into view in just the last frame.
+        // Bottom controls (persistent preview) need the actual row height.
+        if self.preview.is_none() && window.viewport_size().height > px(0.) {
+            style.max_size.height = (window.viewport_size().height * progress).into();
+        }
         (
             window.request_layout(style, rows, cx),
             Flow::Clipped {

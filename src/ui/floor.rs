@@ -17,8 +17,8 @@ struct FloorState {
 }
 
 /// The same retained room for a virtual list, whose rows cannot be wrapped
-/// in `Floor`. Render `height()` as an ordinary empty last row. Reserve one
-/// viewport before a disclosure changes size, then trim it after layout;
+/// in `Floor`. Render `height()` as an ordinary empty last row. Reserve
+/// space before resizing, then trim it after layout;
 /// no scroll offset needs to be restored or corrected.
 #[derive(Default)]
 pub(in crate::ui) struct TailFloor {
@@ -30,9 +30,8 @@ impl TailFloor {
         self.height
     }
 
-    /// A disclosure below a visible header can free at most one viewport
-    /// that must remain in view. This guard also covers its first frame,
-    /// before the virtual list has measured the smaller rows.
+    /// Protect a paused reader during resize or status replacement before
+    /// the virtual list has measured the smaller footer.
     pub(in crate::ui) fn hold(&mut self, viewport: Pixels) -> bool {
         self.replace(self.height.max(viewport))
     }
