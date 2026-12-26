@@ -185,27 +185,6 @@ impl Workspace {
         !matches!(self.space_root_key(), Some(crate::tabs::ChatKey::Codex(_)))
     }
 
-    pub(super) fn fail_openings(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
-        let failed: Vec<_> = self
-            .opening
-            .iter()
-            .filter(|(id, _)| {
-                crate::tabs::chat_key(id).is_some_and(|key| AgentKind::for_key(&key) == agent)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in failed {
-            self.opening.remove(&id);
-            self.fail_chat_resume(&id, "Подключение к агенту недоступно".into(), cx);
-        }
-        let deleting = self.deleting_sessions.len();
-        self.deleting_sessions
-            .retain(|key| AgentKind::for_key(key) != agent);
-        if deleting != self.deleting_sessions.len() {
-            self.session_catalog_epoch = self.session_catalog_epoch.wrapping_add(1);
-        }
-    }
-
     pub(super) fn core_options(&self) -> LaunchOptions {
         LaunchOptions {
             workspace: self.workspace_path.clone(),
@@ -235,6 +214,25 @@ impl Workspace {
         job: impl FnOnce(&CodexService) -> Result<R> + Send + 'static,
         done: impl FnOnce(&mut Self, R, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.call_codex_result_in(
+            window,
+            cx,
+            job,
+            move |this, result, window, cx| match result {
+                Ok(value) => done(this, value, window, cx),
+                Err(error) => this.report(format!("Codex: {error:#}"), cx),
+            },
+        );
+    }
+
+    /// A failed launch belongs to the caller just like a failed RPC.
+    pub(in crate::ui) fn call_codex_result_in<R: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&CodexService) -> Result<R> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<R>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let slot = self.windows.codex_slot();
         let cwd = self.workspace_path.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -248,19 +246,11 @@ impl Workspace {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok((service, result)) => {
-                        this.windows.watch_codex(&service, cx);
-                        match result {
-                            Ok(value) => done(this, value, window, cx),
-                            Err(error) => this.report(format!("Codex: {error:#}"), cx),
-                        }
-                    }
-                    Err(error) => {
-                        this.fail_openings(AgentKind::Codex, cx);
-                        this.report(format!("Codex: {error:#}"), cx);
-                    }
-                }
+                let result = result.and_then(|(service, result)| {
+                    this.windows.watch_codex(&service, cx);
+                    result
+                });
+                done(this, result, window, cx);
                 cx.notify();
             })
             .ok();

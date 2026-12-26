@@ -193,7 +193,7 @@ impl Workspace {
                     crate::conversations::merge_codex_page(
                         &mut self.sessions,
                         page.data,
-                        &self.deleting_sessions,
+                        &self.deleting_sessions.iter().cloned().collect(),
                     );
                 }
                 self.sessions_arrived.get_or_insert_with(Instant::now);

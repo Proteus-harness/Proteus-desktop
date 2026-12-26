@@ -359,7 +359,8 @@ impl WindowGroup {
                     return;
                 }
                 this.api = None;
-                this.fail_openings(crate::conversations::AgentKind::Proteus, cx);
+                // In-flight jobs settle their own receipts against the retired
+                // lease. A queued job may already be using its replacement.
                 this.space_views.notice = Some("Нет связи с агентом".into());
                 // A Core failure cannot hide another driver's running turn or Stop.
                 this.status = Status::Ready;

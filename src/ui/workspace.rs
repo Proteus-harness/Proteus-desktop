@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
@@ -109,7 +109,7 @@ pub struct Workspace {
     pub(super) windows: WindowGroup,
     pub(super) sessions: Vec<ConversationSummary>,
     /// Prevent duplicate deletes and cancel opens until the driver acknowledges them.
-    pub(super) deleting_sessions: HashSet<crate::tabs::ChatKey>,
+    pub(super) deleting_sessions: super::chats::PendingDeletes,
     /// Catalog responses from before a delete may not resurrect its row.
     pub(super) session_catalog_epoch: u64,
     /// Exact lifecycle acknowledgements, available before catalog discovery.
@@ -348,7 +348,7 @@ impl Workspace {
             parked_spaces: HashMap::new(),
             windows,
             sessions: Vec::new(),
-            deleting_sessions: HashSet::new(),
+            deleting_sessions: Default::default(),
             session_catalog_epoch: 0,
             session_projects: HashMap::new(),
             session_catalog: Default::default(),
@@ -478,12 +478,14 @@ impl Workspace {
         })
     }
 
-    pub(super) fn finish_core_job<R>(
+    /// None means the lease was replaced. Operations with pending UI state
+    /// still have to settle their own receipt, even in that case.
+    pub(super) fn core_job_result<R>(
         &mut self,
         result: Result<(Api, Result<R>)>,
         cx: &mut Context<Self>,
-    ) -> Option<R> {
-        let result = match result {
+    ) -> Option<Result<R>> {
+        Some(match result {
             Ok((api, value)) => {
                 if !self.has_core_connection(api.connection_id()) {
                     return None;
@@ -494,13 +496,18 @@ impl Workspace {
                 value
             }
             Err(error) => Err(error),
-        };
-        match result {
+        })
+    }
+
+    pub(super) fn finish_core_job<R>(
+        &mut self,
+        result: Result<(Api, Result<R>)>,
+        cx: &mut Context<Self>,
+    ) -> Option<R> {
+        match self.core_job_result(result, cx)? {
             Ok(value) => Some(value),
             Err(error) => {
-                self.fail_openings(crate::conversations::AgentKind::Proteus, cx);
                 self.report(format!("{error:#}"), cx);
-                cx.notify();
                 None
             }
         }

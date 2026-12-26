@@ -2,7 +2,45 @@
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use super::OpenDocument;
-use crate::tabs::{ChatSpaces, TabLayout};
+use crate::tabs::{ChatKey, ChatSpaces, TabLayout};
+
+/// A deletion notification can retire a request before its RPC returns.
+/// A later delete of the same key must not inherit that acknowledgement.
+#[derive(Default)]
+pub(in crate::ui) struct PendingDeletes(HashMap<ChatKey, Rc<()>>);
+
+impl PendingDeletes {
+    pub(in crate::ui) fn contains(&self, key: &ChatKey) -> bool {
+        self.0.contains_key(key)
+    }
+
+    pub(in crate::ui) fn iter(&self) -> impl Iterator<Item = &ChatKey> {
+        self.0.keys()
+    }
+
+    pub(in crate::ui) fn insert(&mut self, key: ChatKey) -> Option<Rc<()>> {
+        let std::collections::hash_map::Entry::Vacant(entry) = self.0.entry(key) else {
+            return None;
+        };
+        Some(entry.insert(Rc::new(())).clone())
+    }
+
+    pub(super) fn take(&mut self, key: &ChatKey, token: &Rc<()>) -> bool {
+        if !self
+            .0
+            .get(key)
+            .is_some_and(|active| Rc::ptr_eq(active, token))
+        {
+            return false;
+        }
+        self.forget(key);
+        true
+    }
+
+    pub(super) fn forget(&mut self, key: &ChatKey) {
+        self.0.remove(key);
+    }
+}
 
 /// Only the first caller starts a resume. A later click may keep the tab or
 /// request focus; rendering the loading view alone changes neither.
@@ -79,6 +117,19 @@ impl Drop for CreationTicket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_notification_then_retry_ignores_the_first_acknowledgement() {
+        let mut deletes = PendingDeletes::default();
+        let key = ChatKey::Codex("thread".into());
+        let first = deletes.insert(key.clone()).unwrap();
+        assert!(deletes.insert(key.clone()).is_none());
+        deletes.forget(&key);
+        let retry = deletes.insert(key.clone()).unwrap();
+        assert!(!deletes.take(&key, &first));
+        assert!(deletes.take(&key, &retry));
+        assert!(!deletes.contains(&key));
+    }
 
     #[test]
     fn replies_in_reverse_order_do_not_change_the_latest_selection() {

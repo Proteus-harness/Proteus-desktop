@@ -22,7 +22,7 @@ use crate::tabs::{self, ChatKey, PaneId, TabLayout};
 mod codex;
 mod pending;
 pub(super) use codex::CodexCatalog;
-pub(super) use pending::CreationTicket;
+pub(super) use pending::{CreationTicket, PendingDeletes};
 pub(in crate::ui) mod session_projection;
 mod subagent;
 
@@ -370,9 +370,9 @@ impl Workspace {
         let (preview, first_page) = async_channel::bounded(1);
         let task = self.core_job(
             move |api| {
-                Ok(api.resume_with_preview(&dir, |dir, page| {
+                api.resume_with_preview(&dir, |dir, page| {
                     let _ = preview.try_send((api.connection_id(), dir, page));
-                }))
+                })
             },
             cx,
         );
@@ -387,18 +387,9 @@ impl Workspace {
             }
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
-                let Some(resumed) = this.finish_core_job(result, cx) else {
-                    return;
-                };
-                let Some(open) = pending::take(&mut this.opening, &id, &pending, &this.spaces)
+                let Some((open, opened)) = this.finish_core_resume(&id, &pending, result, cx)
                 else {
                     return;
-                };
-                let opened = match resumed {
-                    Ok(opened) => opened,
-                    Err(error) => {
-                        return this.fail_chat_resume(&id, format!("{error:#}"), cx);
-                    }
                 };
                 if tabs::chat_dir(&id) != Some(opened.session_dir.as_path()) {
                     this.opening_views.remove(&id);
@@ -411,6 +402,26 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    fn finish_core_resume<R>(
+        &mut self,
+        id: &str,
+        pending: &Rc<Cell<Option<OpenDocument>>>,
+        result: anyhow::Result<(Api, anyhow::Result<R>)>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Option<OpenDocument>, R)> {
+        let open = pending::take(&mut self.opening, id, pending, &self.spaces)?;
+        let message = match self.core_job_result(result, cx) {
+            Some(Ok(opened)) => return Some((open, opened)),
+            Some(Err(error)) if crate::api::is_timeout(&error) => {
+                "Core не ответил вовремя. Откройте чат ещё раз.".into()
+            }
+            Some(Err(error)) => format!("{error:#}"),
+            None => "Соединение с Core изменилось. Откройте чат ещё раз.".into(),
+        };
+        self.fail_chat_resume(id, message, cx);
+        None
     }
 
     /// An early page belongs to the pending tab, not to the focused pane.

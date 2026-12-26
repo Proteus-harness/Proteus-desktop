@@ -1,7 +1,7 @@
 //! Project navigation used by the sessions sidebar and folder launcher.
 //! A new chat inherits the latest session settings for its chosen project.
 
-use super::{prefs, workspace::Workspace};
+use super::{chats::PendingDeletes, prefs, workspace::Workspace};
 use crate::conversations::{AgentKind, ConversationSummary};
 use crate::tabs::ChatKey;
 use gpui_kit::*;
@@ -344,7 +344,7 @@ fn project_chats<'a>(
     project: &'a Path,
     agent: AgentKind,
     marks: &'a crate::sessions::SessionMarks,
-    deleting: &'a HashSet<ChatKey>,
+    deleting: &'a PendingDeletes,
 ) -> impl Iterator<Item = &'a ConversationSummary> {
     sessions.iter().filter(move |row| {
         row.workspace_path == project
@@ -357,7 +357,7 @@ fn project_chats<'a>(
 fn project_chat_available(
     key: &ChatKey,
     marks: &crate::sessions::SessionMarks,
-    deleting: &HashSet<ChatKey>,
+    deleting: &PendingDeletes,
 ) -> bool {
     !deleting.contains(key) && !marks.get_ref(key).is_some_and(|mark| mark.archived)
 }
@@ -386,7 +386,7 @@ mod tests {
             project,
             agent,
             &SessionMarks::default(),
-            &HashSet::new(),
+            &PendingDeletes::default(),
         ))
     }
 
@@ -513,13 +513,13 @@ mod tests {
                     ),
                     summary(ChatKey::Proteus("/other".into()), "/other", 6, None),
                 ];
-                this.deleting_sessions.insert(deleting);
+                this.deleting_sessions.insert(deleting).unwrap();
                 assert_eq!(this.last_project_chat(project, cx), Some(other.clone()));
                 this.sessions.reverse();
                 assert_eq!(this.last_project_chat(project, cx), Some(other));
                 this.sessions.retain(|row| row.updated_at_ms != Some(2));
                 assert_eq!(this.last_project_chat(project, cx), Some(core.clone()));
-                this.deleting_sessions.insert(core);
+                this.deleting_sessions.insert(core).unwrap();
                 assert_eq!(this.last_project_chat(project, cx), None);
             });
         });
