@@ -382,11 +382,7 @@ impl Chat {
                 let max = count("/tokenUsage/modelContextWindow").filter(|max| *max > 0);
                 self.session.context = count("/tokenUsage/last/inputTokens")
                     .or_else(|| max.map(|_| 0))
-                    .map(|used| crate::context_usage::ContextUsage {
-                        used,
-                        max,
-                        trigger: None,
-                    });
+                    .map(|used| crate::context_usage::ContextUsage::measured(used, max));
                 Change::None
             }
             Event::Disconnected(error) => {

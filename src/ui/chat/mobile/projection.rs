@@ -262,11 +262,14 @@ impl View {
         let mut state = State {
             chat: self.address.id.clone(),
             title: self.address.title.clone(),
-            context: session.context.map(|c| proteus_remote::ContextUsage {
-                used: c.used,
-                max: c.max,
-                trigger: c.trigger,
-            }),
+            context: session
+                .context
+                .as_ref()
+                .map(|c| proteus_remote::ContextUsage {
+                    used: c.used,
+                    max: c.max,
+                    trigger: c.trigger,
+                }),
             live_usage: self.live_usage.clone(),
             run_id: session
                 .execution

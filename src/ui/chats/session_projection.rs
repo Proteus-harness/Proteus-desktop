@@ -22,7 +22,7 @@ pub(in crate::ui) fn state<Execution, Activity>(
     session::State {
         connected: session.connected,
         config: session.config.clone(),
-        context: session.context,
+        context: session.context.clone(),
         execution,
         pending: session.pending.clone(),
         activity,
