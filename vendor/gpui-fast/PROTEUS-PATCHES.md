@@ -172,3 +172,10 @@ between layout, prepaint and paint: a new hitbox can change the hover result.
 Reading a style no longer creates a shared press flag. Event handlers allocate
 it when needed; until then a stateful element reports `Some(false)` after
 prepaint. `Canvas` lends its style to layout and keeps the original for paint.
+
+# Layout recording
+
+Finishing a nested recording lends the claimed key slice to the caller before
+clearing the outermost log. Only a failed splice needs a rollback copy. A
+retained prepaint keeps its keys in a single shared slice, which a later
+splice can reuse only if the key sequence, including duplicates, still matches.

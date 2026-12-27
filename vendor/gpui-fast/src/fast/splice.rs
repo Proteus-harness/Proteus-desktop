@@ -826,7 +826,7 @@ impl Window {
         let dependencies = cx.finish_recording_dependencies(dependency_recording).all;
         let element_states =
             self.next_frame.accessed_element_states[element_states_start..].to_vec();
-        let claimed = self.finish_recording_claimed_layout_keys(recording);
+        let claimed = self.finish_recording_claimed_layout_keys(recording, <[u64]>::to_vec);
 
         let engine = self.layout_engine.as_ref().unwrap();
         let gap_layout = if layout_id != root {
@@ -977,7 +977,14 @@ impl Window {
         let retryable = mem::replace(&mut self.retained_state.retryable_splice, true);
         let result = self.transact(|window| window.try_splice_prepaint(id, splice, cx));
         self.retained_state.retryable_splice = retryable;
-        let keys = self.finish_recording_claimed_layout_keys(keys);
+        // Only a failed transaction needs its claim log for rollback.
+        let keys = self.finish_recording_claimed_layout_keys(keys, |keys| {
+            if result.is_err() {
+                keys.to_vec()
+            } else {
+                Vec::new()
+            }
+        });
         match result {
             Ok(prepaint) => {
                 if !retryable {
@@ -1207,7 +1214,11 @@ impl Window {
         let record = &mut target.records[index];
         record.prepaint_range = start..end;
         record.nested = nested;
-        record.layout_keys = layout_keys.into();
+        // copy_record has already shared the previous key slice. A gap can
+        // rebuild the exact same nodes or add/remove/reorder them.
+        if *record.layout_keys != *layout_keys {
+            record.layout_keys = layout_keys.into();
+        }
         // What the gaps wrote as they were prepainted is part of drawing it,
         // as it would be had it been built.
         let prepaint_writes = writes_now..cx.entities.write_generation();
@@ -1415,11 +1426,7 @@ impl Window {
         // Its hovers: its own, the copied records', and the gaps' new ones,
         // which painting them added.
         let gap_hovers = &self.retained_state.hover_dependencies[hovers_start..];
-        let mut hovers =
-            Vec::with_capacity(own_hovers.len() + copied_hovers.len() + gap_hovers.len());
-        hovers.extend_from_slice(&own_hovers);
-        hovers.extend_from_slice(&copied_hovers);
-        hovers.extend_from_slice(gap_hovers);
+        let hovers = own_hovers.iter().chain(&copied_hovers).chain(gap_hovers);
         // What the gaps wrote while it was drawn is its own, as what views
         // nested in it write is when it is built; what it read itself was
         // checked before it was spliced, so it is up to date with every
@@ -1438,7 +1445,7 @@ impl Window {
             .with_own_writes(writes_before, writes_now);
         record.paint_range = start..end;
         record.paint = PaintStatus::Painted { source: None };
-        record.hover_dependencies = hovers.into();
+        record.hover_dependencies = hovers.copied().collect();
         self.retained_state.open_paints.pop();
         self.retained_state.subtree_stack.pop();
 

@@ -551,15 +551,20 @@ impl TaffyLayoutEngine {
         &log[start.min(log.len())..]
     }
 
-    /// Ends the recording started at `start`, returning the keys it saw.
-    pub(crate) fn finish_recording_claimed_keys(&mut self, start: usize) -> Vec<u64> {
+    /// Finish a recording without forcing callers to own a copy. Nested
+    /// recordings leave the entire slice in the log for their parent.
+    pub(crate) fn finish_recording_claimed_keys<T>(
+        &mut self,
+        start: usize,
+        finish: impl FnOnce(&[u64]) -> T,
+    ) -> T {
         let retention = &mut self.retention;
-        let keys = retention.claimed_key_log[start..].to_vec();
+        let result = finish(&retention.claimed_key_log[start..]);
         retention.open_key_recordings -= 1;
         if retention.open_key_recordings == 0 {
             retention.claimed_key_log.clear();
         }
-        keys
+        result
     }
 
     /// Keeps the nodes retained under `keys` for another frame without
@@ -1552,6 +1557,26 @@ mod tests {
     use super::layout_fingerprint;
     use crate::px;
     use crate::{GridTemplate, Style, taffy::ToTaffy as _};
+
+    #[test]
+    fn finishing_child_claims_preserves_the_outer_log_until_it_closes() {
+        let mut engine = crate::taffy::TaffyLayoutEngine::new();
+        let outer = engine.record_claimed_keys();
+        engine.retention.claimed_key_log.push(10);
+        let first = engine.record_claimed_keys();
+        engine.retention.claimed_key_log.extend([20, 10]);
+        engine.finish_recording_claimed_keys(first, |keys| assert_eq!(keys, [20, 10]));
+
+        let second = engine.record_claimed_keys();
+        engine.retention.claimed_key_log.push(30);
+        let rollback = engine.finish_recording_claimed_keys(second, <[u64]>::to_vec);
+        let all =
+            engine.finish_recording_claimed_keys(outer, |keys| std::rc::Rc::<[u64]>::from(keys));
+        assert_eq!(rollback, [30]);
+        assert_eq!(&*all, [10, 20, 10, 30]);
+        assert!(engine.claimed_keys_since(0).is_empty());
+        assert_eq!(engine.retention.open_key_recordings, 0);
+    }
 
     #[test]
     fn invalidating_nested_bounds_preserves_unrelated_nodes() {

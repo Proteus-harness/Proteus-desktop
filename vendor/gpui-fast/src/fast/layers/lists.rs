@@ -1293,8 +1293,12 @@ fn carry_prepaint_rows(window: &mut Window, id: &GlobalElementId, carried: &[usi
     }
     // Keeping the rows' layout nodes logged their keys: they are not the
     // next row's.
-    let log_end = window.record_claimed_layout_keys();
-    window.finish_recording_claimed_layout_keys(log_end);
+    let log_end = window
+        .layout_engine
+        .as_ref()
+        .unwrap()
+        .claimed_keys_since(0)
+        .len();
     if let Some(layer) = window.fast_layers.layers.get_mut(id) {
         layer.rows.rows = rows;
         if let Some((_, mark)) = layer
@@ -1848,7 +1852,7 @@ fn finish_prepaint(window: &mut Window, cx: &mut App, id: &GlobalElementId) {
     };
     frame.prepaint_range = frame.prepaint_start.clone()..end;
     if let Some((start, _)) = frame.layout_keys.take() {
-        window.finish_recording_claimed_layout_keys(start);
+        window.finish_recording_claimed_layout_keys(start, |_| ());
     }
     let Some(frame) = frame_mut(window, id) else {
         return;

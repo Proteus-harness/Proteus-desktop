@@ -777,15 +777,20 @@ impl Window {
         root: LayoutId,
         cx: &mut App,
     ) -> (Option<Rc<RetainedLayout>>, RecordedDependencies) {
-        let keys = self.finish_recording_claimed_layout_keys(recording.keys);
+        // A node nothing retains is gone at the end of the frame. Close the
+        // recording either way, but only materialize keys for reusable layouts.
+        let reusable =
+            self.layout_engine.as_ref().unwrap().transient_count() == recording.transient;
+        let keys = self.finish_recording_claimed_layout_keys(recording.keys, |keys| {
+            reusable.then(|| keys.to_vec())
+        });
         let pending = cx.pending_layout_reads(&recording.dependencies);
         let mut dependencies = cx.finish_recording_dependencies(recording.dependencies);
         dependencies.pending = pending;
         dependencies.render = recording.render;
-        // A node nothing retains is gone at the end of the frame.
-        if self.layout_engine.as_ref().unwrap().transient_count() != recording.transient {
+        let Some(keys) = keys else {
             return (None, dependencies);
-        }
+        };
         let layout = RetainedLayout {
             root,
             keys,
@@ -1044,13 +1049,17 @@ impl Window {
         rebuild: Option<Rebuild>,
         cx: &mut App,
     ) -> Option<usize> {
-        let layout_keys = self.finish_recording_claimed_layout_keys(recording.layout_keys);
+        let record = self.finish_recording_claimed_layout_keys(recording.layout_keys, |keys| {
+            recording
+                .index
+                .map(|index| (index, Rc::<[u64]>::from(keys)))
+        });
         let mut dependencies = cx.finish_recording_dependencies(recording.dependencies);
         if let Some(layout) = &mut layout_dependencies {
             layout.finish_layout_reads(cx);
         }
         let id = self.retained_state.subtree_stack.pop();
-        let Some(index) = recording.index else {
+        let Some((index, layout_keys)) = record else {
             // Inside a layer's content: the layer keeps how it was laid out.
             if let (Some(id), Some(layout), Some(layout_dependencies)) =
                 (id, layout, layout_dependencies)
@@ -1099,7 +1108,7 @@ impl Window {
         record.own_dependencies = dependencies.own;
         record.render_offset_reads = render_offset_reads;
         record.render_dependencies = dependencies.render;
-        record.layout_keys = layout_keys.into();
+        record.layout_keys = layout_keys;
         record.layout = layout;
         record.rebuild = rebuild.map(Rc::new);
         Some(index)
@@ -1198,11 +1207,15 @@ impl Window {
     }
 
     /// See [`crate::taffy::TaffyLayoutEngine::finish_recording_claimed_keys`].
-    pub(crate) fn finish_recording_claimed_layout_keys(&mut self, start: usize) -> Vec<u64> {
+    pub(crate) fn finish_recording_claimed_layout_keys<T>(
+        &mut self,
+        start: usize,
+        finish: impl FnOnce(&[u64]) -> T,
+    ) -> T {
         self.layout_engine
             .as_mut()
             .unwrap()
-            .finish_recording_claimed_keys(start)
+            .finish_recording_claimed_keys(start, finish)
     }
 
     /// See [`crate::taffy::TaffyLayoutEngine::keep_retained`].
