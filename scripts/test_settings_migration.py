@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import errno
 from functools import cache
+from hashlib import sha256
 import io
 import json
 import os
@@ -108,6 +109,36 @@ class SettingsMigrationTests(unittest.TestCase):
             profile['components']['prepare']['transport'] = {'max_frame_bytes': 4096}
         self.assertEqual(tomllib.loads(upgraded.decode()), expected_profile)
         self.assertEqual(upgrade(upgraded, stock), upgraded)
+
+    def test_context_prompt_upgrade_is_exact_scoped_and_idempotent(self):
+        upgrade = migration_helpers()['with_stock_context_prompt']
+        old = 'You manage your working context.\nKeep $PROTEUS_MEMORY.\n'
+        new = 'No schedule. Keep $PROTEUS_MEMORY.\n'
+        stock = self.root / 'stock.toml'
+
+        def profile(root, editor, hooks='working_context'):
+            return (f'# local settings\n[[instructions]]\nkind = "System"\npriority = 100\n'
+                    f'text = """\n{root}"""\n[modules]\nhooks = ["{hooks}"]\n'
+                    f'[[agent_control.roles]]\nname = "editor"\n'
+                    f'[agent_control.roles.config.modules]\nhooks = ["working_context"]\n'
+                    f'[[agent_control.roles.config.instructions]]\nkind = "System"\n'
+                    f'priority = 100\ntext = {json.dumps(editor)} # note\n'
+                    f'[[agent_control.roles.config.instructions]]\nkind = "System"\n'
+                    f'priority = 110\ntext = "unchanged"\n').replace('\n', '\r\n').encode()
+
+        stock.write_bytes(profile(new, new))
+        with patch.dict(upgrade.__globals__, PREVIOUS_CONTEXT_PROMPTS={sha256(old.encode()).hexdigest()}):
+            for custom in (old + ' ', old + 'extra instructions', 'custom'):
+                self.assertEqual(upgrade(profile(custom, old), stock), profile(custom, new))
+                self.assertEqual(upgrade(profile(old, custom), stock), profile(new, custom))
+            before = profile(old, old)
+            self.assertEqual(upgrade(before, stock), profile(new, new))
+            self.assertEqual(upgrade(profile(new, new), stock), profile(new, new))
+            self.assertEqual(upgrade(profile(old, old, 'other'), stock), profile(old, new, 'other'))
+            for source in (b'include = "parent.toml"\n' + before,
+                           before.replace(b'priority = 100', b'priority = 99'),
+                           before.replace(b'"unchanged"', json.dumps(old).encode())):
+                self.assertEqual(upgrade(source, stock), source)
 
     def test_stock_policies_reuse_only_the_last_accepted_profile(self):
         upgrade = migration_helpers()['with_stock_policies']

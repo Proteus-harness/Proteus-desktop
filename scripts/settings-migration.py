@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
+from hashlib import sha256
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -838,6 +839,68 @@ def upgrade_stock_tool_policies(args):
             idle_marker.touch()
 
 
+# Exact decoded System text shipped before and at Core 1da62ee8. Match
+# independently of the TOML writer; even one user edit opts the prompt out.
+PREVIOUS_CONTEXT_PROMPTS = {
+    'e5a8dbdd4054667530b60178b828132d16fb2f359d6ca2127136a3bd08d1737f',
+    'a729b9286d0b72d0df984ca40b2dd3fb16bb3c74f1ed7a8de7a4877cb55f4ff4',
+}
+
+
+def with_stock_context_prompt(data, stock_path, *, load_stock=tomllib.loads):
+    if not (b'context warnings are automatic' in data or b'You manage your working context.' in data):
+        return data
+    if not stock_path.is_file():
+        return data
+    text = data.decode('utf-8')
+    profile = tomllib.loads(text)
+    if profile.get('include'):
+        return data
+    stock = load_stock(stock_path.read_text(encoding='utf-8'))
+
+    def prompt(config):
+        if not isinstance(config, dict) or 'working_context' not in config.get('modules', {}).get('hooks', []):
+            return None
+        items = config.get('instructions', [])
+        if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+            return None
+        item = items[0]
+        if isinstance(item.get('text'), str) and item == {'kind': 'System', 'priority': 100, 'text': item['text']}:
+            return item
+        return None
+
+    roles = profile.get('agent_control', {}).get('roles', [])
+    sections = re.split(r'(?m)(?=^\[\[agent_control\.roles\]\]\r?$)', text)
+    if len(sections) != len(roles) + 1:
+        return data
+    editor = next((role.get('config') for role in stock.get('agent_control', {}).get('roles', [])
+                   if role.get('name') == 'editor'), None)
+    pairs = [(0, profile, stock)] + [(i, role.get('config'), editor) for i, role in enumerate(roles, 1)
+                                     if role.get('name') == 'editor']
+    for i, config, reference in pairs:
+        item, target = prompt(config), prompt(reference)
+        if not item or not target or sha256(item['text'].encode()).hexdigest() not in PREVIOUS_CONTEXT_PROMPTS:
+            continue
+        old, new = item['text'], target['text']
+        if old == new or '$PROTEUS_MEMORY' not in new:
+            continue
+        item['text'] = new
+        # Desktop writes basic strings; the shipped profile also uses multiline.
+        replacements = {json.dumps(old): json.dumps(new)}
+        for nl in ('\n', '\r\n'):
+            literal = '"""' + nl + old.replace('\n', nl) + '"""'
+            replacements[literal] = '"""' + nl + new.replace('\n', nl) + '"""'
+        sections[i] = TOML_STRING.sub(lambda m: replacements.get(m[0], m[0]), sections[i])
+    result = ''.join(sections)
+    if result == text:
+        return data
+    # Fail closed on ambiguous spellings or a match in another setting.
+    try:
+        return result.encode() if tomllib.loads(result) == profile else data
+    except tomllib.TOMLDecodeError:
+        return data
+
+
 def upgrade_storage(args):
     home, locations, state = roots(args)
     agent = locations['agent']
@@ -860,7 +923,10 @@ def upgrade_storage(args):
         # Keep a fresh read at each use, but don't reparse unchanged stock text.
         load_stock = lru_cache(maxsize=1)(tomllib.loads)
         for path, data in updated.items():
-            updated[path] = with_stock_policies(with_native_go(data), stock, load_stock=load_stock)
+            data = with_stock_policies(with_native_go(data), stock, load_stock=load_stock)
+            if path == agent / 'configs/config.toml':
+                data = with_stock_context_prompt(data, stock, load_stock=load_stock)
+            updated[path] = data
     apply_settings(state, updated, args.dry_run, action='update')
 
 
