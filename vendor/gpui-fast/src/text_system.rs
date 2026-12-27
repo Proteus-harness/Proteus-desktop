@@ -1047,6 +1047,28 @@ impl WindowTextSystem {
         layout
     }
 
+    /// Reuse a backend width probe across a batch of plain single-font queries.
+    /// `None` requests normal shaping. In particular, never carry old widths
+    /// into a different font database, even within one batch.
+    pub fn line_width_probe<'a>(
+        &'a self,
+        font: &'a Font,
+        size: Pixels,
+    ) -> impl FnMut(&str) -> Option<Pixels> + 'a {
+        let generation = self.font_generation();
+        let mut probe = None;
+        move |text| {
+            if generation != self.font_generation() {
+                return None;
+            }
+            let probe = probe.get_or_insert_with(|| {
+                self.platform_text_system
+                    .line_width_probe(self.resolve_font(font), size)
+            });
+            probe.as_mut()?(text)
+        }
+    }
+
     /// Shape a one-off measurement without keeping the input or its glyphs
     /// in a frame cache. For repeated layout or painting use [`Self::layout_line`].
     pub fn layout_line_for_measurement(

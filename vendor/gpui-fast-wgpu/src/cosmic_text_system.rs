@@ -26,6 +26,7 @@ use swash::{
 use unicode_segmentation::UnicodeSegmentation;
 
 mod emoji;
+mod word_widths;
 
 pub struct CosmicTextSystem(pub(crate) RwLock<CosmicTextSystemState>); // crate::fast::synthetic_italic's tests read the state
 
@@ -382,6 +383,10 @@ impl PlatformTextSystem for CosmicTextSystem {
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
         self.0.write().layout_line(text, font_size, runs)
+    }
+
+    fn line_width_probe(&self, font: FontId, size: Pixels) -> Option<gpui::LineWidthProbe<'_>> {
+        word_widths::probe(self, font, size)
     }
 
     fn recommended_rendering_mode(

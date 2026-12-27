@@ -294,3 +294,13 @@ immediately by a deletion of the same range and bytes, both changes share
 one buffer. This does not merge the transactions or lower the undo limit.
 Test the paste → clear → undo twice → redo twice sequence, as well as
 mismatched ranges, differing text and intervening changes.
+
+## Word widths during a single wrap pass
+
+After four misses in the existing exact-width cache, `TextWrapper` can
+ask GPUI Fast for a `line_width_probe` on plain, tab-free text. The backend
+can decline any query. The WGPU probe keeps at most 1,024 words of up to
+96 UTF-8 bytes each and drops them at the end of the pass. It never supplies
+glyphs for display or changes the handling of styled runs and inlays.
+See the `word_widths` tests in `gpui-fast-wgpu` and the large paste scenario
+in `docs/cpu-profiling.md`.

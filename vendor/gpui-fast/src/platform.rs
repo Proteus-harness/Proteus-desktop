@@ -1607,6 +1607,10 @@ pub trait PlatformDispatcher: Send + Sync {
     }
 }
 
+/// Optional exact width probe scoped to one measurement pass and one face.
+/// `None` for an input means the caller must use the normal shaper.
+pub type LineWidthProbe<'a> = Box<dyn FnMut(&str) -> Option<Pixels> + 'a>;
+
 #[expect(missing_docs)]
 pub trait PlatformTextSystem: Send + Sync {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
@@ -1636,6 +1640,11 @@ pub trait PlatformTextSystem: Send + Sync {
     ) -> Result<(Size<DevicePixels>, Vec<u8>)>;
     /// Layout a line of text with the given font runs.
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout;
+    /// Optionally reuse work across plain, single-font width queries in one pass.
+    /// The probe must return exactly the width of `layout_line` or decline.
+    fn line_width_probe(&self, _font: FontId, _size: Pixels) -> Option<LineWidthProbe<'_>> {
+        None
+    }
     /// Returns the recommended text rendering mode for the given font and size.
     fn recommended_rendering_mode(&self, _font_id: FontId, _font_size: Pixels)
     -> TextRenderingMode;

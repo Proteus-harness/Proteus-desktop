@@ -188,3 +188,9 @@ shaping counters. It returns an owned layout without inserting it into the
 frame, replay or recent-shapes caches. Use it when a caller already caches
 scalar results for many different substrings, not for drawing or repeated
 queries for the same layout.
+
+`WindowTextSystem::line_width_probe` lets a backend reuse work within a batch
+of plain single-font measurements. Resolve the face lazily and fall back to
+normal measurement if the font database generation changes or the backend
+declines a query. The default platform implementation always declines. Only
+the backend knows which text boundaries are safe to measure independently.

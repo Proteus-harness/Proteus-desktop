@@ -1117,7 +1117,28 @@ impl TextWrapper {
             let layout = text_system.layout_line(text, font_size, &runs, None);
             expanded_width(&layout, text, tab_stop)
         };
-        let cached = |text: &str| measurements.borrow_mut().measure(text, || shaped(text));
+        // A short edit usually has only a handful of uncached probes. Avoid
+        // setting up another cache for it. Inlays and styled text use `styled`;
+        // tabs still need the actual glyph positions to compute tab stops.
+        #[cfg(feature = "gpui-fast")]
+        let mut probe = text_system.line_width_probe(&font, font_size);
+        #[cfg(feature = "gpui-fast")]
+        let mut misses = 0_usize;
+        let mut cached = |text: &str| {
+            measurements.borrow_mut().measure(text, || {
+                #[cfg(feature = "gpui-fast")]
+                {
+                    misses += 1;
+                    if misses > 4
+                        && !text.contains('\t')
+                        && let Some(width) = probe(text)
+                    {
+                        return width;
+                    }
+                }
+                shaped(text)
+            })
+        };
         let glyph_starts = |text: &str| {
             let layout = layout(text);
             let glyphs = layout.runs.iter().flat_map(|run| &run.glyphs);
@@ -1231,7 +1252,7 @@ impl TextWrapper {
                         wrapping_indent,
                         &mut scratch,
                         monospace,
-                        cached,
+                        &mut cached,
                     );
                 }
                 #[cfg(test)]
@@ -1250,7 +1271,13 @@ impl TextWrapper {
                 {
                     return fast_wrap(line_str, wrap_width, wrapping_indent, &mut scratch, &widths);
                 }
-                return measured_wrap(line_str, wrap_width, wrapping_indent, &mut scratch, cached);
+                return measured_wrap(
+                    line_str,
+                    wrap_width,
+                    wrapping_indent,
+                    &mut scratch,
+                    &mut cached,
+                );
             }
             if offset < line_str.len() {
                 fragments.push(LineFragment::text(&line_str[offset..]));

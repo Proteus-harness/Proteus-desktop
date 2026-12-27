@@ -153,6 +153,9 @@ version = "0.3.18"
 features = ["hardcoded-data"]
 default-features = false
 
+[dependencies.unicode-linebreak]
+version = "0.1.5"
+
 [dependencies.unicode-properties]
 version = "=0.1.3"
 default-features = false

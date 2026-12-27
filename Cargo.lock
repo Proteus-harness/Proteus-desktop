@@ -3324,6 +3324,7 @@ dependencies = [
  "swash",
  "tiny-skia",
  "unicode-bidi",
+ "unicode-linebreak",
  "unicode-properties",
  "unicode-segmentation",
  "web-sys",
