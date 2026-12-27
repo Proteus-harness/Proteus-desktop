@@ -93,14 +93,16 @@ pub(super) struct OmittedLines<'a> {
 
 impl OmittedLines<'_> {
     pub(super) fn count(self) -> usize {
-        let bytes = self.text.as_bytes();
-        // str::lines does not produce an extra row after a final LF, and
-        // CRLF is one ending. Counting bytes keeps both rules without
-        // locating and slicing every hidden row.
-        let lines = memchr::memchr_iter(b'\n', bytes).count()
-            + usize::from(bytes.last().is_some_and(|&byte| byte != b'\n'));
-        lines.saturating_sub(self.skip)
+        line_count(self.text).saturating_sub(self.skip)
     }
+}
+
+/// Count displayed lines without walking or slicing individual rows.
+pub(super) fn line_count(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    // Match str::lines: CRLF is one ending and a final LF adds no extra row.
+    memchr::memchr_iter(b'\n', bytes).count()
+        + usize::from(bytes.last().is_some_and(|&byte| byte != b'\n'))
 }
 
 /// Let a retained preview reuse the same source's omitted-line count.
@@ -245,6 +247,13 @@ fn format_age(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_line_count_matches_the_lines_shown_in_tool_previews() {
+        for text in ["", "\n", "\r", "\r\n", "x\n\n", "я\r\n界", "\n\r\n\r"] {
+            assert_eq!(line_count(text), text.lines().count());
+        }
+    }
 
     #[test]
     fn count_uses_the_last_two_digits() {

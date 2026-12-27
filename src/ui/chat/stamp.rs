@@ -1,7 +1,10 @@
 //! One footer boundary and local timestamp per completed response turn.
 // Local-day comparison follows Zed: crates/time_format/src/time_format.rs.
 
-use chrono::{DateTime, Local, TimeZone as _};
+use chrono::{
+    DateTime, Datelike as _, Local, TimeZone as _,
+    format::{Item, Numeric, Pad},
+};
 use proteus_contracts::app_protocol::AppTurnMetrics;
 use std::sync::Arc;
 
@@ -143,12 +146,36 @@ pub(super) fn time_text(time: Option<i64>) -> Option<String> {
 }
 
 fn short(time: DateTime<Local>, now: DateTime<Local>) -> String {
-    time.format(if time.date_naive() == now.date_naive() {
-        "%H:%M"
+    const STAMP: &[Item<'static>] = &[
+        Item::Numeric(Numeric::Hour, Pad::Zero),
+        Item::Literal(":"),
+        Item::Numeric(Numeric::Minute, Pad::Zero),
+        Item::Space(" "),
+        Item::Numeric(Numeric::Day, Pad::Zero),
+        Item::Literal("."),
+        Item::Numeric(Numeric::Month, Pad::Zero),
+        Item::Literal("."),
+        Item::Numeric(Numeric::Year, Pad::Zero),
+    ];
+
+    let local = time.naive_local();
+    let (items, bytes) = if local.date() == now.date_naive() {
+        (&STAMP[..3], 5)
+    } else if (0..=9999).contains(&local.year()) {
+        (STAMP, 16)
     } else {
-        "%H:%M %d.%m.%Y"
-    })
-    .to_string()
+        // Extended years may include a sign and more digits.
+        return local.format_with_items(STAMP.iter()).to_string();
+    };
+    // Local time is already resolved. This label never displays the zone;
+    // write the fixed fields into the result without formatting the offset or a
+    // temporary display string.
+    let mut result = String::with_capacity(bytes);
+    local
+        .format_with_items(items.iter())
+        .write_to(&mut result)
+        .expect("write turn timestamp to string");
+    result
 }
 
 #[cfg(test)]

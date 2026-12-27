@@ -586,17 +586,23 @@ fn measure_text(
 /// lengths, the same fonts, and decoration changing in the same places; see
 /// [`TextMeasureInputs::shapes_as`].
 pub(crate) fn update_decoration_runs(lines: &mut [WrappedLine], runs: &[TextRun]) {
-    let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
+    // Keep the unread length separately; painting only needs to borrow
+    // the decorations, not clone each run's font and its shared data.
+    let mut runs = runs
+        .iter()
+        .filter(|run| run.len > 0)
+        .map(|run| (run, run.len))
+        .peekable();
     for line in lines.iter_mut() {
         let line_len = line.text.len();
         line.decoration_runs.clear();
         let mut offset = 0;
         while offset < line_len {
-            let Some(run) = runs.peek_mut() else {
+            let Some((run, remaining)) = runs.peek_mut() else {
                 log::warn!("`TextRun`s do not cover the entire shaped text");
                 break;
             };
-            let len_within_line = cmp::min(line_len - offset, run.len);
+            let len_within_line = cmp::min(line_len - offset, *remaining);
             if let Some(last_run) = line.decoration_runs.last_mut()
                 && last_run.color == run.color
                 && last_run.underline == run.underline
@@ -613,16 +619,16 @@ pub(crate) fn update_decoration_runs(lines: &mut [WrappedLine], runs: &[TextRun]
                     strikethrough: run.strikethrough,
                 });
             }
-            run.len -= len_within_line;
-            if run.len == 0 {
+            *remaining -= len_within_line;
+            if *remaining == 0 {
                 runs.next();
             }
             offset += len_within_line;
         }
         // Skip the `\n` that separated this line from the next.
-        if let Some(run) = runs.peek_mut() {
-            run.len -= 1;
-            if run.len == 0 {
+        if let Some((_, remaining)) = runs.peek_mut() {
+            *remaining -= 1;
+            if *remaining == 0 {
                 runs.next();
             }
         }

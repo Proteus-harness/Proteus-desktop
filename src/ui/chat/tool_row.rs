@@ -332,7 +332,7 @@ impl Fold<'_> {
         let label = if full {
             "Свернуть".to_owned()
         } else if let Some(preview) = preview.as_ref().filter(|_| text.len() <= FULL_CHARS) {
-            more_label(text.lines().count().saturating_sub(preview.lines().count()))
+            more_label(format::line_count(text).saturating_sub(format::line_count(preview)))
         } else {
             "Показать больше".to_owned()
         };

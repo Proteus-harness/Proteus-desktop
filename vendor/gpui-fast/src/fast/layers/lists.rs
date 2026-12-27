@@ -52,7 +52,10 @@ use crate::{
             record::LayerRecord,
             reuse,
             scene::{LayerContent, LayerPart, decode_layer_tile, move_primitive},
-            tiles::{combine_tile_hashes, dirty_tiles, first_part_tile_hash, part_bounds, part_tile_hashes},
+            tiles::{
+                combine_tile_hashes, dirty_tiles, first_part_tile_hash, part_bounds,
+                part_tile_hashes,
+            },
         },
     },
     point, px,
@@ -2749,12 +2752,12 @@ pub(crate) fn end_list(
             needed = frame.visible.clone();
         }
     }
-    let (held, unrendered) = match frame.mode {
-        Mode::Extend => (kept.clone(), kept),
+    let unrendered = match frame.mode {
+        Mode::Extend => &kept,
         // Painted afresh, but for the rows leaving the viewport.
-        Mode::Repaint => (BTreeSet::new(), frame.leaving.clone()),
+        Mode::Repaint => &frame.leaving,
     };
-    let plan = plan(&unrendered, needed.clone());
+    let plan = plan(unrendered, needed.clone());
     let slot = |(top, height): (Pixels, Pixels)| Bounds {
         origin: point(anchor_origin.x, top),
         size: crate::size(item_width, height),
@@ -2765,11 +2768,17 @@ pub(crate) fn end_list(
         .flat_map(|run| run.clone())
         .map(|row| (row, slot(tops[&row])))
         .collect();
-    frame.retain = match frame.mode {
-        Mode::Extend => retained_rows(&held, &needed),
-        Mode::Repaint => needed.clone(),
-    };
-    frame.carried = held.range(frame.retain.clone()).copied().collect();
+    match frame.mode {
+        Mode::Extend => {
+            frame.retain = retained_rows(&kept, &needed);
+            frame.carried = kept.range(frame.retain.clone()).copied().collect();
+        }
+        Mode::Repaint => {
+            frame.retain = needed.clone();
+            frame.carried = Vec::new();
+        }
+    }
+    drop(kept);
     frame.needed = needed;
     let mut painted_region = viewport;
     if let (Some(first), Some(last)) = (tops.values().next(), tops.values().last()) {
@@ -2878,17 +2887,40 @@ fn held_rows_land_alike(
 ) -> bool {
     const EPSILON: f32 = 0.01;
     let half_way = |value: f32| ((value - value.floor()) - 0.5).abs() < EPSILON;
-    rows.range(needed.clone())
-        .filter(|(row, _)| kept.contains(row))
-        .all(|(row, held)| {
-            let Some((top, height)) = tops.get(row) else {
-                return false;
-            };
-            let top = top.0 * scale_factor;
-            let bottom = top + height.0 * scale_factor;
-            let moved = held.slot.origin.y.0 + translation.y.0;
-            (moved - top).abs() < EPSILON && !half_way(top) && !half_way(bottom)
-        })
+    let lands = |held: &Row, &(top, height): &(Pixels, Pixels)| {
+        let top = top.0 * scale_factor;
+        let bottom = top + height.0 * scale_factor;
+        let moved = held.slot.origin.y.0 + translation.y.0;
+        (moved - top).abs() < EPSILON && !half_way(top) && !half_way(bottom)
+    };
+    let mut rows = rows.range(needed.clone());
+    // The common early repaint case shouldn't need to open two more tree
+    // scans. Once the first kept row lines up, walk the remaining rows and
+    // coordinates together rather than looking up every key from the root.
+    let Some((first, held)) = rows.find(|(row, _)| kept.contains(row)) else {
+        return true;
+    };
+    if !tops.get(first).is_some_and(|top| lands(held, top)) {
+        return false;
+    }
+    if needed.len() < 24 {
+        return rows
+            .filter(|(row, _)| kept.contains(row))
+            .all(|(row, held)| tops.get(row).is_some_and(|top| lands(held, top)));
+    }
+    let rest = *first + 1..needed.end;
+    let mut rows = rows.peekable();
+    let mut tops = tops.range(rest.clone());
+    kept.range(rest).all(|row| {
+        while rows.peek().is_some_and(|(before, _)| *before < row) {
+            rows.next();
+        }
+        let Some((_, held)) = rows.next_if(|(candidate, _)| *candidate == row) else {
+            return true;
+        };
+        tops.find(|(candidate, _)| *candidate >= row)
+            .is_some_and(|(candidate, top)| candidate == row && lands(held, top))
+    })
 }
 
 /// The rows of `tops` (each row's top and height) that lie across `bounds`,
@@ -3504,7 +3536,9 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
             region = region.union(&row.slot);
         }
         combine_tile_hashes(
-            rows.rows.values().filter_map(|row| row.tile_hashes.as_deref()),
+            rows.rows
+                .values()
+                .filter_map(|row| row.tile_hashes.as_deref()),
             paint::TILE_SIZE,
             region,
         )

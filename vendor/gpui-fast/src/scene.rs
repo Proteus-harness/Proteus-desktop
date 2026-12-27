@@ -640,7 +640,7 @@ impl<'a> Iterator for BatchIterator<'a> {
     type Item = PrimitiveBatch;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut orders_and_kinds = [
+        let orders_and_kinds = [
             (
                 self.shadows_iter.peek().map(|s| s.order),
                 PrimitiveKind::Shadow,
@@ -677,10 +677,24 @@ impl<'a> Iterator for BatchIterator<'a> {
                 PrimitiveKind::NativeView,
             ),
         ];
-        orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
-
-        let first = orders_and_kinds[0];
-        let second = orders_and_kinds[1];
+        // Only the next stream and its nearest competitor can bound a batch.
+        // Keep the existing MAX sentinel and kind tie-break for empty streams.
+        let key =
+            |(order, kind): (Option<DrawOrder>, PrimitiveKind)| (order.unwrap_or(u32::MAX), kind);
+        let [mut first, mut second, rest @ ..] = orders_and_kinds;
+        if key(second) < key(first) {
+            std::mem::swap(&mut first, &mut second);
+        }
+        for next in rest {
+            let next_key = key(next);
+            if next_key < key(second) {
+                second = if next_key < key(first) {
+                    std::mem::replace(&mut first, next)
+                } else {
+                    next
+                };
+            }
+        }
         let (batch_kind, max_order_and_kind) = if first.0.is_some() {
             (first.1, (second.0.unwrap_or(u32::MAX), second.1))
         } else {
@@ -1434,6 +1448,39 @@ mod tests {
     fn batch_labels(scene: &mut Scene) -> Vec<String> {
         scene.finish();
         scene.batches().map(|batch| batch.label()).collect()
+    }
+
+    #[test]
+    fn batches_keep_same_order_kind_ties_and_nearest_competitor() {
+        let mut scene = Scene::default();
+        scene
+            .quads
+            .extend([1, 2, 4, 4, 6].map(|order| Quad { order, ..quad(0.) }));
+        scene
+            .underlines
+            .extend([0, 2, 3, 6, 7].map(|order| Underline {
+                order,
+                ..underline(0.)
+            }));
+
+        let ranges: Vec<_> = scene
+            .batches()
+            .map(|batch| match batch {
+                PrimitiveBatch::Quads(range) => (PrimitiveKind::Quad, range),
+                PrimitiveBatch::Underlines(range) => (PrimitiveKind::Underline, range),
+                _ => panic!("unexpected batch {batch:?}"),
+            })
+            .collect();
+        assert_eq!(
+            ranges,
+            [
+                (PrimitiveKind::Underline, 0..1),
+                (PrimitiveKind::Quad, 0..2),
+                (PrimitiveKind::Underline, 1..3),
+                (PrimitiveKind::Quad, 2..5),
+                (PrimitiveKind::Underline, 3..5),
+            ]
+        );
     }
 
     #[test]

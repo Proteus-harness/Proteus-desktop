@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -20,6 +21,7 @@ use super::{
     scroller::ChatScroller,
 };
 use crate::api::Api;
+use crate::sessions::TurnBookmark;
 use crate::transcript::{Entry, Role};
 use crate::ui::{context::RightClickMenu as _, format, motion, panels::hover_card, prefs};
 
@@ -469,6 +471,13 @@ impl Render for Timeline {
         let hovered = self.hovered_turn();
 
         let shown = display_marks(marks.len(), capacity, center);
+        // Resolve the session key once before constructing the marker tree.
+        // Keep only flags so building interactive children can borrow cx anew.
+        let bookmarked = marker_bookmarks(
+            marks,
+            shown.clone(),
+            prefs::current(cx).sessions.bookmarks(session),
+        );
         let strokes = Strokes {
             first: shown.start,
             bounds: shown
@@ -523,7 +532,7 @@ impl Render for Timeline {
                 }
             }))
             .justify_center()
-            .children(shown.map(|turn| {
+            .children(shown.zip(bookmarked).map(|(turn, bookmarked)| {
                 let row = marks.at(turn);
                 marker(
                     &self.chat,
@@ -545,10 +554,7 @@ impl Render for Timeline {
                             target
                         }
                     },
-                    prefs::current(cx)
-                        .sessions
-                        .bookmarks(session)
-                        .is_some_and(|saved| saved.contains_key(&row)),
+                    bookmarked,
                     cx,
                 )
             }))
@@ -683,6 +689,20 @@ fn display_marks(count: usize, capacity: usize, center: usize) -> Range<usize> {
     start..start + slots
 }
 
+fn marker_bookmarks(
+    marks: TurnRows<'_>,
+    shown: Range<usize>,
+    saved: Option<&BTreeMap<usize, TurnBookmark>>,
+) -> [bool; MAX_MARKS] {
+    let mut flags = [false; MAX_MARKS];
+    if let Some(saved) = saved {
+        for (flag, turn) in flags.iter_mut().zip(shown) {
+            *flag = saved.contains_key(&marks.at(turn));
+        }
+    }
+    flags
+}
+
 fn stroke_width(distance: Option<usize>) -> f32 {
     match distance {
         Some(0) => 16.,
@@ -804,6 +824,33 @@ fn loaded_user_row(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn marker_bookmarks_follow_visible_turns_across_the_saved_live_seam() {
+        use super::{BTreeMap, MAX_MARKS, TurnBookmark, marker_bookmarks};
+        let marks = TurnRows {
+            saved: &[0, 7, 11],
+            resident: &[18, 29, 71],
+        };
+        let shown = 1..5;
+        let mut bookmarks = BTreeMap::from_iter([0usize, 7, 18, 20, 71].map(|row| {
+            (
+                row,
+                TurnBookmark {
+                    message_id: None,
+                    revision: None,
+                    title: row.to_string(),
+                },
+            )
+        }));
+        let flags = marker_bookmarks(marks, shown.clone(), Some(&bookmarks));
+        assert_eq!(flags[..shown.len()], [true, false, true, false]);
+        assert!(flags[shown.len()..].iter().all(|flag| !flag));
+        bookmarks.remove(&7);
+        let flags = marker_bookmarks(marks, shown.clone(), Some(&bookmarks));
+        assert_eq!(flags[..shown.len()], [false, false, true, false]);
+        assert_eq!(marker_bookmarks(marks, shown, None), [false; MAX_MARKS]);
+    }
+
     use super::{
         AppTranscriptTurns, TurnRows, active_center, display_marks, valid_index, visible_marks,
     };

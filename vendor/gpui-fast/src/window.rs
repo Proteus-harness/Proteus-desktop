@@ -861,6 +861,66 @@ impl HitboxId {
     }
 }
 
+/// Tests the clipped vertical axis first, so a point off the row doesn't
+/// need the horizontal intersection. Keep the same rounded, half-open
+/// extent as `intersect(...).contains(...)` at fractional clip edges.
+#[inline]
+fn hitbox_contains(
+    bounds: &Bounds<Pixels>,
+    mask: &Bounds<Pixels>,
+    position: Point<Pixels>,
+) -> bool {
+    let contains_axis = |at, a, a_size, b, b_size| {
+        let start = if a > b { a } else { b };
+        if at < start {
+            return false;
+        }
+        let a_end = a + a_size;
+        let b_end = b + b_size;
+        let end = if a_end < b_end { a_end } else { b_end };
+        let end = if end > start { end } else { start };
+        at < start + (end - start)
+    };
+
+    contains_axis(
+        position.y,
+        bounds.origin.y,
+        bounds.size.height,
+        mask.origin.y,
+        mask.size.height,
+    ) && contains_axis(
+        position.x,
+        bounds.origin.x,
+        bounds.size.width,
+        mask.origin.x,
+        mask.size.width,
+    )
+}
+
+/// Hit testing without native composition, separate from native surface ordering.
+#[inline(never)]
+fn hit_test_flat(hitboxes: &[Hitbox], position: Point<Pixels>) -> HitTest {
+    let mut set_hover_hitbox_count = false;
+    let mut hit_test = HitTest::default();
+    for hitbox in hitboxes.iter().rev() {
+        if hitbox_contains(&hitbox.bounds, &hitbox.content_mask.bounds, position) {
+            hit_test.ids.push(hitbox.id);
+            if !set_hover_hitbox_count && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
+            {
+                hit_test.hover_hitbox_count = hit_test.ids.len();
+                set_hover_hitbox_count = true;
+            }
+            if hitbox.behavior == HitboxBehavior::BlockMouse {
+                break;
+            }
+        }
+    }
+    if !set_hover_hitbox_count {
+        hit_test.hover_hitbox_count = hit_test.ids.len();
+    }
+    hit_test
+}
+
 /// A rectangular region that potentially blocks hitboxes inserted prior.
 /// See [Window::insert_hitbox] for more details.
 #[derive(Clone, Debug, Deref)]
@@ -1223,27 +1283,10 @@ impl Frame {
         if let Some(hit_test) = crate::fast::composition::hit_test(self, position) {
             return hit_test;
         }
-        let mut set_hover_hitbox_count = false;
-        let mut hit_test = HitTest::default();
-        for hitbox in self.hitboxes.iter().rev() {
-            let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
-            if bounds.contains(&position) {
-                hit_test.ids.push(hitbox.id);
-                if !set_hover_hitbox_count
-                    && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
-                {
-                    hit_test.hover_hitbox_count = hit_test.ids.len();
-                    set_hover_hitbox_count = true;
-                }
-                if hitbox.behavior == HitboxBehavior::BlockMouse {
-                    break;
-                }
-            }
+        if self.hitboxes.is_empty() {
+            return HitTest::default();
         }
-        if !set_hover_hitbox_count {
-            hit_test.hover_hitbox_count = hit_test.ids.len();
-        }
-        hit_test
+        hit_test_flat(&self.hitboxes, position)
     }
 
     pub(crate) fn focus_path(&self) -> SmallVec<[FocusId; 8]> {
@@ -2806,7 +2849,9 @@ impl Window {
         if cfg!(target_os = "linux")
             && fast_layers.enabled
             && std::env::var_os("GPUI_SCROLL_LAYERS").is_none()
-            && platform_window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated)
+            && platform_window
+                .gpu_specs()
+                .is_some_and(|gpu| gpu.is_software_emulated)
         {
             fast_layers.enabled = false;
         }
@@ -4432,7 +4477,8 @@ impl Window {
                 .as_mut()
                 .unwrap()
                 .clear_if_scale_factor_changed(self.scale_factor);
-            let scale_changed = self.scale_factor != self.last_atlas_scale_factor && self.refreshing;
+            let scale_changed =
+                self.scale_factor != self.last_atlas_scale_factor && self.refreshing;
             if scale_changed {
                 let scale_factor = self.scale_factor;
                 self.sprite_atlas.remove_where(&mut |key| match key {

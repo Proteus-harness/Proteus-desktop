@@ -71,18 +71,41 @@ pub fn path_list_preview(name: &str, args: &Value) -> Option<String> {
     let mut preview = String::new();
     for (index, item) in paths.iter().enumerate() {
         let path = item.as_str()?;
-        // Quote each filename separately: embedded line breaks and quotes
-        // must not look like additional files. Bound work before escaping.
-        let mut bytes = 0;
-        let cut = path.char_indices().enumerate().find_map(|(i, (at, ch))| {
-            // A char's Debug escape conservatively bounds its contribution
-            // to the quoted string. Never cut through an escape or scalar.
-            bytes += ch.escape_debug().map(char::len_utf8).sum::<usize>();
-            (i == ARG_LIMIT || bytes > content_bytes).then_some(at)
-        });
         if index != 0 {
             preview.push('\n');
         }
+        // Ordinary filename bytes contribute one byte per scalar without
+        // requiring Debug escapes. Keep both of the original display limits.
+        let budget = path.len().min(content_bytes.min(ARG_LIMIT));
+        let plain = path.as_bytes()[..budget]
+            .iter()
+            .take_while(|&&byte| {
+                (b' '..=b'~').contains(&byte) && !matches!(byte, b'"' | b'\'' | b'\\')
+            })
+            .count();
+        if plain == budget {
+            preview.push('"');
+            preview.push_str(&path[..plain]);
+            preview.push('"');
+            if plain < path.len() {
+                preview.push('…');
+            }
+            continue;
+        }
+
+        // Start the original Unicode escape budgeting at the first
+        // exceptional byte, after charging for the printable prefix.
+        let scalars = ARG_LIMIT - plain;
+        let content = content_bytes - plain;
+        let mut bytes = 0;
+        let cut = path[plain..]
+            .char_indices()
+            .enumerate()
+            .find_map(|(i, (at, ch))| {
+                bytes += ch.escape_debug().map(char::len_utf8).sum::<usize>();
+                (i == scalars || bytes > content).then_some(at)
+            })
+            .map(|at| plain + at);
         let visible = &path[..cut.unwrap_or(path.len())];
         write!(&mut preview, "{visible:?}").expect("writing to String cannot fail");
         if cut.is_some() {

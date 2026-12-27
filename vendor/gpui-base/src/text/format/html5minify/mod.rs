@@ -262,7 +262,7 @@ where
                 if !contents.is_empty() {
                     let contents = normalized_text(contents.as_bytes());
 
-                    self.write_collapse_whitespace(&contents, reserved_entity, None)?;
+                    self.write_collapse_whitespace(&contents, None)?;
 
                     self.preceding_whitespace = !trim_right
                         && contents
@@ -578,13 +578,20 @@ where
 
     fn write_qualified_name(&mut self, name: &QualName) -> io::Result<()> {
         if let Some(prefix) = &name.prefix {
-            self.w
-                .write_all(prefix.as_ref().to_ascii_lowercase().as_bytes())?;
+            self.write_lowercase_name(prefix.as_ref())?;
             self.w.write_all(b":")?;
         }
+        self.write_lowercase_name(name.local.as_ref())
+    }
 
-        self.w
-            .write_all(name.local.as_ref().to_ascii_lowercase().as_bytes())
+    /// Most parsed HTML names are already lowercase. Foreign content can
+    /// carry names such as viewBox, which still need the same ASCII folding.
+    fn write_lowercase_name(&mut self, name: &str) -> io::Result<()> {
+        if name.as_bytes().iter().any(u8::is_ascii_uppercase) {
+            self.w.write_all(name.to_ascii_lowercase().as_bytes())
+        } else {
+            self.w.write_all(name.as_bytes())
+        }
     }
 
     fn write_start_tag(&mut self, name: &QualName, attrs: &[Attribute]) -> io::Result<()> {
@@ -650,7 +657,7 @@ where
         &mut self,
         v: T,
         quote: &[u8],
-        f: EntityFn,
+        f: impl Fn(u8) -> Option<&'static [u8]>,
     ) -> io::Result<()> {
         self.w.write_all(quote)?;
 
@@ -666,7 +673,6 @@ where
     fn write_collapse_whitespace(
         &mut self,
         b: &[u8],
-        f: EntityFn,
         preceding_whitespace: Option<bool>,
     ) -> io::Result<()> {
         b.iter()
@@ -678,7 +684,7 @@ where
 
                     Ok(if is_whitespace && preceding_whitespace {
                         if i != pos {
-                            self.write(&b[pos..i], f)?;
+                            self.write(&b[pos..i], reserved_entity)?;
                         }
 
                         // ASCII whitespace = 1 byte
@@ -690,14 +696,15 @@ where
             )
             .and_then(|(pos, _)| {
                 if pos < b.len() {
-                    self.write(&b[pos..], f)?;
+                    self.write(&b[pos..], reserved_entity)?;
                 }
 
                 Ok(())
             })
     }
 
-    fn write(&mut self, b: &[u8], f: EntityFn) -> io::Result<()> {
+    // Keep the escape policy static so the byte loop can inline it.
+    fn write(&mut self, b: &[u8], f: impl Fn(u8) -> Option<&'static [u8]>) -> io::Result<()> {
         b.iter()
             .enumerate()
             .try_fold(0, |pos, (i, &c)| {
@@ -720,8 +727,6 @@ where
             })
     }
 }
-
-type EntityFn = fn(u8) -> Option<&'static [u8]>;
 
 /// Borrow text that already needs no newline substitutions. For multiline
 /// text preserve the same buffer and write boundaries as before.
@@ -916,11 +921,7 @@ mod tests {
             let mut minifier = Minifier::new(&mut w);
             minifier.preceding_whitespace = preceding_whitespace;
             minifier
-                .write_collapse_whitespace(
-                    input.as_bytes(),
-                    reserved_entity,
-                    Some(preceding_whitespace),
-                )
+                .write_collapse_whitespace(input.as_bytes(), Some(preceding_whitespace))
                 .unwrap();
 
             let s = str::from_utf8(&w).unwrap();
@@ -1131,6 +1132,36 @@ mod tests {
         assert_eq!(
             normalized_text(b"a\r\nb"),
             Cow::Owned::<[u8]>(b"a  b".to_vec())
+        );
+    }
+
+    #[test]
+    fn qualified_names_fold_ascii_without_changing_non_ascii_bytes() {
+        let mut out = Vec::new();
+        let mut minifier = Minifier::new(&mut out);
+        minifier
+            .write_qualified_name(&QualName::new(
+                Some("XML".into()),
+                "urn:test".into(),
+                "viewBoxÉ".into(),
+            ))
+            .unwrap();
+        minifier
+            .write_qualified_name(&QualName::new(None, "urn:test".into(), "title".into()))
+            .unwrap();
+        assert_eq!(str::from_utf8(&out).unwrap(), "xml:viewboxÉtitle");
+    }
+
+    #[test]
+    fn plain_and_single_quoted_escape_policies_are_distinct() {
+        let input = "é'&<>字".as_bytes();
+        let mut out = Vec::new();
+        let mut minifier = Minifier::new(&mut out);
+        minifier.write(input, reserved_entity).unwrap();
+        minifier.write(input, reserved_entity_with_apos).unwrap();
+        assert_eq!(
+            str::from_utf8(&out).unwrap(),
+            "é'&#38;&lt;&gt;字é&#39;&#38;&lt;&gt;字"
         );
     }
 

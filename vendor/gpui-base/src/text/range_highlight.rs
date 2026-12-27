@@ -532,12 +532,12 @@ impl IndexBuilder {
             BlockNode::CodeBlock(code_block) => {
                 let code = code_block.code();
                 let key = code_block.span.map(|span| TextLeafKey::block(span.start));
-                self.push_source_segments(self.text.len(), &code, &code_block.source_segments);
+                self.push_source_segments(start, &code, &code_block.source_segments);
                 if key.is_some() {
-                    let start = self.text.len();
                     self.push_run(code_block.state_key(), start..start + code.len());
                 }
-                self.push_leaf(&code, key, Vec::new());
+                self.text.push_str(&code);
+                self.finish_leaf(start, key, Vec::new());
             }
             BlockNode::Custom { node, state } => {
                 self.push_object_source(self.text.len(), node.as_text(), node.source_range());
@@ -564,19 +564,24 @@ impl IndexBuilder {
 
     fn push_paragraph(&mut self, paragraph: &Paragraph, key: Option<TextLeafKey>) {
         let start = self.text.len();
-        let mut text = String::new();
+        if paragraph.children.len() > 1 {
+            // Grow for the whole leaf as before, without staging its bytes
+            // in a separate String. A single child already appends once.
+            self.text.reserve(paragraph.text_len());
+        }
         let mut objects = Vec::new();
         // Where the text the next state holds starts: an inline object or an
         // image holds the text before it, and the paragraph the rest.
         let mut run_start = start;
         for child in &paragraph.children {
-            let offset = start + text.len();
+            let offset = self.text.len();
             if key.is_some() && (child.custom.is_some() || child.image.is_some()) {
                 self.push_run(state_key(&child.state), run_start..offset);
                 run_start = offset + child.text.len();
             }
             if let Some(custom) = &child.custom {
-                objects.push(text.len()..text.len() + child.text.len());
+                let local = offset - start;
+                objects.push(local..local + child.text.len());
                 self.push_object_source(offset, &child.text, custom.source_range());
                 self.atoms
                     .extend(custom.source_range().map(|source| AtomSpan {
@@ -587,12 +592,12 @@ impl IndexBuilder {
             } else {
                 self.push_source_segments(offset, &child.text, &child.source_segments);
             }
-            text.push_str(&child.text);
+            self.text.push_str(&child.text);
         }
         if key.is_some() {
-            self.push_run(state_key(&paragraph.state), run_start..start + text.len());
+            self.push_run(state_key(&paragraph.state), run_start..self.text.len());
         }
-        self.push_leaf(&text, key, objects);
+        self.finish_leaf(start, key, objects);
     }
 
     /// Records the text the state at `state` holds, unless it holds none,
@@ -652,11 +657,9 @@ impl IndexBuilder {
         }
     }
 
-    fn push_leaf(&mut self, text: &str, key: Option<TextLeafKey>, objects: Vec<Range<usize>>) {
-        let start = self.text.len();
-        self.text.push_str(text);
+    fn finish_leaf(&mut self, start: usize, key: Option<TextLeafKey>, objects: Vec<Range<usize>>) {
         if let Some(key) = key
-            && !text.is_empty()
+            && start < self.text.len()
         {
             self.leaves.push(LeafSpan {
                 range: start..self.text.len(),

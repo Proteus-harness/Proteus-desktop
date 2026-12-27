@@ -305,27 +305,44 @@ impl SessionMarks {
         let unmarked = &*UNMARKED;
         let mark_at = |row| marks.at(row, unmarked);
         let mut archived_count = 0;
-        let mut folded = String::new();
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Inclusion {
             Hidden,
             Ancestor,
             Direct,
         }
-        let mut included: Vec<_> = sessions
-            .iter()
-            .enumerate()
-            .map(|(index, summary)| {
-                let mark = mark_at(index);
-                let matches = !searching || title_holds(summary, mark, &search, &mut folded);
-                archived_count += usize::from(matches && mark.archived);
-                if matches && (!mark.archived || view.archived || searching) {
-                    Inclusion::Direct
-                } else {
-                    Inclusion::Hidden
-                }
-            })
-            .collect();
+        let mut included: Vec<_> = if searching {
+            // Reuse a prepared needle only on nontrivial repeated searches.
+            let finder = (sessions.len() >= 8 && search.len() >= 4)
+                .then(|| memchr::memmem::Finder::new(search.as_bytes()));
+            let mut folded = String::new();
+            sessions
+                .iter()
+                .enumerate()
+                .map(|(index, summary)| {
+                    let mark = mark_at(index);
+                    let matches = title_holds(summary, mark, &search, finder.as_ref(), &mut folded);
+                    archived_count += usize::from(matches && mark.archived);
+                    if matches {
+                        Inclusion::Direct
+                    } else {
+                        Inclusion::Hidden
+                    }
+                })
+                .collect()
+        } else {
+            (0..sessions.len())
+                .map(|index| {
+                    let archived = mark_at(index).archived;
+                    archived_count += usize::from(archived);
+                    if !archived || view.archived {
+                        Inclusion::Direct
+                    } else {
+                        Inclusion::Hidden
+                    }
+                })
+                .collect()
+        };
         // A search with no rows has neither visible ancestry nor an archive count.
         if searching && !included.contains(&Inclusion::Direct) {
             return Listing::default();
@@ -735,8 +752,13 @@ fn title_holds(
     summary: &ConversationSummary,
     mark: &SessionMark,
     search: &str,
+    finder: Option<&memchr::memmem::Finder<'_>>,
     folded: &mut String,
 ) -> bool {
+    let contains = |title: &str| match finder {
+        Some(finder) => finder.find(title.as_bytes()).is_some(),
+        None => title.contains(search),
+    };
     let title = mark
         .title
         .as_deref()
@@ -744,12 +766,12 @@ fn title_holds(
     // Reuse one buffer across ASCII titles. Unicode lowercasing can depend
     // on neighboring characters (e.g. final sigma), so keep str semantics.
     if !title.is_ascii() {
-        return title.to_lowercase().contains(search);
+        return contains(&title.to_lowercase());
     }
     folded.clear();
     folded.push_str(title);
     folded.make_ascii_lowercase();
-    folded.contains(search)
+    contains(folded)
 }
 
 /// Each node has at most one parent: a three-colour walk breaks one edge

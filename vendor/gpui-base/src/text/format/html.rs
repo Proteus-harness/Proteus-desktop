@@ -459,11 +459,31 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>, cx: &mut Node
         new_mark: Option<TextMark>,
         cx: &mut NodeContext,
     ) {
+        let children = node.children.borrow();
+        if let [child] = children.as_slice()
+            && let NodeData::Text { contents } = &child.data
+        {
+            let contents = contents.borrow();
+            let text: &str = &contents;
+            // Inline labels and marked words do not need a temporary paragraph.
+            // Keep the established path for a large standalone text node.
+            if text.len() <= 4 * 1024 {
+                if !text.is_empty() {
+                    let mut mark = TextMark::default();
+                    if let Some(new_mark) = new_mark {
+                        mark.merge(new_mark);
+                    }
+                    paragraph.push(InlineNode::new(text).marks(vec![(0..text.len(), mark)]));
+                }
+                return;
+            }
+        }
+
         let mut merged_text = String::new();
         let mut merged_marks = Vec::new();
         let mut ends_with_break = None;
 
-        for child in node.children.borrow().iter() {
+        for child in children.iter() {
             let mut child_paragraph = HtmlParagraph::default();
             parse_paragraph(&mut child_paragraph, &child, cx);
 
@@ -1819,6 +1839,29 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    #[test]
+    fn single_text_children_keep_full_utf8_marks_and_link_metadata() {
+        let html = r#"<p><strong>é &amp; 字🦀</strong><a href="/next" title="title">链接</a></p>"#;
+        let document = super::parse(html, &mut NodeContext::default()).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        let [bold, link] = paragraph.children.as_slice() else {
+            panic!("expected the two marked text runs");
+        };
+
+        assert_eq!(bold.text.as_ref(), "é & 字🦀");
+        assert_eq!(bold.marks.len(), 1);
+        assert_eq!(bold.marks[0].0, 0..bold.text.len());
+        assert!(bold.marks[0].1.bold);
+        assert_eq!(link.text.as_ref(), "链接");
+        assert_eq!(link.marks.len(), 1);
+        assert_eq!(link.marks[0].0, 0..link.text.len());
+        let mark = link.marks[0].1.link.as_ref().unwrap();
+        assert_eq!(mark.url.as_ref(), "/next");
+        assert_eq!(mark.title.as_deref(), Some("title"));
     }
 
     #[test]

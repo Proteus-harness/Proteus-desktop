@@ -270,35 +270,64 @@ fn paragraph_rows<'a>(
     fragments: impl IntoIterator<Item = &'a PositionedFragment>,
     bounds: Bounds<Pixels>,
 ) -> ParagraphRows {
-    let rows = fragments.into_iter().filter_map(|fragment| match fragment {
+    let mut extent = None;
+    for fragment in fragments {
+        include_paragraph_fragment(&mut extent, fragment);
+    }
+    paragraph_bounds(extent, bounds)
+}
+
+#[derive(Clone, Copy)]
+struct ParagraphExtent {
+    top: Pixels,
+    bottom: Pixels,
+    first_row_height: Pixels,
+    last_row_height: Pixels,
+}
+
+fn include_paragraph_fragment(extent: &mut Option<ParagraphExtent>, fragment: &PositionedFragment) {
+    let row = match fragment {
         PositionedFragment::Object {
             selection_bounds, ..
         }
         | PositionedFragment::Text {
             selection_bounds, ..
-        } => Some(*selection_bounds),
-        PositionedFragment::Image { .. } => None,
-    });
-    let mut first: Option<Bounds<Pixels>> = None;
-    let mut last: Option<Bounds<Pixels>> = None;
-    for row in rows {
-        if first.is_none_or(|first| row.top() < first.top()) {
-            first = Some(row);
+        } => *selection_bounds,
+        PositionedFragment::Image { .. } => return,
+    };
+    let top = row.top();
+    let bottom = row.bottom();
+    if let Some(extent) = extent {
+        // Keep the first geometry encountered when top or bottom ties.
+        if top < extent.top {
+            extent.top = top;
+            extent.first_row_height = row.size.height;
         }
-        if last.is_none_or(|last| row.bottom() > last.bottom()) {
-            last = Some(row);
+        if bottom > extent.bottom {
+            extent.bottom = bottom;
+            extent.last_row_height = row.size.height;
         }
+    } else {
+        *extent = Some(ParagraphExtent {
+            top,
+            bottom,
+            first_row_height: row.size.height,
+            last_row_height: row.size.height,
+        });
     }
-    let (Some(first), Some(last)) = (first, last) else {
+}
+
+fn paragraph_bounds(extent: Option<ParagraphExtent>, bounds: Bounds<Pixels>) -> ParagraphRows {
+    let Some(extent) = extent else {
         return ParagraphRows::single(bounds);
     };
     ParagraphRows {
         bounds: Bounds::from_corners(
-            point(bounds.left(), bounds.top() + first.top()),
-            point(bounds.right(), bounds.top() + last.bottom()),
+            point(bounds.left(), bounds.top() + extent.top),
+            point(bounds.right(), bounds.top() + extent.bottom),
         ),
-        first_row_height: first.size.height,
-        last_row_height: last.size.height,
+        first_row_height: extent.first_row_height,
+        last_row_height: extent.last_row_height,
     }
 }
 
@@ -324,6 +353,9 @@ fn line_rows_of_fragments(
             InlineFlowItem::Object { .. } | InlineFlowItem::Image { .. } => at += IMAGE_LEN,
         }
     }
+    if breaks.is_empty() {
+        return vec![paragraph_rows(fragments, bounds); fragments.len()];
+    }
     let lines = fragments
         .iter()
         .map(|fragment| {
@@ -339,25 +371,34 @@ fn line_rows_of_fragments(
             breaks.partition_point(|newline| *newline < offset)
         })
         .collect::<Vec<_>>();
-    if breaks.is_empty() {
+    let Some(&first_line) = lines.first() else {
+        return Vec::new();
+    };
+    if lines.iter().all(|&line| line == first_line) {
         return vec![paragraph_rows(fragments, bounds); fragments.len()];
     }
-    let mut rows_of_line = vec![None; breaks.len() + 1];
-    lines
-        .iter()
-        .map(|&line| {
-            *rows_of_line[line].get_or_insert_with(|| {
-                paragraph_rows(
-                    fragments
-                        .iter()
-                        .zip(&lines)
-                        .filter(|(_, other)| **other == line)
-                        .map(|(fragment, _)| fragment),
-                    bounds,
-                )
-            })
-        })
-        .collect()
+
+    // Visit a fragment only for its own hard line. Use only occupied
+    // lines when the text has many empty lines with no geometry at all.
+    if breaks.len() > fragments.len().saturating_mul(8) {
+        let mut extents = std::collections::BTreeMap::new();
+        for (fragment, &line) in fragments.iter().zip(&lines) {
+            include_paragraph_fragment(extents.entry(line).or_default(), fragment);
+        }
+        lines
+            .into_iter()
+            .map(|line| paragraph_bounds(extents[&line], bounds))
+            .collect()
+    } else {
+        let mut extents = vec![None; breaks.len() + 1];
+        for (fragment, &line) in fragments.iter().zip(&lines) {
+            include_paragraph_fragment(&mut extents[line], fragment);
+        }
+        lines
+            .into_iter()
+            .map(|line| paragraph_bounds(extents[line], bounds))
+            .collect()
+    }
 }
 
 enum MeasureItem {
@@ -658,11 +699,7 @@ impl Element for InlineFlow {
         // Native objects consume frame-local elements. They always retain the
         // ordinary measurement path, even when their previous size was equal.
         #[cfg(feature = "gpui-fast")]
-        let can_carry = !inputs
-            .key
-            .items
-            .iter()
-            .any(|item| matches!(item, MeasureItem::Object { .. }));
+        let can_carry = inputs.objects.is_empty();
         let layout_state = InlineFlowLayoutState {
             typography,
             frame_state,
@@ -1365,37 +1402,46 @@ fn prepare_objects(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<Option<MeasuredInlineObject>> {
-    items
+    // Text and images never index the object slots. Their flows need no
+    // slots to retain or clone into the fitted layout.
+    let Some(first) = items
         .iter()
-        .map(|item| match item {
-            MeasureItem::Object {
-                text,
-                id,
-                renderer,
-                style,
-            } => {
-                let style = text_style.clone().highlight(*style);
-                let context = super::InlineRenderContext::new(
-                    style.clone(),
-                    style.font_size.to_pixels(window.rem_size()),
-                    style.line_height_in_pixels(window.rem_size()),
-                    window.rem_size(),
-                );
-                // Must be the id `InlineObject` paints under: GPUI asserts a
-                // stateful child (a plugin's HoverCard) sees the same id path
-                // in request_layout as in prepaint, and the element is laid
-                // out here but painted inside `InlineObject`.
-                Some(window.with_id(("inline-object", *id), |window| {
-                    let element = window
-                        .with_text_style(Some(style.subtract(&Default::default())), |window| {
-                            renderer(&context, window, cx)
-                        });
-                    MeasuredInlineObject::measure(text, element, &style, window, cx)
-                }))
-            }
-            _ => None,
-        })
-        .collect()
+        .position(|item| matches!(item, MeasureItem::Object { .. }))
+    else {
+        return Vec::new();
+    };
+    let mut objects = Vec::with_capacity(items.len());
+    objects.resize_with(first, || None);
+    let measured_suffix = items[first..].iter().map(|item| match item {
+        MeasureItem::Object {
+            text,
+            id,
+            renderer,
+            style,
+        } => {
+            let style = text_style.clone().highlight(*style);
+            let context = super::InlineRenderContext::new(
+                style.clone(),
+                style.font_size.to_pixels(window.rem_size()),
+                style.line_height_in_pixels(window.rem_size()),
+                window.rem_size(),
+            );
+            // Must be the id `InlineObject` paints under: GPUI asserts a
+            // stateful child (a plugin's HoverCard) sees the same id path
+            // in request_layout as in prepaint, and the element is laid
+            // out here but painted inside `InlineObject`.
+            Some(window.with_id(("inline-object", *id), |window| {
+                let element = window
+                    .with_text_style(Some(style.subtract(&Default::default())), |window| {
+                        renderer(&context, window, cx)
+                    });
+                MeasuredInlineObject::measure(text, element, &style, window, cx)
+            }))
+        }
+        _ => None,
+    });
+    objects.extend(measured_suffix);
+    objects
 }
 
 fn layout_flow(
@@ -1464,28 +1510,28 @@ fn layout_measured_flow(
     // `max-width: 100%` narrows an `<img>`; text objects
     // already fit above. The measured sizes stay cached: this makes a
     // per-layout copy, as `fit_text` does for objects.
-    let image_sizes = image_sizes
-        .iter()
-        .map(|image_size| {
-            image_size.map(|mut size| {
-                if let Some(wrap_width) = wrap_width
-                    && size.width > wrap_width
-                {
-                    size.height *= wrap_width / size.width;
-                    size.width = wrap_width;
-                }
-                size
+    let fitted;
+    let image_sizes = if wrap_width.is_none() {
+        // Intrinsic widths do not change the cached sizes.
+        image_sizes
+    } else {
+        fitted = image_sizes
+            .iter()
+            .map(|image_size| {
+                image_size.map(|mut size| {
+                    if let Some(wrap_width) = wrap_width
+                        && size.width > wrap_width
+                    {
+                        size.height *= wrap_width / size.width;
+                        size.width = wrap_width;
+                    }
+                    size
+                })
             })
-        })
-        .collect::<Vec<_>>();
-    let line_ranges = line_ranges(
-        &flow,
-        &image_sizes,
-        &objects,
-        text_style,
-        wrap_width,
-        window,
-    );
+            .collect::<Vec<_>>();
+        fitted.as_slice()
+    };
+    let line_ranges = line_ranges(&flow, image_sizes, &objects, text_style, wrap_width, window);
     let mut fragments = Vec::new();
     let mut lines = Vec::with_capacity(line_ranges.len());
     let mut empty_lines = Vec::new();
@@ -2307,6 +2353,9 @@ impl<'a> WrapFragments<'a> {
     /// found over the text the wrapper sees: an element counts as letters,
     /// which keep it attached to the words next to it.
     fn break_opportunities(&self) -> Vec<usize> {
+        if self.len == 0 {
+            return Vec::new();
+        }
         let mut text = String::with_capacity(self.len);
         for (ix, fragment) in self.fragments.iter().enumerate() {
             match *fragment {
@@ -2318,13 +2367,25 @@ impl<'a> WrapFragments<'a> {
                 }
             }
         }
-        let ends: Vec<usize> = text
-            .grapheme_indices(true)
-            .map(|(ix, grapheme)| ix + grapheme.len())
-            .collect();
+        // Both iterators move forward in byte order. Only advance the
+        // graphemes as far as the next candidate break, rather than storing
+        // every end and searching that vector once per opportunity.
+        let mut graphemes = text.grapheme_indices(true);
+        let mut grapheme_end = 0;
         unicode_linebreak::linebreaks(&text)
             .map(|(ix, _)| ix)
-            .filter(|&ix| ix < text.len() && ends.binary_search(&ix).is_ok())
+            .filter(|&ix| {
+                if ix == 0 || ix >= text.len() {
+                    return false;
+                }
+                while grapheme_end < ix {
+                    let Some((start, grapheme)) = graphemes.next() else {
+                        return false;
+                    };
+                    grapheme_end = start + grapheme.len();
+                }
+                grapheme_end == ix
+            })
             .collect()
     }
 
@@ -2939,6 +3000,22 @@ mod carried_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn break_opportunities_keep_cluster_and_element_boundaries() {
+        let fragments = vec![
+            WrapLineFragment::text("a cafe"),
+            WrapLineFragment::text("\u{301} "),
+            WrapLineFragment::element(px(5.), 3),
+            WrapLineFragment::text("word\r"),
+            WrapLineFragment::text("\nnext 👩🏽‍"),
+            WrapLineFragment::text("💻 !"),
+        ];
+        let mut line = WrapFragments::new(fragments);
+        assert_eq!(line.break_opportunities(), [2, 9, 18, 23]);
+        line.start_line(2);
+        assert_eq!(line.break_opportunities(), [2, 9, 18, 23]);
+    }
+
     #[test]
     fn hanging_len_ignores_a_break_inside_a_character() {
         let items = [MeasureItem::Text {

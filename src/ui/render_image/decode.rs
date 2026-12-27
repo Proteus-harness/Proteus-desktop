@@ -1,7 +1,7 @@
 //! Thumbnail preparation follows Zed's native image pipeline:
 //! crates/language_model/src/request.rs. Apply orientation before resizing;
 //! unlike model attachments, previews never retain encoded/full-size sources.
-use std::io::Cursor;
+use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
@@ -188,6 +188,53 @@ pub(super) fn large(bytes: Vec<u8>) -> Result<Preview> {
     decode(bytes, 4096)
 }
 
+/// The pinned JPEG decoder reads the entire input into a new empty Vec
+/// before parsing its headers. This owned, single-use reader can give it
+/// that allocation instead. It may seek until ownership has been handed off.
+struct OwnedJpeg(Cursor<Vec<u8>>);
+
+impl Read for OwnedJpeg {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.0.read(bytes)
+    }
+
+    fn read_to_end(&mut self, output: &mut Vec<u8>) -> io::Result<usize> {
+        if self.0.position() == 0 && output.capacity() == 0 {
+            *output = std::mem::take(self.0.get_mut());
+            // Body readers may leave geometric spare capacity. Do not
+            // carry it into the pixel decode.
+            output.shrink_to_fit();
+            self.0.set_position(output.len() as u64);
+            Ok(output.len())
+        } else {
+            self.0.read_to_end(output)
+        }
+    }
+}
+
+impl BufRead for OwnedJpeg {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.0.fill_buf()
+    }
+
+    fn consume(&mut self, count: usize) {
+        self.0.consume(count);
+    }
+}
+
+impl Seek for OwnedJpeg {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        if self.0.get_ref().is_empty() && self.0.position() != 0 {
+            // There is no rewind after the decoder has taken the input.
+            if matches!(position, SeekFrom::Current(0)) {
+                return Ok(self.0.position());
+            }
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.0.seek(position)
+    }
+}
+
 fn decode(bytes: Vec<u8>, edge: u32) -> Result<Preview> {
     let format = image::guess_format(&bytes)?;
     if !matches!(
@@ -210,6 +257,12 @@ fn decode(bytes: Vec<u8>, edge: u32) -> Result<Preview> {
             } else {
                 still(decoder, edge)?
             }
+        }
+        ImageFormat::Jpeg if bytes.len() >= 64 * 1024 => {
+            // Keep the same reader/decoder limits and orientation path.
+            let mut reader = ImageReader::with_format(OwnedJpeg(Cursor::new(bytes)), format);
+            reader.limits(limits());
+            still(reader.into_decoder()?, edge)?
         }
         _ => {
             // PNG and JPEG decoders can release their encoded input as

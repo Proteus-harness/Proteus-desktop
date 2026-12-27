@@ -250,3 +250,42 @@ fn local_thumbnail_metadata_does_not_decode_pixels_or_require_a_valid_header() {
     assert_eq!(aspect(b"\x89PNG\r\n\x1a\n"), None);
     assert_eq!(oriented_size(40, 90, Orientation::Rotate90), (90, 40));
 }
+
+#[test]
+fn owned_jpeg_input_moves_the_exact_allocation_and_cannot_rewind_afterward() {
+    let source = vec![1u8; 100_000];
+    let original = source.as_ptr();
+    let mut reader = OwnedJpeg(Cursor::new(source));
+    let mut decoded_input = Vec::new();
+    assert_eq!(reader.read_to_end(&mut decoded_input).unwrap(), 100_000);
+    assert_eq!(decoded_input.as_ptr(), original);
+    assert_eq!(reader.stream_position().unwrap(), 100_000);
+    assert!(reader.fill_buf().unwrap().is_empty());
+    assert_eq!(
+        reader.seek(SeekFrom::Start(0)).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn partial_reads_and_nonempty_destinations_keep_normal_cursor_behavior() {
+    let mut reader = OwnedJpeg(Cursor::new(vec![1, 2, 3, 4]));
+    assert_eq!(reader.seek(SeekFrom::Start(1)).unwrap(), 1);
+    let mut output = vec![0];
+    assert_eq!(reader.read_to_end(&mut output).unwrap(), 3);
+    assert_eq!(output, [0, 2, 3, 4]);
+    assert_eq!(reader.seek(SeekFrom::Start(0)).unwrap(), 0);
+    assert_eq!(reader.fill_buf().unwrap(), [1, 2, 3, 4]);
+}
+
+#[test]
+fn owned_jpeg_input_does_not_hold_spare_capacity_into_decode() {
+    let mut source = Vec::with_capacity(400_000);
+    source.extend(std::iter::repeat_n(7u8, 90_000));
+    let spare = source.capacity();
+    let mut input = OwnedJpeg(Cursor::new(source));
+    let mut output = Vec::new();
+    assert_eq!(input.read_to_end(&mut output).unwrap(), 90_000);
+    assert!(output.capacity() < spare);
+    assert!(output.iter().all(|&byte| byte == 7));
+}

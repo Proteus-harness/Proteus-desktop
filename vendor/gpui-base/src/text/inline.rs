@@ -2215,54 +2215,81 @@ fn glyph_boxes(text_layout: &TextLayout, align: TextAlign, align_width: Pixels) 
     let mut line_start = 0;
     for line in text_layout.line_layouts() {
         let layout = &line.unwrapped_layout;
-        let glyphs = layout
-            .runs
-            .iter()
-            .flat_map(|run| run.glyphs.iter())
-            .collect::<Vec<_>>();
-        // Each row starts at a wrap boundary glyph, and ends where the next
-        // row starts, or at the end of the line.
-        let run_offsets = layout
-            .runs
-            .iter()
-            .scan(0, |offset, run| {
-                let start = *offset;
-                *offset += run.glyphs.len();
-                Some(start)
-            })
-            .collect::<Vec<_>>();
-        let row_starts = line
+        let row_ends = line
             .wrap_boundaries
             .iter()
-            .map(|boundary| run_offsets[boundary.run_ix] + boundary.glyph_ix)
-            .collect::<Vec<_>>();
+            .map(|boundary| (boundary.run_ix, boundary.glyph_ix))
+            .chain([(layout.runs.len(), 0)]);
+        // Walking short slices avoids flattening typical paragraphs. Many
+        // small style runs benefit from a contiguous cursor instead.
+        let flattened = (layout.runs.len() > 32).then(|| {
+            let mut offsets = Vec::with_capacity(layout.runs.len() + 1);
+            offsets.push(0);
+            for run in &layout.runs {
+                offsets.push(offsets.last().unwrap() + run.glyphs.len());
+            }
+            let mut glyphs: Vec<&gpui::ShapedGlyph> = Vec::with_capacity(*offsets.last().unwrap());
+            glyphs.extend(layout.runs.iter().flat_map(|run| &run.glyphs));
+            (glyphs, offsets)
+        });
         let line_boxes = boxes.len();
-        let mut from = 0;
-        for (row_in_line, to) in row_starts.iter().copied().chain([glyphs.len()]).enumerate() {
-            let start_x = if row_in_line == 0 {
-                Pixels::ZERO
-            } else {
-                glyphs[from].position.x
-            };
-            let end_x = glyphs
-                .get(to)
-                .map_or(layout.width, |glyph| glyph.position.x);
+        let (mut from_run, mut from_glyph) = (0, 0);
+        let mut start_x = Pixels::ZERO;
+        for (row_in_line, (to_run, to_glyph)) in row_ends.enumerate() {
+            let end_x = layout
+                .runs
+                .get(to_run)
+                .map_or(layout.width, |run| run.glyphs[to_glyph].position.x);
             let shift = aligned_row_left(align, align_width, end_x - start_x) - start_x;
-            for ix in from..to {
-                let glyph = glyphs[ix];
-                let right = if ix + 1 < to {
-                    glyphs[ix + 1].position.x
-                } else {
-                    end_x
-                };
+            // Wrap boundaries already address glyphs in paint order. Visit
+            // the part of each run inside the row without flattening the
+            // runs or collecting row offsets.
+            let mut emit = |glyph: &gpui::ShapedGlyph, right| {
                 boxes.push(GlyphBox {
                     text: line_start + glyph.index..line_start + glyph.index,
                     row: row + row_in_line,
                     left: shift + glyph.position.x,
                     right: shift + right,
                 });
+            };
+            if let Some((glyphs, offsets)) = &flattened {
+                let from = offsets[from_run] + from_glyph;
+                let to = offsets[to_run] + to_glyph;
+                for ix in from..to {
+                    let right = if ix + 1 < to {
+                        glyphs[ix + 1].position.x
+                    } else {
+                        end_x
+                    };
+                    emit(glyphs[ix], right);
+                }
+            } else {
+                let run_end = to_run + usize::from(to_glyph > 0);
+                let mut previous = None;
+                for (offset, run) in layout.runs[from_run..run_end].iter().enumerate() {
+                    let start = if offset == 0 { from_glyph } else { 0 };
+                    let end = if from_run + offset == to_run {
+                        to_glyph
+                    } else {
+                        run.glyphs.len()
+                    };
+                    let glyphs = &run.glyphs[start..end];
+                    if let [first, ..] = glyphs {
+                        if let Some(last) = previous {
+                            emit(last, first.position.x);
+                        }
+                        for [glyph, next] in glyphs.array_windows() {
+                            emit(glyph, next.position.x);
+                        }
+                        previous = glyphs.last();
+                    }
+                }
+                if let Some(last) = previous {
+                    emit(last, end_x);
+                }
             }
-            from = to;
+            (from_run, from_glyph) = (to_run, to_glyph);
+            start_x = end_x;
         }
 
         // A glyph draws its text up to where the next glyph's text starts.

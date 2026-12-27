@@ -425,6 +425,30 @@ fn expanded_known_path_list_is_bounded_and_keeps_filename_boundaries() {
 }
 
 #[test]
+fn ascii_path_limits_and_first_escaped_byte_keep_the_same_quoting() {
+    let prefix = "x".repeat(160);
+    let need_escape = format!("{}\n tail", "a".repeat(159));
+    let args = json!({"paths": [
+        format!("{prefix}文字"),
+        need_escape,
+        "folder with spaces/a'b.rs",
+    ]});
+    assert_eq!(
+        path_list_preview("read_many_files", &args),
+        Some(format!(
+            "\"{prefix}\"…\n\"{}\\n\"…\n\"folder with spaces/a'b.rs\"",
+            "a".repeat(159)
+        ))
+    );
+
+    let prefix = "y".repeat(94);
+    let args = json!({"paths": vec![format!("{prefix}語"); 20]});
+    let preview = path_list_preview("read_many_files", &args).unwrap();
+    assert_eq!(preview.lines().count(), 20);
+    assert!(preview.lines().all(|line| line == format!("\"{prefix}\"…")));
+}
+
+#[test]
 fn array_subjects_keep_blank_and_delayed_unicode_semantics() {
     use serde_json::json;
     let long_prefix = "\u{2002}".repeat(65);
