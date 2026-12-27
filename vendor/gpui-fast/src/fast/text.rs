@@ -843,7 +843,7 @@ impl LineShaping {
         layout
     }
 
-    fn shape_line_uncached(
+    pub(crate) fn shape_line_uncached(
         &self,
         platform_text_system: &dyn PlatformTextSystem,
         text: &str,

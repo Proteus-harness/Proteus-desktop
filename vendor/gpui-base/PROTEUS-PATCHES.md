@@ -277,3 +277,9 @@ the cap cannot get shorter either. These measurements leave the wrap map
 alone. Prepaint checks the map against the actual width, even if the field
 has not moved since the last frame. Test `capped_auto_grow_keeps_the_real_wrap_map_across_flex_probes`
 together with first-frame height, resizing and scroll at fractional scale.
+
+When wrapping plain text on Fast, the short-lived measuring text system
+uses `layout_line_for_measurement`. Widths already have a bounded cache;
+keeping each shaped prefix too made peak memory scale with all those glyphs.
+Styled probes, inline objects and the non-Fast backend retain their normal
+layout paths. Compare the **peak during** a large paste, not only idle RAM.

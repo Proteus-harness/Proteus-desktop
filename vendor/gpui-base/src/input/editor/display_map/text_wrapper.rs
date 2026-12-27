@@ -1070,19 +1070,21 @@ impl TextWrapper {
         let wrapping_indent = self.wrapping_indent;
         let tab_stop = tab_stop_width(&text_system, &font, font_size, self.tab_size);
         let layout = |text: &str| {
-            text_system.layout_line(
-                text,
-                font_size,
-                &[gpui::TextRun {
-                    len: text.len(),
-                    font: font.clone(),
-                    color: gpui::black(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            )
+            let runs = [gpui::TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }];
+            // This private text system can measure thousands of prefixes in one
+            // pass. Keep their scalar widths, not a second cache of shaped glyphs.
+            #[cfg(feature = "gpui-fast")]
+            let line = text_system.layout_line_for_measurement(text, font_size, &runs);
+            #[cfg(not(feature = "gpui-fast"))]
+            let line = text_system.layout_line(text, font_size, &runs, None);
+            line
         };
         let shaped = |text: &str| expanded_width(&layout(text), text, tab_stop);
         // `text` starts at buffer offset `start` and is drawn in `spans` where they cover it.

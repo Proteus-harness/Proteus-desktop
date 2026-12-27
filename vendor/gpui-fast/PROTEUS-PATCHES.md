@@ -179,3 +179,12 @@ Finishing a nested recording lends the claimed key slice to the caller before
 clearing the outermost log. Only a failed splice needs a rollback copy. A
 retained prepaint keeps its keys in a single shared slice, which a later
 splice can reuse only if the key sequence, including duplicates, still matches.
+
+# One-off line measurements
+
+`WindowTextSystem::layout_line_for_measurement` shapes an unforced line using
+the same font runs and platform shaper as `layout_line`, including the usual
+shaping counters. It returns an owned layout without inserting it into the
+frame, replay or recent-shapes caches. Use it when a caller already caches
+scalar results for many different substrings, not for drawing or repeated
+queries for the same layout.

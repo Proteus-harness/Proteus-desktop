@@ -1047,6 +1047,26 @@ impl WindowTextSystem {
         layout
     }
 
+    /// Shape a one-off measurement without keeping the input or its glyphs
+    /// in a frame cache. For repeated layout or painting use [`Self::layout_line`].
+    pub fn layout_line_for_measurement(
+        &self,
+        text: &str,
+        font_size: Pixels,
+        runs: &[TextRun],
+    ) -> LineLayout {
+        let font_runs = self.font_runs(runs);
+        let cache = &self.line_layout_cache;
+        let layout = cache.shaping.shape_line_uncached(
+            &*cache.platform_text_system,
+            text,
+            font_size,
+            &font_runs,
+        );
+        self.font_runs_buffer.set(font_runs);
+        layout
+    }
+
     fn font_runs(&self, runs: &[TextRun]) -> Vec<FontRun> {
         let mut last_run = None::<&TextRun>;
         let mut font_runs = self.font_runs_buffer.take();

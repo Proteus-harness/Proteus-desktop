@@ -1110,6 +1110,43 @@ mod tests {
     use crate::{GlyphId, NoopTextSystem, TextRun, TextSystem, WindowTextSystem, font};
 
     #[test]
+    fn measuring_prefixes_neither_retains_glyphs_nor_evicts_painted_lines() {
+        let system =
+            WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new()))));
+        let run = |text: &str| TextRun {
+            len: text.len(),
+            font: font("Lilex"),
+            ..Default::default()
+        };
+        let painted = || system.layout_line("painted", px(14.), &[run("painted")], None);
+        let saved = painted();
+        let text = "a\tПривет e\u{301} 🦀";
+        let runs = [run("a\t"), run(&text[2..])];
+        let before = system.shaping_stats().0;
+        let measured = system.layout_line_for_measurement(text, px(14.), &runs);
+        let _ = system.layout_line_for_measurement(text, px(14.), &runs);
+        // No replay list entries and not answered from the recent-shapes cache.
+        assert_eq!(system.shaping_stats().0, before + 2);
+        assert!(Arc::ptr_eq(&saved, &painted()));
+        {
+            let state = system.line_layout_cache.state.borrow();
+            assert_eq!(state.current_frame.lines.len(), 1);
+            assert_eq!(state.current_frame.used_lines.len(), 1);
+        }
+        let expected = system.layout_line(text, px(14.), &runs, None);
+        assert_eq!(measured.len, expected.len);
+        assert_eq!(measured.width, expected.width);
+        assert_eq!(measured.runs.len(), expected.runs.len());
+        for (a, b) in measured.runs.iter().zip(&expected.runs) {
+            assert_eq!(a.font_id, b.font_id);
+            assert_eq!(a.glyphs.len(), b.glyphs.len());
+            for (g, h) in a.glyphs.iter().zip(&b.glyphs) {
+                assert_eq!((g.id, g.index, g.position), (h.id, h.index, h.position));
+            }
+        }
+    }
+
+    #[test]
     fn shape_line_shares_its_text_with_the_layout_cache() {
         let text_system =
             WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new()))));
