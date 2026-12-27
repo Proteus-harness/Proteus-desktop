@@ -393,6 +393,68 @@ fn record_with(
     result
 }
 
+const SCENE_ARRAYS: usize = 6;
+const PATH_ARRAYS: usize = 3;
+
+struct InstanceArray<'a> {
+    data: &'a [u8],
+    offset: u64,
+    /// Absolute instance index for texture transport. Storage binds at `offset`.
+    first: u32,
+}
+
+/// Keep a single scene's descriptors inline. Extra layers and clip scopes
+/// share one allocation, sized once for the whole frame. No instance bytes
+/// are owned here: the slices point straight into the scenes and path data.
+struct UploadPlan<'a> {
+    arrays: SmallVec<[InstanceArray<'a>; SCENE_ARRAYS + PATH_ARRAYS]>,
+    end: u64,
+    alignment: u64,
+    texture: bool,
+}
+
+impl<'a> UploadPlan<'a> {
+    fn new(scenes: usize, alignment: u64, texture: bool) -> Self {
+        Self {
+            arrays: SmallVec::with_capacity(scenes * SCENE_ARRAYS + PATH_ARRAYS),
+            end: 0,
+            alignment,
+            texture,
+        }
+    }
+
+    /// # Safety
+    /// `T` must have the shader's non-zero stride and contain only initialized
+    /// bytes, including any padding, as required for the upload itself.
+    unsafe fn push<T>(&mut self, instances: &'a [T]) {
+        let data = unsafe {
+            std::slice::from_raw_parts(
+                instances.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(instances),
+            )
+        };
+        let (offset, first) = if self.texture {
+            let stride = size_of::<T>() as u64;
+            let offset = self
+                .end
+                .next_multiple_of(common_multiple(self.alignment, stride));
+            (offset, (offset / stride) as u32)
+        } else {
+            (self.end.next_multiple_of(self.alignment), 0)
+        };
+        // Empty arrays still reserve the minimum non-zero binding.
+        self.end = offset + binding_size(data);
+        if self.texture {
+            self.end = self.end.next_multiple_of(16);
+        }
+        self.arrays.push(InstanceArray {
+            data,
+            offset,
+            first,
+        });
+    }
+}
+
 /// Writes every scene's instance data, and the frame's paths. Storage arrays
 /// share one staging buffer; WebGL arrays start on both a texel boundary and
 /// a whole record, so its shaders can index them absolutely through the
@@ -405,71 +467,39 @@ fn upload(
     curves: &[PathCurve],
     tiles: &[PathTile],
 ) -> Result<(Vec<SceneUpload>, PathUpload)> {
-    const SCENE_ARRAYS: usize = 6;
-    let mut arrays: Vec<&[u8]> = Vec::with_capacity(scenes.len() * SCENE_ARRAYS + 3);
+    let alignment = host.instance_data_alignment();
+    let texture = matches!(host.target()?.instance_data, InstanceSource::Texture(_));
+    let mut plan = UploadPlan::new(scenes.len(), alignment, texture);
     // SAFETY: the primitives and path records are `#[repr(C)]` plain data, as
     // upstream's `write_instance_binding` relies on too.
     unsafe {
         for planned in scenes {
             let scene = planned.scene;
-            arrays.extend([
-                bytes_of(&scene.quads),
-                bytes_of(&scene.shadows),
-                bytes_of(&scene.underlines),
-                bytes_of(&scene.monochrome_sprites),
-                bytes_of(&scene.subpixel_sprites),
-                bytes_of(&scene.polychrome_sprites),
-            ]);
+            plan.push(&scene.quads);
+            plan.push(&scene.shadows);
+            plan.push(&scene.underlines);
+            plan.push(&scene.monochrome_sprites);
+            plan.push(&scene.subpixel_sprites);
+            plan.push(&scene.polychrome_sprites);
         }
-        arrays.extend([bytes_of(paints), bytes_of(curves), bytes_of(tiles)]);
+        plan.push(paints);
+        plan.push(curves);
+        plan.push(tiles);
     }
-
-    let alignment = host.instance_data_alignment();
-    let texture_transport = matches!(host.target()?.instance_data, InstanceSource::Texture(_));
-    let mut strides = [
-        size_of::<gpui::Quad>(),
-        size_of::<gpui::Shadow>(),
-        size_of::<gpui::Underline>(),
-        size_of::<gpui::MonochromeSprite>(),
-        size_of::<gpui::SubpixelSprite>(),
-        size_of::<gpui::PolychromeSprite>(),
-    ]
-    .repeat(scenes.len());
-    strides.extend([
-        size_of::<PathPaint>(),
-        size_of::<PathCurve>(),
-        size_of::<PathTile>(),
-    ]);
-    let mut offsets = Vec::with_capacity(arrays.len());
-    let mut end = 0u64;
-    for (data, &stride) in arrays.iter().zip(&strides) {
-        let alignment = if texture_transport {
-            common_multiple(alignment, stride as u64)
-        } else {
-            alignment
-        };
-        let offset = end.next_multiple_of(alignment);
-        offsets.push(offset);
-        // wgpu rejects zero-sized bindings, so empty arrays still reserve the
-        // 16-byte minimum.
-        end = offset + binding_size(data);
-        if texture_transport {
-            end = end.next_multiple_of(16);
-        }
-    }
-    let end = end.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+    let arrays = plan.arrays.as_slice();
+    let end = plan.end.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
     host.reserve_instance_data(end)?;
 
     let target = host.target()?;
     if let InstanceSource::Storage(buffer) = target.instance_data
-        && arrays.iter().any(|data| !data.is_empty())
+        && arrays.iter().any(|array| !array.data.is_empty())
     {
         let size = wgpu::BufferSize::new(end).context("empty instance upload")?;
         let mut view = target
             .queue
             .write_buffer_with(buffer, 0, size)
             .context("instance upload rejected")?;
-        for (&offset, data) in offsets.iter().zip(&arrays) {
+        for &InstanceArray { offset, data, .. } in arrays {
             if !data.is_empty() {
                 let offset = offset as usize;
                 view.slice(offset..offset + data.len())
@@ -479,7 +509,7 @@ fn upload(
     }
 
     let texture_binding = if let InstanceSource::Texture(view) = target.instance_data {
-        for (&offset, data) in offsets.iter().zip(&arrays) {
+        for &InstanceArray { offset, data, .. } in arrays {
             if !data.is_empty() {
                 host.write_instance_texture(offset, data);
             }
@@ -495,16 +525,11 @@ fn upload(
     } else {
         None
     };
-    let first = |index: usize| match texture_transport {
-        true => (offsets[index] / strides[index] as u64) as u32,
-        false => 0,
-    };
-
     let bind = |index: usize, label: &str| {
         if let Some(group) = &texture_binding {
             return InstanceBinding {
                 group: group.clone(),
-                first: first(index),
+                first: arrays[index].first,
             };
         }
         let InstanceSource::Storage(buffer) = target.instance_data else {
@@ -516,8 +541,8 @@ fn upload(
                 &target.bind_group_layouts.instances,
                 label,
                 buffer,
-                offsets[index],
-                binding_size(arrays[index]),
+                arrays[index].offset,
+                binding_size(arrays[index].data),
             ),
             first: 0,
         }
@@ -558,8 +583,8 @@ fn upload(
                     binding,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer,
-                        offset: offsets[index],
-                        size: wgpu::BufferSize::new(binding_size(arrays[index])),
+                        offset: arrays[index].offset,
+                        size: wgpu::BufferSize::new(binding_size(arrays[index].data)),
                     }),
                 };
                 target.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -576,9 +601,9 @@ fn upload(
     });
     let paths = PathUpload {
         group: path_group,
-        tiles_first: first(tile_index),
-        paint_base: first(paint_index),
-        curve_base: first(curve_index),
+        tiles_first: arrays[tile_index].first,
+        paint_base: arrays[paint_index].first,
+        curve_base: arrays[curve_index].first,
     };
     Ok((uploads, paths))
 }
@@ -593,15 +618,6 @@ fn common_multiple(left: u64, right: u64) -> u64 {
         (a, b) = (b, a % b);
     }
     left / a * right
-}
-
-unsafe fn bytes_of<T>(instances: &[T]) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(
-            instances.as_ptr() as *const u8,
-            std::mem::size_of_val(instances),
-        )
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

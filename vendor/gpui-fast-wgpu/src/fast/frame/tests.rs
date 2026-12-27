@@ -8,6 +8,43 @@ use gpui::{
 
 use crate::WgpuHeadlessRenderer;
 
+#[test]
+fn upload_descriptors_stay_inline_for_one_scene_and_borrow_instance_bytes() {
+    for scenes in [1, 2, 17] {
+        let data = [1u32; 8];
+        let mut plan = super::UploadPlan::new(scenes, 256, false);
+        let capacity = plan.arrays.capacity();
+        for _ in 0..(scenes * super::SCENE_ARRAYS + super::PATH_ARRAYS) {
+            // SAFETY: initialized u32s have no padding.
+            unsafe { plan.push(&data) };
+        }
+        assert_eq!(plan.arrays.spilled(), scenes > 1);
+        assert_eq!(plan.arrays.capacity(), capacity);
+        for (i, array) in plan.arrays.iter().enumerate() {
+            assert_eq!(array.data.as_ptr(), data.as_ptr().cast::<u8>());
+            assert_eq!(array.offset, i as u64 * 256);
+            assert_eq!(array.first, 0);
+        }
+    }
+}
+
+#[test]
+fn empty_bindings_and_mixed_strides_keep_texture_indices_absolute() {
+    let mut plan = super::UploadPlan::new(1, 16, true);
+    // SAFETY: all records are initialized arrays of u32s with no padding.
+    unsafe {
+        plan.push::<[u32; 4]>(&[]);
+        plan.push(&[[0u32; 3]; 2]);
+        plan.push(&[[0u32; 4]; 1]);
+    }
+    // The empty array reserves 16 bytes. The next array must start at a
+    // multiple of both 12 and 16, and its 24 bytes finish in the 5th texel.
+    assert_eq!(plan.arrays[0].offset, 0);
+    assert_eq!((plan.arrays[1].offset, plan.arrays[1].first), (48, 4));
+    assert_eq!((plan.arrays[2].offset, plan.arrays[2].first), (80, 5));
+    assert_eq!(plan.end, 96);
+}
+
 const RED: u32 = 0xff0000ff;
 const BLUE: u32 = 0x0000ffff;
 
