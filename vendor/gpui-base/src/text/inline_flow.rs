@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ops::Range,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{Arc, Mutex},
 };
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -109,7 +109,9 @@ type FlowLayoutSink = Rc<RefCell<Option<Rc<InlineFlowLayout>>>>;
 struct FlowMeasureInputs {
     key: Rc<FlowLayoutKey>,
     objects: Vec<Option<MeasuredInlineObject>>,
-    frame_state: Rc<RefCell<InlineFlowFrameState>>,
+    // A list can keep this measurement long after the paragraph disappeared.
+    // Only the element state and a live layout request own the width cache.
+    frame_state: Weak<RefCell<InlineFlowFrameState>>,
     current: RefCell<FlowLayoutSink>,
 }
 
@@ -550,8 +552,7 @@ fn adopt_flow_measurement(
     let Some(previous) = previous.downcast_ref::<Rc<FlowMeasureInputs>>() else {
         return MeasuredLayoutAdoption::No;
     };
-    if !Rc::ptr_eq(&inputs.frame_state, &previous.frame_state) || !inputs.key.matches(&previous.key)
-    {
+    if !inputs.frame_state.ptr_eq(&previous.frame_state) || !inputs.key.matches(&previous.key) {
         return MeasuredLayoutAdoption::No;
     }
     let Some(layout) = previous.current.borrow().borrow().clone() else {
@@ -590,14 +591,19 @@ fn measure_flow(
     } else {
         None
     };
-    let mut state = inputs.frame_state.borrow_mut();
+    // An old layout node may still need a size. Its captured inputs remain
+    // valid, but there is no longer an element whose cache it could populate.
+    let owner = inputs.frame_state.upgrade();
+    let mut cache = owner.as_ref().map(|state| state.borrow_mut());
     // Deferred callbacks may run after another leaf requested the same
     // fallback id (notably spanless HTML). Keep this request's captured inputs.
-    state.set_key(key.clone());
-    if let Some(layout) = state.layout_at(wrap_width) {
-        let size = layout.size;
-        *inputs.current.borrow().borrow_mut() = Some(layout);
-        return size;
+    if let Some(state) = &mut cache {
+        state.set_key(key.clone());
+        if let Some(layout) = state.layout_at(wrap_width) {
+            let size = layout.size;
+            *inputs.current.borrow().borrow_mut() = Some(layout);
+            return size;
+        }
     }
     let layout = window.with_rem_size(Some(typography.rem_size), |window| {
         window.with_text_style(
@@ -616,9 +622,11 @@ fn measure_flow(
         )
     });
     let size = layout.size;
-    let layout = Rc::new(layout);
-    *inputs.current.borrow().borrow_mut() = Some(layout.clone());
-    state.push_layout(layout);
+    if let Some(mut state) = cache {
+        let layout = Rc::new(layout);
+        *inputs.current.borrow().borrow_mut() = Some(layout.clone());
+        state.push_layout(layout);
+    }
     size
 }
 
@@ -693,7 +701,7 @@ impl Element for InlineFlow {
         let inputs = Rc::new(FlowMeasureInputs {
             key,
             objects,
-            frame_state: frame_state.clone(),
+            frame_state: Rc::downgrade(&frame_state),
             current: RefCell::new(current.clone()),
         });
         // Native objects consume frame-local elements. They always retain the

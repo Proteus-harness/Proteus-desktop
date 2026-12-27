@@ -119,7 +119,7 @@ struct Record {
     geometry: Geometry,
     frame_owner: usize,
     sink: usize,
-    carried: bool,
+    carried: Option<Rc<FlowMeasureInputs>>,
     clipped: Vec<Range<usize>>,
     recording_row: bool,
 }
@@ -223,7 +223,7 @@ impl Element for Observed {
             },
             frame_owner: Rc::as_ptr(&state.frame_state) as usize,
             sink: Rc::as_ptr(&state.current) as usize,
-            carried: state.carried.is_some(),
+            carried: state.carried.clone(),
             recording_row: window.retained_list_row_region().is_some(),
             clipped: painted
                 .iter()
@@ -495,6 +495,75 @@ fn retained_inline_flow_records_hidden_fragments_and_their_link_targets() {
 }
 
 #[test]
+fn a_lingering_measurement_does_not_own_the_retired_flow_cache() {
+    let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
+    app.update(crate::init);
+    let specs = [Spec::new(&PARAGRAPH.repeat(6), 220.)];
+    let mut window = open(&mut app, &specs, false);
+    let expected = draw(&mut window);
+    // Keep the callback inputs alive after the element goes away, just as
+    // the list does while waiting for a scrolled-out row to return.
+    let retained = window.read(|view, _| view.records.borrow()[0].carried.clone().unwrap());
+    let owner = &retained.frame_state;
+    assert!(!owner.upgrade().unwrap().borrow().layouts.is_empty());
+    // A Taffy probe of the old node must still return a real size, even at a
+    // width that isn't cached and even when no element will paint the result.
+    struct LateQuery(Rc<FlowMeasureInputs>, Rc<Cell<Size<Pixels>>>);
+    impl Render for LateQuery {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let inputs = self.0.clone();
+            let result = self.1.clone();
+            canvas(
+                move |_, window, cx| {
+                    result.set(measure_flow(
+                        &inputs,
+                        size(Some(px(143.)), None),
+                        size(
+                            AvailableSpace::Definite(px(143.)),
+                            AvailableSpace::MinContent,
+                        ),
+                        window,
+                        cx,
+                    ));
+                },
+                |_, _, _, _| {},
+            )
+            .size_full()
+        }
+    }
+    let query = |app: &mut TestApp| {
+        let result = Rc::new(Cell::new(Size::default()));
+        let mut probe = app.open_window(|_, _| LateQuery(retained.clone(), result.clone()));
+        probe.draw();
+        result.get()
+    };
+    let before = query(&mut app);
+    assert!(before.height > Pixels::ZERO);
+    window.update(|view, _, cx| {
+        view.specs.clear();
+        cx.notify();
+    });
+    for _ in 0..3 {
+        assert!(draw(&mut window).is_empty());
+    }
+    assert!(owner.upgrade().is_none(), "retired flow cache still pinned");
+    assert_eq!(query(&mut app), before);
+    window.update(|view, _, cx| {
+        view.specs = specs.to_vec();
+        cx.notify();
+    });
+    assert_eq!(draw(&mut window), expected);
+    window.read(|view, _| {
+        let records = view.records.borrow();
+        let fresh = records[0].carried.as_ref().unwrap();
+        assert!(matches!(
+            adopt_flow_measurement(fresh, &retained),
+            gpui::MeasuredLayoutAdoption::No
+        ));
+    });
+}
+
+#[test]
 fn four_width_history_and_resize_back_keep_unchanged_flow_work_zero() {
     let mut app = TestApp::with_text_system(Arc::new(WideMonoTextSystem));
     app.update(crate::init);
@@ -666,7 +735,7 @@ fn native_objects_still_rebuild_and_paint_the_current_frame_element() {
         assert_eq!(actual, fresh(&mut app, &[spec.clone()], false, 1.));
         window.update(|view, window, _| {
             assert!(
-                !view.records.borrow()[0].carried,
+                view.records.borrow()[0].carried.is_none(),
                 "native objects never opt in"
             );
             let background: gpui::Background = gpui::rgb(0x2468ab).into();

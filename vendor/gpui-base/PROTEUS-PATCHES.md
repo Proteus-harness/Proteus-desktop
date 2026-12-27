@@ -236,7 +236,7 @@ typography/rem size, scale factor, and font-database generation. The last
 immutable layout is copied into the current element's sink; the retained
 closure is redirected to that sink. Aliases keep independent outputs. A
 width revisit answered from Taffy's cache restores paint data at the placed
-width using the same measurement helper and bounded three-width cache.
+width using the same measurement helper and bounded six-width cache.
 Flows with images adopt the geometry but rebind the current callback, so a
 same-size source replacement does not retain the old image or custom loader.
 
@@ -246,6 +246,13 @@ objects keep the ordinary callback path: their frame-local elements must be
 created and consumed in the current frame. Intrinsic image sizes are measured
 before adoption, so a newly loaded image invalidates the layout. The non-fast
 GPUI configuration keeps the ordinary measurement API.
+
+A list can retain the measurement callback for a paragraph that has left the
+window's element-state table. The callback holds a weak link to the flow's
+width cache. The element state and live layout requests own that cache, not
+an old Taffy node. A late size probe still uses its captured text and style;
+it cannot fill a replacement paragraph's cache. The last output slot remains
+separate, so adopting a live measurement and painting aliases still work.
 
 The `carried_tests` module compares actual flow fragments, UTF-8 ranges,
 selection boxes and native-object painting against fresh windows. It exercises
