@@ -213,7 +213,7 @@ fn disclosed_ranges(
                 && entry
                     .tool
                     .as_deref()
-                    .is_some_and(crate::transcript::foldable_tool)
+                    .is_some_and(|tool| !crate::transcript::subagent::is_task(tool))
             {
                 continue;
             }

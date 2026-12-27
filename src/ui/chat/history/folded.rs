@@ -4,7 +4,7 @@ use super::{
     AppTranscriptCursor, AppTranscriptPage, BROWSE_ROWS, CACHE_BYTES, CACHE_ROWS, Direction,
     PAGE_ROWS,
 };
-use crate::transcript::{Entry, foldable_tool, incoming_bytes};
+use crate::transcript::{Entry, incoming_bytes};
 
 pub(super) struct Limit {
     rows: usize,
@@ -40,7 +40,7 @@ fn one_run(page: &AppTranscriptPage) -> bool {
         && page.messages.iter().all(|row| {
             !row.streaming
                 && (row.role == "reasoning"
-                    || (row.role == "system" && row.tool.as_ref().is_some_and(foldable_tool)))
+                    || (row.role == "system" && (row.tool.is_some() || row.subagent.is_some())))
         })
 }
 

@@ -516,17 +516,17 @@ impl Chat {
                 if !matches!(update, RowUpdate::AssistantDelta) {
                     self.fresh_rows.mark(key);
                 }
+                // A child's invalidation span can reach an alias in a different
+                // turn. Only extend the disclosure of the actual appended run.
                 if !self.open_chains.is_empty()
-                    && let Some(rows) = &layout.chain
-                    && entries.last().is_some_and(|entry| {
-                        entry
-                            .tool
-                            .as_deref()
-                            .is_some_and(crate::transcript::foldable_tool)
-                    })
+                    && layout.chain.is_some()
+                    && entries
+                        .last()
+                        .is_some_and(crate::transcript::Entry::is_call)
+                    && let Some(rows) = crate::transcript::tool_run(entries, entries.len() - 1)
                     && self
                         .open_chains
-                        .contains(&crate::transcript::tool_chain_key(entries, rows))
+                        .contains(&crate::transcript::tool_chain_key(entries, &rows))
                 {
                     self.open_chains.insert(key);
                 }

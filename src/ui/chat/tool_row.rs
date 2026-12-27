@@ -91,6 +91,15 @@ pub(super) enum ToolStatus {
 }
 
 impl ToolStatus {
+    pub(super) fn from_agent(lifecycle: &str) -> Self {
+        match crate::transcript::subagent::status(lifecycle) {
+            "running" => Self::Running,
+            "completed" => Self::Done,
+            "failed" => Self::Failed,
+            _ => Self::Interrupted,
+        }
+    }
+
     pub(super) fn from_wire(status: &str) -> Self {
         match status {
             status if is_running(status) => Self::Running,

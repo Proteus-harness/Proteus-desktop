@@ -1027,7 +1027,7 @@ pub(crate) use text_run::{TextRun, TextRunOutcome};
 pub(crate) use cache::incoming_bytes;
 pub use cache::window_changes;
 
-pub(crate) use chains::{ToolGroup, foldable_tool, tool_chain_key, tool_group, tool_run};
+pub(crate) use chains::{ToolGroup, tool_chain_key, tool_group, tool_group_with, tool_run};
 pub use chains::{affected_rows, tool_chain};
 
 #[cfg(test)]

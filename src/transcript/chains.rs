@@ -2,20 +2,18 @@
 
 use std::ops::Range;
 
-use super::{AppTranscriptTool, Entry, Role};
+use super::{Entry, Role, subagent::ProgressRows};
 
-pub(crate) fn foldable_tool(tool: &AppTranscriptTool) -> bool {
-    // A terminal binding is auxiliary state, not a row boundary. A call
-    // must keep its group while the process starts and finishes.
-    !super::subagent::is_task(tool)
-}
-
-fn is_tool(entry: &Entry) -> bool {
-    entry.role == Role::System && entry.tool.as_deref().is_some_and(foldable_tool)
+impl Entry {
+    /// A live child card and a task with a saved session occupy the same
+    /// position in the chronology as an ordinary tool, not a turn boundary.
+    pub(crate) fn is_call(&self) -> bool {
+        self.role == Role::System && (self.tool.is_some() || self.subagent.is_some())
+    }
 }
 
 fn can_join_run(entry: &Entry) -> bool {
-    is_tool(entry) || entry.role == Role::Reasoning
+    entry.is_call() || entry.role == Role::Reasoning
 }
 
 /// The fold belongs to the run, not to the transport state of its last
@@ -29,17 +27,38 @@ pub fn tool_chain(entries: &[Entry], ix: usize) -> Option<Range<usize>> {
 
 pub(crate) enum ToolGroup {
     Folded(Range<usize>),
-    /// Cache the whole reasoning-only run during a render pass.
+    /// No call, or just one visible member: no extra disclosure.
     Unfolded(Range<usize>),
 }
 
 pub(crate) fn tool_group(entries: &[Entry], ix: usize) -> Option<ToolGroup> {
+    tool_group_with(entries, ix, &mut ProgressRows::default())
+}
+
+pub(crate) fn tool_group_with(
+    entries: &[Entry],
+    ix: usize,
+    progress: &mut ProgressRows,
+) -> Option<ToolGroup> {
     let rows = tool_run(entries, ix)?;
-    Some(if entries[rows.clone()].iter().any(is_tool) {
-        ToolGroup::Folded(rows)
-    } else {
-        ToolGroup::Unfolded(rows)
-    })
+    if rows.len() == 1 {
+        return Some(ToolGroup::Unfolded(rows));
+    }
+    // Count logical members, not wire rows. A task and its overlay alone
+    // need one direct link; a summary next to a call is a second member.
+    let mut seen = false;
+    let mut call = false;
+    for entry in &entries[rows.clone()] {
+        if progress.hides(entries, entry) {
+            continue;
+        }
+        call |= entry.is_call();
+        if seen && call {
+            return Some(ToolGroup::Folded(rows));
+        }
+        seen = true;
+    }
+    Some(ToolGroup::Unfolded(rows))
 }
 
 /// Opening a chain is tied to its first call, even if an older page adds
@@ -47,7 +66,7 @@ pub(crate) fn tool_group(entries: &[Entry], ix: usize) -> Option<ToolGroup> {
 pub(crate) fn tool_chain_key(entries: &[Entry], rows: &Range<usize>) -> u64 {
     entries[rows.clone()]
         .iter()
-        .find(|entry| is_tool(entry))
+        .find(|entry| entry.is_call())
         .expect("a tool chain contains a call")
         .key
 }
@@ -55,21 +74,18 @@ pub(crate) fn tool_chain_key(entries: &[Entry], rows: &Range<usize>) -> u64 {
 /// Rows whose look may change when row `ix` changes: the whole run of tool
 /// rows around it, since a growing run can start folding.
 pub fn affected_rows(entries: &[Entry], ix: usize) -> Range<usize> {
-    let mut rows = tool_chain(entries, ix).unwrap_or(ix..(ix + 1).min(entries.len()));
+    // Binding a child can turn two apparent calls into a single row, or
+    // expose a previously hidden alias. Invalidate the candidate span even
+    // when there is no longer a header.
+    let mut rows = tool_run(entries, ix).unwrap_or(ix..(ix + 1).min(entries.len()));
     if let Some(entry) = entries.get(ix) {
-        if entry.tool.is_some() && !is_tool(entry) {
-            // A newly bound call may have split a former generic tool chain.
-            if let Some(previous) = ix.checked_sub(1).and_then(|row| tool_run(entries, row)) {
-                rows.start = previous.start;
-            }
-            if let Some(next) = tool_run(entries, ix + 1) {
-                rows.end = next.end;
-            }
-        }
         if let Some(tool) = &entry.tool {
             if let Some(peer) = super::subagent::progress_row(entries, tool) {
-                rows.start = rows.start.min(peer);
-                rows.end = rows.end.max(peer + 1);
+                if peer < rows.start {
+                    rows.start = tool_run(entries, peer).map_or(peer, |run| run.start);
+                } else if peer >= rows.end {
+                    rows.end = tool_run(entries, peer).map_or(peer + 1, |run| run.end);
+                }
             }
         } else if let Some(agent) = &entry.subagent {
             // Several saved tool rows may refer to the same child. A new
@@ -80,10 +96,11 @@ pub fn affected_rows(entries: &[Entry], ix: usize) -> Range<usize> {
                     == Some(agent.child_thread_id.as_str())
             };
             if let Some(first) = entries[..rows.start].iter().position(refers_to_child) {
-                rows.start = first;
+                rows.start = tool_run(entries, first).map_or(first, |run| run.start);
             }
             if let Some(last) = entries[rows.end..].iter().rposition(refers_to_child) {
-                rows.end += last + 1;
+                let last = rows.end + last;
+                rows.end = tool_run(entries, last).map_or(last + 1, |run| run.end);
             }
         }
     }
@@ -212,7 +229,7 @@ mod tests {
         let mut rows = [entry(0, true), entry(1, false), entry(2, false)];
         rows[1].role = Role::Reasoning;
         rows[1].streaming = true;
-        assert_eq!(tool_chain(&rows[..1], 0), Some(0..1));
+        assert_eq!(tool_chain(&rows[..1], 0), None);
         assert_eq!(tool_chain(&rows, 0), Some(0..2));
         assert_eq!(tool_chain(&rows, 1), Some(0..2));
         rows[1].streaming = false;
@@ -250,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn bound_child_strips_break_generic_tool_chains_and_invalidate_old_neighbors() {
+    fn binding_a_child_and_its_progress_keeps_one_chain() {
         let mut rows = vec![
             entry(0, true),
             entry(1, true),
@@ -261,8 +278,8 @@ mod tests {
         assert_eq!(tool_chain(&rows, 2), Some(0..5));
         Arc::make_mut(rows[2].tool.as_mut().unwrap()).metadata =
             serde_json::json!({"tool":"task","child_thread_id":"exact-child"});
-        assert_eq!(tool_chain(&rows, 2), None);
-        assert_eq!(tool_chain(&rows, 0), Some(0..2));
+        assert_eq!(tool_chain(&rows, 2), Some(0..5));
+        assert_eq!(tool_chain(&rows, 0), Some(0..5));
         assert_eq!(affected_rows(&rows, 2), 0..5);
         let bound = proteus_contracts::app_protocol::AppSubagentSession {
             session_id: uuid::Uuid::from_u128(5),
@@ -289,13 +306,15 @@ mod tests {
             Some(5)
         );
         assert_eq!(affected_rows(&rows, 2), 0..6);
-        assert_eq!(affected_rows(&rows, 5), 2..6);
+        assert_eq!(affected_rows(&rows, 5), 0..6);
+        assert_eq!(tool_chain(&rows, 5), Some(0..6));
         let mut later = rows[2].clone();
         later.key = 6;
         Arc::make_mut(later.tool.as_mut().unwrap()).call_id = "later-call".into();
         rows.push(later);
         rows.push(entry(7, false));
-        assert_eq!(affected_rows(&rows, 5), 2..7, "aliases on both sides");
+        assert_eq!(affected_rows(&rows, 5), 0..7, "aliases on both sides");
+        assert_eq!(tool_chain(&rows[5..], 0), None, "a single logical child");
         Arc::make_mut(rows[5].subagent.as_mut().unwrap())
             .session
             .as_mut()
@@ -307,9 +326,17 @@ mod tests {
         );
         assert_eq!(
             affected_rows(&rows, 5),
-            2..7,
+            0..7,
             "reveal both formerly hidden rows"
         );
+        assert_eq!(
+            tool_chain(&rows[5..], 0),
+            Some(0..2),
+            "conflicting sessions remain distinct"
+        );
+        assert_eq!(tool_chain_key(&rows, &(5..7)), 5);
+        rows[5].subagent = None;
+        assert_eq!(tool_chain(&rows, 6), None, "a system notice ends a chain");
     }
     /// The preparation walk asks once per group, not once per tool member.
     fn preparation_groups(rows: &[Entry], compact: bool) -> Vec<Range<usize>> {

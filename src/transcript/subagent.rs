@@ -41,6 +41,16 @@ pub(crate) struct ProgressRows {
 }
 
 impl ProgressRows {
+    /// A live card replaces its matching call. A saved call with progress
+    /// already attached is itself the card, never a duplicate.
+    pub(crate) fn hides(&mut self, entries: &[super::Entry], entry: &super::Entry) -> bool {
+        entry.subagent.is_none()
+            && entry
+                .tool
+                .as_deref()
+                .is_some_and(|tool| self.row(entries, tool).is_some())
+    }
+
     pub(crate) fn row(
         &mut self,
         entries: &[super::Entry],

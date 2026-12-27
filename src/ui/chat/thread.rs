@@ -15,7 +15,7 @@ use super::stamp;
 use super::tool_chain::{nesting, render_chain_header, reveal_rows};
 use super::tool_row::{ToolStatus, render_tool};
 use super::{Chat, ChatEvent, chain_reveal_key, reveal_key, row_id};
-use crate::transcript::{Entry, Role, ToolGroup, tool_chain_key, tool_group};
+use crate::transcript::{Entry, Role, ToolGroup, tool_chain_key, tool_group_with};
 use crate::ui::fade::{caption, faded};
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, fade_in_if};
@@ -142,7 +142,15 @@ impl Chat {
             cx,
         );
         if let Some(row) = self.row_of(key) {
-            let rows = nesting::disclosure_rows(self.display_transcript().entries(), row);
+            // Keep an inspected result open if the next call adds a header.
+            let entries =
+                super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
+            if entries[row].is_call()
+                && let Some(ToolGroup::Unfolded(run)) = crate::transcript::tool_group(entries, row)
+            {
+                super::tool_chain::set_open(&mut self.open_chains, &entries[run], open);
+            }
+            let rows = nesting::disclosure_rows(entries, row);
             self.scroller
                 .update(cx, |scroller, cx| scroller.toggled(rows, true, cx));
         }
@@ -222,18 +230,8 @@ impl Chat {
             reply_routes,
             progress,
         } = pass;
-        // The same parent walk decides visibility and indents a shown tool.
-        let mut visible_depth = |row, entry: &Entry| match &entry.tool {
-            Some(tool) if entry.subagent.is_none() && progress.row(entries, tool).is_some() => None,
-            Some(_) => self.nested_tool_depth(entries, row),
-            None if stamp::compact_receipt(entries, row) => None,
-            None => Some(0),
-        };
-        let Some((entry, depth)) = entries
-            .get(ix)
-            .and_then(|entry| visible_depth(ix, entry).map(|depth| (entry, depth)))
-        else {
-            return div().w_full().min_w_0().into_any_element();
+        let Some(entry) = entries.get(ix) else {
+            return Empty.into_any_element();
         };
         if !last_chain
             .as_ref()
@@ -242,7 +240,7 @@ impl Chat {
             *last_chain = prefs::visual(cx)
                 .view
                 .compact_tools
-                .then(|| tool_group(entries, ix))
+                .then(|| tool_group_with(entries, ix, progress))
                 .flatten()
                 .map(|group| match group {
                     ToolGroup::Folded(rows) => {
@@ -266,6 +264,18 @@ impl Chat {
             return Empty.into_any_element();
         }
         let head_chain = chain.filter(|chain| ix == chain.rows.start);
+        // A raw call hidden by its progress card can still own the header.
+        // Only the member disappears, never the rest of its chain.
+        let mut visible_depth = |row, entry: &Entry| {
+            if progress.hides(entries, entry) || stamp::compact_receipt(entries, row) {
+                return None;
+            }
+            self.nested_tool_depth(entries, row)
+        };
+        let depth = visible_depth(ix, entry);
+        if head_chain.is_none() && depth.is_none() {
+            return Empty.into_any_element();
+        }
         let end = head_chain
             .filter(|chain| !chain.open || chain.moving.is_some())
             .map_or(ix + 1, |chain| chain.rows.end);
@@ -291,9 +301,10 @@ impl Chat {
         let fresh = self.fresh_rows.is_fresh(entry.key);
         let key = entry.key;
         let mut spacing = row_spacing(entry);
-        if head_chain.is_some_and(|chain| !chain.open && chain.moving.is_none()) {
-            // Hidden members must not change the outer edge of the header.
-            spacing.bottom = TOOL_SPACING.bottom;
+        if head_chain.is_some_and(|chain| chain.open && chain.moving.is_none()) && depth.is_none() {
+            // If the first call is a hidden alias, the next row already
+            // supplies the same gap as the first visible animated member.
+            spacing.bottom = 0.;
         } else if end > ix + 1 {
             spacing.bottom = row_spacing(&entries[end - 1]).bottom;
         }
@@ -332,7 +343,9 @@ impl Chat {
             (Some(chain), _, _, _) => {
                 let header = render_chain_header(
                     chain.key,
-                    &entries[chain.rows.clone()],
+                    entries[chain.rows.clone()]
+                        .iter()
+                        .filter(|entry| !progress.hides(entries, entry)),
                     chain.open,
                     self.session.connected,
                     &self.projection,
@@ -347,11 +360,14 @@ impl Chat {
                     let run = self.render_run(
                         reveal_rows(chain.rows.clone(), height),
                         Some((frame_at, chain.key)),
+                        progress,
                         cx,
                     );
                     motion::reveal_at(reveal.clone(), chain.open, frame_at, cx, || run)
                 } else {
-                    chain.open.then(|| self.render_run(ix..ix + 1, None, cx))
+                    chain
+                        .open
+                        .then(|| self.render_run(ix..ix + 1, None, progress, cx))
                 };
                 v_flex().child(header).children(members).into_any_element()
             }
@@ -380,29 +396,6 @@ impl Chat {
                     render_assistant(entry, reply, self.projection.mark(entry), cx)
                 }
             }
-            (_, Role::Reasoning, _, _) => self.render_reasoning(entry, expanded, cx),
-            (_, Role::System, Some(tool), _) if crate::transcript::subagent::is_task(tool) => {
-                render_subagent(
-                    entry.key,
-                    entry
-                        .subagent
-                        .as_deref()
-                        .map_or(SubagentSource::Task(tool), SubagentSource::Progress),
-                    self.projection.mark(entry),
-                    self.session.connected,
-                    cx,
-                )
-            }
-            (_, Role::System, Some(tool), _) => {
-                nesting::indent(depth, render_tool(self, entry, tool, expanded, false, cx))
-            }
-            (_, Role::System, None, Some(agent)) => render_subagent(
-                entry.key,
-                SubagentSource::Progress(agent),
-                None,
-                self.session.connected,
-                cx,
-            ),
             (_, Role::System, None, None) => match entry.compaction() {
                 Some(notice) => match notice.summary {
                     Some(summary) => {
@@ -412,6 +405,7 @@ impl Chat {
                 },
                 None => render_note(entry, entry.display_text().to_owned(), cx),
             },
+            _ => self.render_member(entry, depth.expect("visible chain member"), false, cx),
         };
         let body = if entry.role == Role::User {
             body
@@ -471,30 +465,61 @@ impl Chat {
         div().w_full().min_w_0().child(row).into_any_element()
     }
 
+    /// Direct rows, animated reveals and the settled list use the same
+    /// child link, status, indentation and projection marker.
+    fn render_member(
+        &self,
+        entry: &Entry,
+        depth: usize,
+        moving: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let expanded = self.expanded.contains(&entry.key);
+        let source = match (&entry.tool, &entry.subagent) {
+            (_, Some(agent)) => SubagentSource::Progress(agent),
+            (Some(tool), _) if crate::transcript::subagent::is_task(tool) => {
+                SubagentSource::Task(tool)
+            }
+            (Some(tool), _) => {
+                return nesting::indent(
+                    depth,
+                    render_tool(self, entry, tool, expanded, moving, cx),
+                );
+            }
+            (None, None) => return self.render_reasoning(entry, expanded, cx),
+        };
+        nesting::indent(
+            depth,
+            render_subagent(
+                entry.key,
+                source,
+                self.projection.mark(entry),
+                self.session.connected,
+                cx,
+            ),
+        )
+    }
+
     /// Lay out calls and reasoning with the same spacing as the settled rows.
     fn render_run(
         &self,
         run: Range<usize>,
         moving_at: Option<(Instant, u64)>,
+        progress: &mut crate::transcript::subagent::ProgressRows,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entries = self.display_transcript().entries();
         let mut block = v_flex().pl_4();
         let visible = run.filter_map(|row| {
+            if progress.hides(entries, &entries[row]) {
+                return None;
+            }
             self.nested_tool_depth(entries, row)
                 .map(|depth| (row, depth))
         });
         for ((row, depth), first, last) in run_member_edges(visible) {
             let entry = &entries[row];
-            let expanded = self.expanded.contains(&entry.key);
-            let body = if let Some(tool) = &entry.tool {
-                nesting::indent(
-                    depth,
-                    render_tool(self, entry, tool, expanded, moving_at.is_some(), cx),
-                )
-            } else {
-                self.render_reasoning(entry, expanded, cx)
-            };
+            let body = self.render_member(entry, depth, moving_at.is_some(), cx);
             block = block.child(run_member(
                 div().child(body),
                 row_spacing(entry),
@@ -520,12 +545,12 @@ impl Chat {
 const REASONING_SPACING: Spacing = TOOL_SPACING;
 
 fn row_spacing(entry: &Entry) -> Spacing {
-    match (&entry.role, &entry.tool) {
-        (Role::User, _) => USER_SPACING,
-        (Role::Assistant, _) => ANSWER_SPACING,
-        (Role::System, Some(_)) => TOOL_SPACING,
-        (Role::Reasoning, _) => REASONING_SPACING,
-        (Role::System, None) => NOTE_SPACING,
+    match entry.role {
+        Role::User => USER_SPACING,
+        Role::Assistant => ANSWER_SPACING,
+        Role::System if entry.is_call() => TOOL_SPACING,
+        Role::Reasoning => REASONING_SPACING,
+        Role::System => NOTE_SPACING,
     }
 }
 
@@ -685,13 +710,7 @@ fn render_subagent(
         ),
     };
     let theme = cx.theme();
-    // Agent lifecycle statuses mapped onto the tool status icons.
-    let status = match crate::transcript::subagent::status(lifecycle) {
-        "running" => ToolStatus::Running,
-        "completed" | "done" => ToolStatus::Done,
-        "errored" | "failed" => ToolStatus::Failed,
-        _ => ToolStatus::Interrupted,
-    };
+    let status = ToolStatus::from_agent(lifecycle);
     let available = link.is_some();
     let unavailable = (!available).then_some(match status {
         ToolStatus::Failed => "Субагент завершился с ошибкой. Чат недоступен.",
@@ -706,7 +725,6 @@ fn render_subagent(
         .max_w_full()
         .min_w_0()
         .gap_2()
-        .py_1()
         .text_sm()
         .when_some(link, |row, (child_thread_id, session)| {
             row.chat_disclosure(cx)

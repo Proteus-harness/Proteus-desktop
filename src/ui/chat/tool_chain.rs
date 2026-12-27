@@ -49,10 +49,10 @@ impl Chat {
 
 // The first call owns the button, not the disclosure. The next page can
 // evict any number of leading calls while the reader is inside the group.
-fn set_open(anchors: &mut HashSet<u64>, rows: &[Entry], open: bool) {
+pub(super) fn set_open(anchors: &mut HashSet<u64>, rows: &[Entry], open: bool) {
     for entry in rows {
         if open {
-            if entry.tool.is_some() {
+            if entry.is_call() {
                 anchors.insert(entry.key);
             }
         } else {
@@ -71,7 +71,7 @@ pub(super) fn reconcile_open(anchors: &mut HashSet<u64>, entries: &[Entry]) {
     let mut row = 0;
     while row < entries.len() {
         if previous.contains(&entries[row].key)
-            && let Some(rows) = tool_chain(entries, row)
+            && let Some(rows) = crate::transcript::tool_run(entries, row)
         {
             row = rows.end;
             set_open(anchors, &entries[rows], true);
@@ -144,9 +144,9 @@ fn trace_geometry(
     );
 }
 
-pub(super) fn render_chain_header(
+pub(super) fn render_chain_header<'a>(
     head: u64,
-    entries: &[Entry],
+    entries: impl Iterator<Item = &'a Entry>,
     open: bool,
     connected: bool,
     projection: &crate::api::ContextProjection,
@@ -156,18 +156,18 @@ pub(super) fn render_chain_header(
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.chat_secondary_foreground;
-    let summary = summary::summarize(entries, connected);
+    // Open chains decorate each member. The collapsed header represents
+    // the same logical members, not duplicate progress aliases.
+    let mut excluded = 0;
+    let mut total = 0;
+    let summary = summary::summarize(
+        entries.inspect(|entry| {
+            total += 1;
+            excluded += usize::from(!open && projection.excludes(entry));
+        }),
+        connected,
+    );
     let status = summary.status;
-    // Open chains decorate each member. A mixed chain must not look as
-    // though every call was removed just because its first one was.
-    let excluded = if open {
-        0
-    } else {
-        entries
-            .iter()
-            .filter(|row| projection.excludes(row))
-            .count()
-    };
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))
         .font_family(cx.theme().font_family.clone())
@@ -185,7 +185,7 @@ pub(super) fn render_chain_header(
                 .truncate()
                 .child(summary.label()),
         )
-        .when(excluded == entries.len(), super::projection::dim)
+        .when(excluded == total, super::projection::dim)
         .when(excluded > 0, |row| {
             row.child(super::projection::marker(format!("Вне контекста последнего запроса: {excluded}. Раскройте цепочку, чтобы увидеть отметки.")))
         })

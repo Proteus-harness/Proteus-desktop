@@ -44,13 +44,7 @@ pub(super) fn last_visible_except(
     // entire resident history again on the next row.
     let mut progress = crate::transcript::subagent::ProgressRows::default();
     (0..entries.len()).rev().find(|&row| {
-        (entries[row].subagent.is_some()
-            || !entries[row]
-                .tool
-                .as_ref()
-                .is_some_and(|tool| progress.row(entries, tool).is_some()))
-            && !compact_receipt(entries, row)
-            && !folded(row)
+        !progress.hides(entries, &entries[row]) && !compact_receipt(entries, row) && !folded(row)
     })
 }
 

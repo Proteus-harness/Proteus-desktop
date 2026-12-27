@@ -621,34 +621,28 @@ mod tests {
             });
             session.feedback.execution(&session.execution);
             session.transcript.set_root_thread(Some(uuid::Uuid::nil()));
-            let change = session.transcript.reset(
-                ["code_mode".into(), "long_tool_name_".repeat(20)]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(row, name)| AppTranscriptMessage {
-                        timestamp_ms: None,
-                        message_id: None,
-                        phase: None,
-                        role: "tool".into(),
-                        text: String::new(),
-                        images: vec![],
-                        subagent: None,
-                        turn_metrics: None,
-                        streaming: false,
-                        tool: Some(AppTranscriptTool {
-                            parent_call_id: (row == 1).then(|| "call-0".into()),
-                            call_id: format!("call-{row}"),
-                            name,
-                            args: serde_json::Value::Null,
-                            effective_args: None,
-                            status: if row == 0 { "done" } else { "running" }.into(),
-                            result: None,
-                            metadata: serde_json::Value::Null,
-                            terminal: None,
-                        }),
-                    })
-                    .collect(),
-            );
+            let change = session.transcript.reset(vec![AppTranscriptMessage {
+                timestamp_ms: None,
+                message_id: None,
+                phase: None,
+                role: "tool".into(),
+                text: String::new(),
+                images: vec![],
+                subagent: None,
+                turn_metrics: None,
+                streaming: false,
+                tool: Some(AppTranscriptTool {
+                    parent_call_id: None,
+                    call_id: "call-0".into(),
+                    name: "code_mode".into(),
+                    args: serde_json::Value::Null,
+                    effective_args: None,
+                    status: "done".into(),
+                    result: None,
+                    metadata: serde_json::Value::Null,
+                    terminal: None,
+                }),
+            }]);
             let chat = cx.new(|cx| {
                 let mut chat = Chat::base(
                     None,
@@ -671,7 +665,28 @@ mod tests {
             visual.run_until_parked();
         }
         draw(visual);
+        let single = visual.debug_bounds("chat-code-mode-header").unwrap();
+        assert!(visual.debug_bounds("chat-tool-chain-header").is_none());
+        chat.update(visual, |chat, cx| {
+            let change = chat.session.transcript.apply_runtime_owned(
+                uuid::Uuid::nil(),
+                proteus_contracts::domain::Event::ToolCallRequested {
+                    call: proteus_contracts::domain::ToolCall::new(
+                        "call-1",
+                        "long_tool_name_".repeat(20),
+                        serde_json::Value::Null,
+                    ),
+                    parent_call_id: Some("call-0".into()),
+                },
+            );
+            chat.apply_change(change, cx);
+            cx.notify();
+        });
+        draw(visual);
         let header = visual.debug_bounds("chat-tool-chain-header").unwrap();
+        assert_eq!(single.top(), header.top());
+        assert_eq!(single.size.height, header.size.height);
+        assert!(visual.debug_bounds("chat-code-mode-header").is_none());
         let caption = visual.debug_bounds("chat-status-caption").unwrap();
         chat.read_with(visual, |chat, cx| {
             let footer = &chat.thread_view.read(cx).footer;
