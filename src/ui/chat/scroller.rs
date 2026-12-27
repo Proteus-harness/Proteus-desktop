@@ -1651,8 +1651,11 @@ impl RenderOnce for ChatList {
                 cx.stop_propagation();
             })
             .on_scroll(move |event, window, cx| {
-                let delta = event.delta.pixel_delta(window.line_height());
                 wheel.update(cx, |state, cx| {
+                    let delta = event.delta.pixel_delta_for_viewport(
+                        window.line_height(),
+                        state.list.viewport_bounds().size,
+                    );
                     let was_following = state.following;
                     if let Some(canceled) = state.user_scroll(delta) {
                         if canceled {

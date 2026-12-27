@@ -34,6 +34,11 @@ impl Window {
     }
 
     #[inline]
+    pub(crate) fn has_text_edge_fade(&self) -> bool {
+        self.text_edge_fade.is_some()
+    }
+
+    #[inline]
     pub(crate) fn paint_text_primitive(&mut self, primitive: impl Into<Primitive>) {
         if let Some(fade) = self.text_edge_fade {
             fade.paint(primitive.into(), &mut self.next_frame.scene);

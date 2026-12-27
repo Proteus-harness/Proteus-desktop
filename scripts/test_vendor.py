@@ -26,6 +26,7 @@ FEATURES = {
     "gpui-base": ["gpui-fast", "test-support"],
     "gpui-component": ["gpui-fast", "test-support", "tree-sitter"],
     "gpui-fast": ["test-support"],
+    "gpui-fast-linux": ["test-support"],
     "gpui-fast-wgpu": ["test-support"],
 }
 

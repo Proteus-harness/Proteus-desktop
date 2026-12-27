@@ -121,3 +121,13 @@ read lock; a leased entity still counts as live.
 sets directly, scans dense subsets in order and keeps binary search for
 sparse reads. `fast::tests::dependencies` checks the union and allocation
 identity, invalidation through replay and pruning across a lease.
+
+# Fast 0.1.24 input and text paths
+
+A plain click no longer requests a redraw for a hover listener alone. The
+release handler resynchronizes hover. A tooltip or active style can still
+invalidate the affected view and its retained ancestors. Glyphs outside a
+text fade use Fast's layer path; a fade still clips its own atlas sprites.
+
+Page wheel events retain their units through Desktop's speed adjustment.
+The receiving widget resolves the distance against its own viewport.

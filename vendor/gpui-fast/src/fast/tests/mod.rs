@@ -2,6 +2,7 @@
 //! Tests of what gpui-fast adds, kept out of upstream files' test modules.
 
 mod a11y;
+mod animated_image;
 mod beyond_window;
 mod cached_layout;
 mod dependencies;
@@ -12,8 +13,9 @@ mod em_metrics;
 mod font_resolution;
 mod global_id;
 mod glyph_transform;
+mod input_modality;
 mod interactive_text;
-mod layers;
+pub(super) mod layers;
 mod layers_lists;
 mod layers_oracle;
 mod layout;
@@ -25,6 +27,7 @@ mod number_shaping;
 mod observers;
 mod oracle;
 mod pointer;
+mod press;
 mod retained;
 mod retained_bench;
 mod scene_order;

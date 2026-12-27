@@ -1,4 +1,14 @@
-use super::{Clip, pack_clip_sets};
+use super::{Clip, ClipSets};
+
+fn pack_clip_sets(sets: &[Vec<Clip>], alignment: u32) -> (Vec<Clip>, Vec<u32>) {
+    let mut packed = ClipSets::default();
+    for clips in sets {
+        packed.push(clips);
+    }
+    let mut flags = Vec::new();
+    packed.pack_flags(alignment, &mut flags);
+    (packed.clips, flags)
+}
 
 fn clip(index: usize) -> Clip {
     let base = index as f32;

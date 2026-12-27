@@ -1,7 +1,7 @@
 # Source and local changes
 
-Vendored from the unchanged crates.io `gpui-fast` 0.1.22 package.
-Package SHA256: `0000afd34f9b52f967d3a77ccc6d9c6316b7c8478c3630e4ed6afe4df2633ad3`. The original Apache-2.0
+Vendored from the unchanged crates.io `gpui-fast` 0.1.24 package.
+Package SHA256: `f7124dfc2d1ac20f672de5723b8bbe9d13e25e7c099854c80f9e8f9a86324c69`. The original Apache-2.0
 license is retained in LICENSE. Cargo resolves this fork through the root
 `[patch.crates-io]`; the Cargo registry copy is never modified.
 
@@ -25,7 +25,11 @@ Modified original files:
 - `src/app/test_app.rs`: immutable test-window reads use the real window path.
 - `src/fast/dependencies.rs`: presence insertion checks the selected map.
 
-The source package's original lib-test target references an image and a
-`util_macros` dev-dependency absent from its published archive. It is not
-patched here. Local boundary regressions live in the consuming application's
-`src/window_global_tests.rs`, compiled against this library with test-support.
+The published archive omits several test-only inputs. The JPEG size-limit
+case encodes its 16×32 fixture in memory. The executor trait assertions use
+`static_assertions` as a dev-dependency. The font tests reuse the identical
+COLRv0 fixture from `../gpui-fast-wgpu/test-assets` and include
+`test_fonts/GpuiTestColorV1.ttf` (SHA-256
+`a6b498c4e6a13b741c877769bbc07d5819174d11c97546c43c9191fb2948558b`).
+This synthetic COLRv1 test font comes from the [0.1.24 source tree](https://github.com/longbridge/gpui-fast/tree/b1e7ad51e41173c6a7919c71bf0c7179395629e1/crates/gpui/test_fonts)
+under the same Apache-2.0 license. It is not included in the application.

@@ -554,7 +554,7 @@ impl Element for ScrollBounce {
                 {
                     return;
                 }
-                let mut delta = event.delta.pixel_delta(window.line_height());
+                let mut delta = crate::event::wheel_pixels(event.delta, window.line_height(), bounds.size);
                 let mut state = state.borrow_mut();
                 state
                     .ongoing_scroll
@@ -568,7 +568,7 @@ impl Element for ScrollBounce {
                     return;
                 }
                 let before = handle.offset();
-                let changed = if !bounces || matches!(event.delta, ScrollDelta::Lines(_)) {
+                let changed = if !bounces || !event.delta.precise() {
                     let displaced = state.overscroll.offset() != 0.;
                     state.overscroll.reset();
                     let mut offset = before;

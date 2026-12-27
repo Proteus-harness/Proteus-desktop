@@ -106,7 +106,10 @@ struct VerifiedTurns(AppTranscriptTurns);
 
 impl VerifiedTurns {
     fn new(turns: AppTranscriptTurns, revision: &str) -> anyhow::Result<Self> {
-        anyhow::ensure!(valid_index(&turns, revision, 0), "invalid history turn index");
+        anyhow::ensure!(
+            valid_index(&turns, revision, 0),
+            "invalid history turn index"
+        );
         Ok(Self(turns))
     }
 }
@@ -353,7 +356,7 @@ impl Timeline {
             // The worker checked the index shape. The live cursor can still
             // move before this callback, even on the same connection.
             (request.matches(chat, api, &cursor.revision) && turns.total >= cursor.before)
-            .then_some(turns)
+                .then_some(turns)
         });
         self.built_for = None;
         self.attempt = None;
@@ -490,10 +493,16 @@ impl Render for Timeline {
                 }
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                let delta = event.delta.pixel_delta(window.line_height());
                 let total = this.marks().len();
                 let slots = this.strokes.bounds.len();
-                if slots == 0 || total <= slots || delta.y == px(0.) || delta.x.abs() > delta.y.abs()
+                let page = prefs::scaled(MARK_HEIGHT * slots as f32).to_pixels(window.rem_size());
+                let delta = event
+                    .delta
+                    .pixel_delta_for_viewport(window.line_height(), size(page, page));
+                if slots == 0
+                    || total <= slots
+                    || delta.y == px(0.)
+                    || delta.x.abs() > delta.y.abs()
                 {
                     return;
                 }

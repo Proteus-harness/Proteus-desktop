@@ -17,6 +17,7 @@ pub(crate) fn eligible(hint: Option<CompositorGpuHint>) -> bool {
                 name,
                 b"DRI_PRIME"
                     | b"ZED_DEVICE_ID"
+                    | b"GPUI_DEVICE_ID"
                     | b"PROTEUS_GPU_PROBE_ALL"
                     | b"__NV_PRIME_RENDER_OFFLOAD"
             )
@@ -41,7 +42,7 @@ pub(crate) fn instance() -> anyhow::Result<wgpu::Instance> {
         .mode(vk::DirectDriverLoadingModeLUNARG::EXCLUSIVE)
         .drivers(&drivers);
 
-    // Superset of wgpu-hal 30's release Linux WSI requirements (no DRM backend).
+    // Superset of wgpu-hal 31's release Linux WSI requirements (no DRM backend).
     // Asking the loader to enumerate extensions would initialize every installed
     // ICD. vkCreateInstance itself checks support; any missing extension falls
     // back to wgpu's regular instance creation.
@@ -88,6 +89,8 @@ pub(crate) fn instance() -> anyhow::Result<wgpu::Instance> {
             wgpu::InstanceFlags::default(),
             wgpu::MemoryBudgetThresholds::default(),
             false,
+            wgpu::VulkanSwapchainKind::default(),
+            None,
             Some(destroy),
         )
     }?;

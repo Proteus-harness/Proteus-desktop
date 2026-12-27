@@ -34,14 +34,14 @@ use std::{
 };
 
 use anyhow::{Context as _, anyhow};
-use gpui_util::collections::{FxHashMap, FxHashSet};
 use gpui::{
     Bounds, ComposedScene, CompositionSurfaceId, DevicePixels, PlatformCompositionSurface,
     PlatformCompositionSurfaceContent, PlatformSurfaceAttachment, PlatformWindow, Point, Scene,
     Size,
 };
+use gpui_renderer_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
 use gpui_util::ResultExt as _;
-use gpui_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
+use gpui_util::collections::{FxHashMap, FxHashSet};
 use raw_window_handle as rwh;
 use x11rb::{
     connection::{Connection as _, RequestConnection as _},
@@ -248,12 +248,40 @@ impl X11NativeSurfaceState {
         if std::mem::replace(&mut self.destroyed, true) {
             return;
         }
+        self.release_foreign_children().log_err();
         check_reply(
             || "X11 DestroyWindow for a native surface failed.",
             self.xcb.destroy_window(self.x_window),
         )
         .log_err();
         xcb_flush(&self.xcb);
+    }
+
+    /// Moves the windows other clients made in the surface (a WebKitGTK view, for one) to the
+    /// root window, unmapped. Destroying the surface would destroy them too, and the client that
+    /// owns them would then name windows that no longer exist: GDK aborts the process on the
+    /// `BadWindow` error. Moved out, they stay valid until their owner destroys them.
+    fn release_foreign_children(&self) -> anyhow::Result<()> {
+        let tree = get_reply(
+            || "X11 QueryTree for a native surface failed.",
+            self.xcb.query_tree(self.x_window),
+        )?;
+        let setup = self.xcb.setup();
+        let foreign =
+            |window: &xproto::Window| *window & !setup.resource_id_mask != setup.resource_id_base;
+        for child in tree.children.iter().filter(|child| foreign(child)) {
+            check_reply(
+                || "X11 UnmapWindow for a native view failed.",
+                self.xcb.unmap_window(*child),
+            )
+            .log_err();
+            check_reply(
+                || "X11 ReparentWindow for a native view failed.",
+                self.xcb.reparent_window(*child, tree.root, 0, 0),
+            )
+            .log_err();
+        }
+        Ok(())
     }
 }
 

@@ -535,23 +535,24 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                     }
 
                     let mut offset = scroll_handle.offset();
-                    let mut delta = event.delta.pixel_delta(line_height);
+                    let viewport = scroll_handle.viewport_bounds().size;
 
-                    // A plain mouse wheel's vertical lines move the scroller
-                    // sideways; once it is at its edge the parent scrolls
-                    // instead, as for a vertical mask.
+                    // A page moves the strip by its width after the axis is remapped.
+                    // Once it is at its edge the parent scrolls instead.
                     if vertical_wheel {
-                        let ScrollDelta::Lines(lines) = event.delta else {
-                            return;
+                        let (steps, unit) = match event.delta {
+                            ScrollDelta::Lines(lines) => (lines, line_height),
+                            #[cfg(feature = "gpui-fast")]
+                            ScrollDelta::Pages(pages) => (pages, viewport.width),
+                            ScrollDelta::Pixels(_) => return,
                         };
-                        if lines.x != 0. || lines.y == 0. || !lines.y.is_finite() {
+                        if steps.x != 0. || steps.y == 0. || !steps.y.is_finite() {
                             return;
                         }
-                        let axis_max = (scroll_handle.content_size().width
-                            - scroll_handle.viewport_bounds().size.width)
-                            .max(px(0.));
+                        let axis_max =
+                            (scroll_handle.content_size().width - viewport.width).max(px(0.));
                         let current = offset.x.clamp(-axis_max, px(0.));
-                        let new_offset = (current + delta.y).clamp(-axis_max, px(0.));
+                        let new_offset = (current + unit * steps.y).clamp(-axis_max, px(0.));
                         if new_offset == current {
                             return;
                         }
@@ -562,6 +563,8 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                         cx.stop_propagation();
                         return;
                     }
+
+                    let mut delta = crate::event::wheel_pixels(event.delta, line_height, viewport);
 
                     // Lock the gesture to the axis it started on, so a diagonal
                     // trackpad swipe cannot flip which mask consumes it from one
@@ -1454,6 +1457,21 @@ mod tests {
             ..Default::default()
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn vertical_page_steps_use_the_strip_width_then_bubble_at_the_edge(cx: &mut TestAppContext) {
+        let (cx, strip, page) = vertical_wheel_test(cx);
+        let width = strip.bounds().size.width;
+        assert!(width > px(0.));
+        wheel(cx, ScrollDelta::Pages(point(0., -0.5)));
+        assert_eq!(strip.offset().x, -width * 0.5);
+        assert_eq!(page.offset().y, px(0.));
+        wheel(cx, ScrollDelta::Pages(point(0., -5.)));
+        assert_eq!(strip.offset().x, px(-200.));
+        wheel(cx, ScrollDelta::Pages(point(0., -1.)));
+        assert!(page.offset().y < px(0.));
     }
 
     #[gpui::test]

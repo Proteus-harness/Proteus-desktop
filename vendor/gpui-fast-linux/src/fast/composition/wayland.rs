@@ -35,7 +35,7 @@ use gpui::{
     PlatformCompositionSurfaceContent, PlatformSurfaceAttachment, PlatformWindow, Point, Scene,
     Size,
 };
-use gpui_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
+use gpui_renderer_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
 mod scroll_surface;
 use scroll_surface::WaylandScrollSurface;

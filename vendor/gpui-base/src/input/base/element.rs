@@ -724,9 +724,10 @@ impl<M: InputModeKind> TextElement<M> {
             move |event: &gpui::ScrollEvent, phase, window, cx| {
                 if phase.capture()
                     && hitbox.should_handle_scroll(window)
-                    && state
-                        .read(cx)
-                        .takes_scroll(event.delta.pixel_delta(window.line_height()))
+                    && {
+                        let state = state.read(cx);
+                        state.takes_scroll(state.wheel_pixels(event, window.line_height()))
+                    }
                 {
                     crate::scroll_bounce::claim_scroll(hitbox, cx);
                 }

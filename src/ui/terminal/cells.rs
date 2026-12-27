@@ -45,13 +45,34 @@ pub(in crate::ui) fn viewport(
     (grid, probe)
 }
 
-pub(in crate::ui) fn wheel_lines(rest: &mut f32, event: &ScrollEvent, line: Pixels) -> Option<i32> {
-    *rest += event.delta.pixel_delta(line).y.as_f32() / line.as_f32();
+pub(in crate::ui) fn wheel_lines(
+    rest: &mut f32,
+    event: &ScrollEvent,
+    line: Pixels,
+    rows: usize,
+) -> Option<i32> {
+    *rest += match event.delta {
+        ScrollDelta::Pages(pages) => pages.y * rows as f32,
+        _ => event.delta.pixel_delta(line).y.as_f32() / line.as_f32(),
+    };
     let lines = rest.trunc();
     (lines != 0.).then(|| {
         *rest -= lines;
         lines as i32
     })
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn fractional_page_steps_use_the_visible_grid_and_keep_the_remainder() {
+    let mut rest = 0.;
+    let page = ScrollEvent {
+        delta: ScrollDelta::Pages(point(0., -0.5)),
+        ..Default::default()
+    };
+    assert_eq!(wheel_lines(&mut rest, &page, px(18.), 25), Some(-12));
+    assert_eq!(wheel_lines(&mut rest, &page, px(18.), 25), Some(-13));
+    assert_eq!(rest, 0.);
 }
 
 fn render_run(run: &Run, cell: Size<Pixels>) -> Div {

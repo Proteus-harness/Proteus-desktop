@@ -147,7 +147,10 @@ pub(super) fn slider(state: &Entity<SliderState>, unit: &'static str, cx: &App) 
                 .flex_none()
                 .text_sm()
                 .text_right()
-                .font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+                .font_features(FontFeatures::new([(
+                    FontFeatureTag::expect_valid(*b"tnum"),
+                    1,
+                )]))
                 // Reserve the full readout width: crossing 999 -> 1000 must
                 // not shrink the track underneath an active drag.
                 .child(

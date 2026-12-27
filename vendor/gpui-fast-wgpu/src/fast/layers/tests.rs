@@ -55,6 +55,7 @@ fn rounded_overflow_frame_cost(cx: &mut gpui::TestAppContext) {
             rounded_clip_tests::render_with(cx, build, |scene, _| {
                 harness.write_globals(side, side);
                 let texture = harness.device.create_texture(&wgpu::TextureDescriptor {
+                    texture_binding_view_dimension: None,
                     label: Some("clip_timing_target"),
                     size: wgpu::Extent3d {
                         width: side,
@@ -84,7 +85,7 @@ fn rounded_overflow_frame_cost(cx: &mut gpui::TestAppContext) {
                     harness
                         .device
                         .poll(wgpu::PollType::Wait {
-                            submission_index: Some(submission),
+                            submission_index: submission,
                             timeout: None,
                         })
                         .unwrap();
@@ -661,7 +662,7 @@ fn add_content(
     });
     scene.insert_primitive(Underline {
         order: 0,
-        pad: 0,
+        wave_thickness: ScaledPixels(1.),
         bounds: at(50., 505., 900., 8.),
         content_mask: mask(clip),
         color: Hsla::from(rgba(0xffcc00ff)),
@@ -1027,6 +1028,7 @@ impl Harness {
         self.atlas.before_frame();
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("harness_target"),
             size: wgpu::Extent3d {
                 width,
@@ -1186,7 +1188,7 @@ fn translucent_underline_applies_opacity_once() {
     let mut scene = Scene::default();
     scene.insert_primitive(Underline {
         order: 0,
-        pad: 0,
+        wave_thickness: ScaledPixels(4.),
         bounds: sp(4., 4., 24., 4.),
         content_mask: ContentMask {
             bounds: sp(0., 0., 32., 32.),

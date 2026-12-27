@@ -225,8 +225,12 @@ impl Render for TerminalView {
             )
             .on_scroll(cx.listener(move |this, event, _, cx| {
                 if let Some(terminal) = this.state.terminal()
-                    && let Some(lines) =
-                        cells::wheel_lines(&mut this.scroll_rest, event, cell.height)
+                    && let Some(lines) = cells::wheel_lines(
+                        &mut this.scroll_rest,
+                        event,
+                        cell.height,
+                        grid.map_or(1, |g| g.rows),
+                    )
                 {
                     terminal.scroll(lines);
                     cx.notify();

@@ -174,7 +174,7 @@ pub(super) fn layer() -> impl IntoElement {
                 if REPLAYING.get() != Replay::None {
                     return;
                 }
-                if matches!(event.delta, ScrollDelta::Pixels(_)) {
+                if !matches!(event.delta, ScrollDelta::Lines(_)) {
                     stop_glide(window);
                 }
                 // GPUI owns touch pans and their momentum; this layer only
@@ -218,6 +218,7 @@ pub(super) fn layer() -> impl IntoElement {
                 if !glide {
                     let delta = match event.delta {
                         ScrollDelta::Lines(lines) => ScrollDelta::Lines(lines * speed),
+                        ScrollDelta::Pages(pages) => ScrollDelta::Pages(pages * speed),
                         ScrollDelta::Pixels(pixels) => ScrollDelta::Pixels(pixels * speed),
                     };
                     let replayed = ScrollEvent {

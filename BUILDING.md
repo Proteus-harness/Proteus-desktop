@@ -208,10 +208,14 @@ python3 scripts/check_licenses.py
 `renderer_tests` и `ui::theme`. Проверки кода в `vendor/` запускает
 `scripts/test_vendor.py`. Ограничения указаны в `PROTEUS-PATCHES.md` каждого крейта.
 
-Прокрутку списков в GPUI и отрисовку на GPU можно проверить отдельно.
+В Desktop используется GPUI Fast 0.1.24 с локальными правками. Виджеты
+Kit, Base и Component остаются на 0.9.0, каталог иконок — `gpui-kit-assets`
+1.1.0. При смене движка проверяйте список, ввод Linux (Wayland и X11)
+и WGPU отдельно. Для проверки шейдеров нужна та же версия `naga`, что и у WGPU.
 
 ```sh
 ../Proteus-core/scripts/with-forge python3 scripts/test_vendor.py gpui-fast --filter fast::tests::layers_lists
+../Proteus-core/scripts/with-forge python3 scripts/test_vendor.py gpui-fast-linux --full
 ../Proteus-core/scripts/with-forge python3 scripts/test_vendor.py gpui-fast-wgpu --full
 ```
 

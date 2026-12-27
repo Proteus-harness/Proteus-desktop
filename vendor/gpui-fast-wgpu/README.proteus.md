@@ -1,9 +1,9 @@
 # Локальные правки GPUI/WGPU
 
-Здесь сохранён `gpui-fast-wgpu` 0.1.22, Apache-2.0, из crates.io.
-SHA-256 архива `gpui-fast-wgpu-0.1.22.crate` —
-`37db284770072dbdf8d1647ba26538f2d79b4bc70597b4122f5400e006306957`.
-Исходники [gpui-fast 0.1.22](https://github.com/longbridge/gpui-fast/releases/tag/v0.1.22).
+Здесь сохранён `gpui-fast-wgpu` 0.1.24, Apache-2.0, из crates.io.
+SHA-256 архива `gpui-fast-wgpu-0.1.24.crate` —
+`7df1e27a9689cb0d26b5107473baacd1210dae6ef12913b98f5f253a683731e9`.
+Исходники [gpui-fast 0.1.24](https://github.com/longbridge/gpui-fast/releases/tag/v0.1.24).
 Исходный manifest сохранён в `Cargo.toml.orig`, текст лицензии —
 в `LICENSE.upstream`. `LICENSE-APACHE` ссылается на общую лицензию репозитория.
 

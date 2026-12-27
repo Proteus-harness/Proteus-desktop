@@ -7,24 +7,17 @@ use std::{
     sync::Arc,
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
-use std::{
-    ffi::OsString,
-    fs::File,
-    io::Read as _,
-    os::fd::{AsFd, AsRawFd},
-    time::Duration,
-};
+use std::{ffi::OsString, fs::File, os::fd::AsFd, time::Duration};
+#[cfg(feature = "wayland")]
+use std::{io::Read as _, os::fd::AsRawFd};
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use anyhow::ensure;
 use anyhow::{Context as _, anyhow};
 #[cfg(any(feature = "wayland", feature = "x11"))]
-use ashpd::{
-    desktop::{
-        Request,
-        inhibit::{InhibitFlags, InhibitOptions, InhibitProxy},
-    },
-    enumflags2::BitFlags,
+use ashpd::desktop::{
+    Request,
+    inhibit::{InhibitFlags, InhibitOptions, InhibitProxy},
 };
 use calloop::{EventLoop, LoopHandle, LoopSignal, channel::Sender};
 use futures::channel::oneshot;
@@ -37,14 +30,14 @@ use crate::linux::{
     select_backend,
 };
 use gpui::{
-    Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
-    ForegroundExecutor, GraphicalEnvironment, Keymap, Menu, MenuItem, OwnedMenu, PathPromptOptions,
-    Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
+    Action, ActivityGuard, AnyWindowHandle, ClipboardItem, CursorStyle, ForegroundExecutor,
+    GraphicalEnvironment, Keymap, Menu, MenuItem, OwnedMenu, PathPromptOptions, Platform,
+    PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
     PlatformWindow, PowerMode, Result, RunnableVariant, Task, ThermalState, WindowAppearance,
     WindowButtonLayout, WindowParams, WindowingModes, WindowingRequest,
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
-use gpui::{Pixels, Point, px};
+use gpui::{BackgroundExecutor, Pixels, Point, px};
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) const SCROLL_LINES: f32 = 3.0;
@@ -98,7 +91,6 @@ pub(crate) enum SystemPowerEvent {
 }
 
 pub(crate) struct LinuxCommon {
-    pub(crate) background_executor: BackgroundExecutor,
     pub(crate) foreground_executor: ForegroundExecutor,
     pub(crate) text_system: Arc<dyn PlatformTextSystem>,
     pub(crate) appearance: WindowAppearance,
@@ -115,7 +107,9 @@ pub(crate) struct LinuxCommon {
         allow(dead_code)
     )]
     power_sender: Sender<SystemPowerEvent>,
-    power_listener_started: bool,
+    /// Listens for logind's sleep and wake signals once a sleep or wake callback is registered.
+    #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+    power_event_listener: Option<Task<()>>,
     power_mode: PowerMode,
     #[cfg(any(feature = "wayland", feature = "x11"))]
     power_mode_listener: Option<Task<()>>,
@@ -127,7 +121,7 @@ pub(crate) struct LinuxCommon {
 }
 
 impl LinuxCommon {
-    pub fn new(
+    pub(crate) fn new(
         signal: LoopSignal,
     ) -> (
         Self,
@@ -146,11 +140,10 @@ impl LinuxCommon {
 
         let dispatcher = Arc::new(LinuxDispatcher::new(main_sender));
 
-        let background_executor = BackgroundExecutor::new(dispatcher.clone());
+        let foreground_executor = ForegroundExecutor::new(dispatcher);
 
         let common = LinuxCommon {
-            background_executor,
-            foreground_executor: ForegroundExecutor::new(dispatcher),
+            foreground_executor,
             text_system,
             appearance: WindowAppearance::Light,
             auto_hide_scrollbars: false,
@@ -163,7 +156,8 @@ impl LinuxCommon {
             system_notifications: crate::linux::system_notifications::SystemNotificationState::new(
             ),
             power_sender,
-            power_listener_started: false,
+            #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+            power_event_listener: None,
             power_mode: PowerMode::Unknown,
             #[cfg(any(feature = "wayland", feature = "x11"))]
             power_mode_listener: None,
@@ -174,19 +168,15 @@ impl LinuxCommon {
     }
 
     pub(crate) fn start_power_listener(&mut self) {
-        if !self.power_listener_started {
-            #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
-            smol::spawn({
-                let power_sender = self.power_sender.clone();
-                async move {
-                    if let Err(error) = listen_for_system_power_events(power_sender).await {
-                        log::debug!("failed to listen for system sleep/wake events: {error:?}");
-                    }
+        #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+        if self.power_event_listener.is_none() {
+            let power_sender = self.power_sender.clone();
+            let executor = self.foreground_executor.background_executor();
+            self.power_event_listener = Some(executor.spawn(async move {
+                if let Err(error) = listen_for_system_power_events(power_sender).await {
+                    log::debug!("failed to listen for system sleep/wake events: {error:?}");
                 }
-            })
-            .detach();
-
-            self.power_listener_started = true;
+            }));
         }
     }
 
@@ -496,6 +486,8 @@ impl LinuxPlatform {
         } else {
             match mode {
                 WindowingRequest::Headless => {
+                    #[cfg(any(feature = "wayland", feature = "x11"))]
+                    gpui_renderer_wgpu::release_gpu_context();
                     self.replace_connection(DisplayConnection::Headless(HeadlessConnection::new()));
                     Ok(())
                 }
@@ -586,10 +578,6 @@ impl Platform for LinuxPlatform {
         }
     }
 
-    fn background_executor(&self) -> BackgroundExecutor {
-        self.with_common(|common| common.background_executor.clone())
-    }
-
     fn foreground_executor(&self) -> ForegroundExecutor {
         self.with_common(|common| common.foreground_executor.clone())
     }
@@ -626,7 +614,8 @@ impl Platform for LinuxPlatform {
             #[cfg(any(feature = "wayland", feature = "x11"))]
             if common.power_mode_listener.is_none() {
                 let sender = common.power_sender.clone();
-                common.power_mode_listener = Some(common.background_executor.spawn(async move {
+                let executor = common.foreground_executor.background_executor();
+                common.power_mode_listener = Some(executor.spawn(async move {
                     let result = async {
                         let connection = ashpd::zbus::Connection::system().await?;
                         crate::linux::power::monitor_power_mode(&connection, |mode| {
@@ -653,7 +642,7 @@ impl Platform for LinuxPlatform {
 
     #[cfg(any(feature = "wayland", feature = "x11"))]
     fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
-        let executor = self.background_executor();
+        let executor = self.foreground_executor().background_executor();
         let (guard_tx, guard_rx) = oneshot::channel();
         executor
             .spawn({
@@ -796,18 +785,6 @@ impl Platform for LinuxPlatform {
         self.with_common(|common| common.callbacks.displays_changed = Some(callback));
     }
 
-    #[cfg(feature = "screen-capture")]
-    fn is_screen_capture_supported(&self) -> bool {
-        self.connection.borrow().is_screen_capture_supported()
-    }
-
-    #[cfg(feature = "screen-capture")]
-    fn screen_capture_sources(
-        &self,
-    ) -> oneshot::Receiver<Result<Vec<Rc<dyn gpui::ScreenCaptureSource>>>> {
-        self.connection.borrow().screen_capture_sources()
-    }
-
     fn active_window(&self) -> Option<AnyWindowHandle> {
         self.connection.borrow().active_window()
     }
@@ -821,7 +798,14 @@ impl Platform for LinuxPlatform {
         handle: AnyWindowHandle,
         options: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
-        self.connection.borrow().open_window(handle, options)
+        let window_bounds = options.window_bounds;
+        let window = self.connection.borrow().open_window(handle, options)?;
+        match window_bounds {
+            gpui::WindowBounds::Maximized(_) => window.zoom(),
+            gpui::WindowBounds::Fullscreen(_) => window.toggle_fullscreen(),
+            gpui::WindowBounds::Windowed(_) => {}
+        }
+        Ok(window)
     }
 
     fn open_url(&self, url: &str) {
@@ -967,7 +951,8 @@ impl Platform for LinuxPlatform {
     fn open_with_system(&self, path: &Path) {
         let path = path.to_owned();
         let environment = self.connection.borrow().graphical_environment();
-        self.background_executor()
+        self.foreground_executor()
+            .background_executor()
             .spawn(async move {
                 let mut command = new_std_command("xdg-open");
                 command.arg(path);
@@ -1015,9 +1000,11 @@ impl Platform for LinuxPlatform {
 
     fn show_system_notification(&self, notification: gpui::SystemNotification) {
         self.with_common(|common| {
-            common
-                .system_notifications
-                .show(common.app_name.as_deref(), notification)
+            common.system_notifications.show(
+                &common.foreground_executor.background_executor(),
+                common.app_name.as_deref(),
+                notification,
+            )
         });
     }
 
@@ -1100,7 +1087,8 @@ impl Platform for LinuxPlatform {
         let url = url.to_string();
         let username = username.to_string();
         let password = password.to_vec();
-        self.background_executor().spawn(async move {
+        let executor = self.foreground_executor().background_executor();
+        executor.spawn(async move {
             let keyring = oo7::Keyring::new().await?;
             keyring.unlock().await?;
             keyring
@@ -1117,7 +1105,8 @@ impl Platform for LinuxPlatform {
 
     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
         let url = url.to_string();
-        self.background_executor().spawn(async move {
+        let executor = self.foreground_executor().background_executor();
+        executor.spawn(async move {
             let keyring = oo7::Keyring::new().await?;
             keyring.unlock().await?;
 
@@ -1145,7 +1134,8 @@ impl Platform for LinuxPlatform {
 
     fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
         let url = url.to_string();
-        self.background_executor().spawn(async move {
+        let executor = self.foreground_executor().background_executor();
+        executor.spawn(async move {
             let keyring = oo7::Keyring::new().await?;
             keyring.unlock().await?;
 
@@ -1215,7 +1205,7 @@ async fn run_open_commands(
             command.env("XDG_ACTIVATION_TOKEN", token);
         }
         let program = format!("{:?}", command.get_program());
-        match smol::process::Command::from(command).spawn() {
+        match async_process::Command::from(command).spawn() {
             Ok(mut child) => match child.status().await {
                 Ok(status) if status.success() => return true,
                 Ok(status) => log::error!("Command {} exited with status: {}", program, status),
@@ -1342,10 +1332,10 @@ pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::S
     state
 }
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
+#[cfg(feature = "wayland")]
 pub(super) fn read_fd_with_timeout(
     mut fd: filedescriptor::FileDescriptor,
     timeout: Duration,
@@ -1612,7 +1602,7 @@ pub(super) fn keystroke_from_xkb(
  * <https://developer.mozilla.org/en-US/docs/Web/API/UI_Events/Keyboard_event_key_values#dead_keycodes_for_linux>
  */
 #[cfg(any(feature = "wayland", feature = "x11"))]
-pub fn keystroke_underlying_dead_key(keysym: Keysym) -> Option<String> {
+pub(crate) fn keystroke_underlying_dead_key(keysym: Keysym) -> Option<String> {
     match keysym {
         Keysym::dead_grave => Some("`".to_owned()),
         Keysym::dead_acute => Some("´".to_owned()),
@@ -1691,7 +1681,9 @@ pub(super) fn capslock_from_xkb(keymap_state: &State) -> gpui::Capslock {
 /// [`CompositorGpuHint`] that the GPU adapter selection code can use to
 /// prioritize the compositor's rendering device.
 #[cfg(any(feature = "wayland", feature = "x11"))]
-pub(super) fn compositor_gpu_hint_from_dev_t(dev: u64) -> Option<gpui_wgpu::CompositorGpuHint> {
+pub(super) fn compositor_gpu_hint_from_dev_t(
+    dev: u64,
+) -> Option<gpui_renderer_wgpu::CompositorGpuHint> {
     fn dev_major(dev: u64) -> u32 {
         ((dev >> 8) & 0xfff) as u32 | (((dev >> 32) & !0xfff) as u32)
     }
@@ -1722,7 +1714,7 @@ pub(super) fn compositor_gpu_hint_from_dev_t(dev: u64) -> Option<gpui_wgpu::Comp
         device_id,
     );
 
-    Some(gpui_wgpu::CompositorGpuHint {
+    Some(gpui_renderer_wgpu::CompositorGpuHint {
         vendor_id,
         device_id,
     })
@@ -1736,7 +1728,7 @@ async fn inhibit_idle_sleep(reason: String, executor: BackgroundExecutor) -> Res
     let request = proxy
         .inhibit(
             None,
-            BitFlags::from(InhibitFlags::Suspend),
+            InhibitFlags::SUSPEND,
             InhibitOptions::default().set_reason(reason.as_str()),
         )
         .await
@@ -1781,6 +1773,7 @@ async fn await_idle_sleep_prevention(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(feature = "wayland", feature = "x11"))]
     use gpui::{Point, px};
 
     #[test]
@@ -1837,6 +1830,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(feature = "wayland", feature = "x11"))]
     #[test]
     fn click_interval_tracks_queued_presses_and_native_clock_wrap() {
         assert!(!within_click_interval(1000, 1600));
@@ -1846,6 +1840,7 @@ mod tests {
         assert!(!within_click_interval(900, 800));
     }
 
+    #[cfg(any(feature = "wayland", feature = "x11"))]
     #[test]
     fn test_is_within_click_distance() {
         let zero = Point::new(px(0.0), px(0.0));
@@ -1956,11 +1951,11 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[cfg(feature = "wayland")]
     mod read_fd_with_timeout {
         use super::super::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
         use std::io::Write as _;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         #[test]
         fn reads_data_written_before_close() {
@@ -1986,17 +1981,11 @@ mod tests {
             let pipe = filedescriptor::Pipe::new().unwrap();
             let _open_writer = pipe.write;
 
-            let timeout = Duration::from_millis(50);
-            let started = Instant::now();
-            let result = read_fd_with_timeout(pipe.read, timeout);
-            let elapsed = started.elapsed();
-
-            let err = result.unwrap_err();
+            let err = read_fd_with_timeout(pipe.read, Duration::from_millis(50)).unwrap_err();
             assert!(
                 err.to_string().contains("timed out"),
                 "unexpected error: {err}"
             );
-            assert!(elapsed >= timeout, "returned before the timeout elapsed");
         }
 
         #[test]

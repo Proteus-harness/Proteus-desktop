@@ -89,13 +89,12 @@ version = "0.3"
 version = "0.3"
 
 [dependencies.gpui]
-version = "=0.3.16"
+version = "=0.3.0"
 optional = true
-package = "gpui-pre"
+package = "gpui"
 
 [dependencies.gpui-fast]
-version = "0.1.22"
-features = ["windows-manifest-provided-by-host"]
+version = "0.1.24"
 optional = true
 package = "gpui-fast"
 
@@ -156,8 +155,8 @@ version = "1"
 version = "1"
 
 [dependencies.sum-tree]
-version = "=0.3.16"
-package = "gpui-pre-sum-tree"
+version = "=0.3.0"
+package = "gpui_sum_tree"
 
 [dependencies.tracing]
 version = "0.1.41"
@@ -175,24 +174,23 @@ version = "1"
 version = "0.8"
 
 [dev-dependencies.gpui]
-version = "=0.3.16"
+version = "=0.3.0"
 features = [
     "test-support",
     "bench-support",
 ]
-package = "gpui-pre"
+package = "gpui"
 
 [dev-dependencies.gpui-fast]
-version = "0.1.22"
+version = "0.1.24"
 features = [
-    "windows-manifest-provided-by-host",
     "test-support",
     "bench-support",
 ]
 package = "gpui-fast"
 
 [dev-dependencies.gpui-fast-platform]
-version = "0.1.22"
+version = "0.1.24"
 features = [
     "font-kit",
     "x11",
@@ -203,7 +201,7 @@ features = [
 package = "gpui-fast-platform"
 
 [dev-dependencies.gpui_platform]
-version = "=0.3.16"
+version = "=0.3.0"
 features = [
     "font-kit",
     "x11",
@@ -211,14 +209,10 @@ features = [
     "runtime_shaders",
     "bench-support",
 ]
-package = "gpui-pre-platform"
+package = "gpui_platform"
 
 [dev-dependencies.indoc]
 version = "2"
-
-[dev-dependencies.reqwest_client]
-version = "=0.3.16"
-package = "gpui-pre-reqwest-client"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies.smol]
 version = "2"

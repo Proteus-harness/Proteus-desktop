@@ -1,5 +1,4 @@
 // Modified by Longbridge for gpui-fast.
-// Modified for gpui-fast releases: adapted to wgpu 30.0.1.
 #[cfg(not(target_family = "wasm"))]
 use crate::{WgpuRenderer, WgpuSurfaceConfig};
 #[cfg(not(target_family = "wasm"))]
@@ -156,7 +155,7 @@ impl WgpuContext {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn new_with_options(
+    fn new_with_options(
         instance: wgpu::Instance,
         surface: &wgpu::Surface<'_>,
         config: &WgpuSurfaceConfig,
@@ -189,10 +188,7 @@ impl WgpuContext {
         ))
     }
 
-    #[cfg(all(
-        not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
-    ))]
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
     pub(crate) fn new_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
         // Creating a device takes tens of milliseconds, and benchmarks create a headless
         // renderer for every window they open, so the process shares one device until it
@@ -211,10 +207,7 @@ impl WgpuContext {
         Ok(created)
     }
 
-    #[cfg(all(
-        not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
-    ))]
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
     pub(crate) fn create_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
         let instance = crate::fast::rounded_clip::headless_instance();
         let device_id_filter = Self::device_id_filter();
@@ -277,10 +270,7 @@ impl WgpuContext {
         ))
     }
 
-    #[cfg(all(
-        not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
-    ))]
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
     /// Both candidates are 8-bit RGBA-ordered or BGRA-ordered formats: headless readback
     /// copies rows as 4 bytes per pixel and only swizzles, so no other formats may be added
     /// here without updating it.
@@ -334,14 +324,20 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     fn device_id_filter() -> Option<u32> {
-        match std::env::var("ZED_DEVICE_ID") {
+        // Retain the original override for existing Proteus installations.
+        let key = if std::env::var_os("GPUI_DEVICE_ID").is_some() {
+            "GPUI_DEVICE_ID"
+        } else {
+            "ZED_DEVICE_ID"
+        };
+        match std::env::var(key) {
             Ok(value) => parse_pci_id(&value)
-                .context("Failed to parse device ID from `ZED_DEVICE_ID` environment variable")
+                .with_context(|| format!("Failed to parse device ID from `{key}`"))
                 .log_err(),
             Err(std::env::VarError::NotPresent) => None,
             error => {
                 error
-                    .context("Failed to read value of `ZED_DEVICE_ID` environment variable")
+                    .with_context(|| format!("Failed to read `{key}`"))
                     .log_err();
                 None
             }
@@ -477,6 +473,8 @@ impl WgpuContext {
         let required_limits = base_limits
             .using_resolution(adapter.limits())
             .using_alignment(adapter.limits());
+        let required_limits =
+            crate::fast::limits::clamp_unused_limits(required_limits, &adapter.limits());
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -498,6 +496,7 @@ impl WgpuContext {
                 },
                 trace: wgpu::Trace::Off,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                default_queue: wgpu::QueueDescriptor::default(),
             })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to create wgpu device: {e}"))?;
@@ -512,13 +511,13 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
-        Self::instance_with(wgpu::Backends::VULKAN | wgpu::Backends::GL, display)
+        Self::instance_with_backends(display, wgpu::Backends::VULKAN | wgpu::Backends::GL)
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn instance_with(
-        backends: wgpu::Backends,
+    fn instance_with_backends(
         display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+        backends: wgpu::Backends,
     ) -> wgpu::Instance {
         wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
@@ -527,6 +526,125 @@ impl WgpuContext {
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             display,
         })
+    }
+
+    /// Select the surface and device together: a surface must be created on
+    /// the same instance that selected the adapter. Imported Vulkan instances
+    /// also need the display handle passed explicitly on every surface.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn new_with_surface<W>(
+        window: &W,
+        create_surface: impl Fn(
+            &wgpu::Instance,
+            Option<&dyn wgpu::wgt::WgpuHasDisplayHandle>,
+        ) -> anyhow::Result<wgpu::Surface<'static>>,
+        config: &WgpuSurfaceConfig,
+        compositor_gpu: Option<CompositorGpuHint>,
+        reject_software: bool,
+    ) -> anyhow::Result<(wgpu::Surface<'static>, Self)>
+    where
+        W: raw_window_handle::HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
+    {
+        #[cfg(target_os = "linux")]
+        let compositor_gpu = compositor_gpu.or_else(boot_gpu_hint);
+        let trace = std::env::var("PROTEUS_STARTUP_TRACE").as_deref() == Ok("1");
+        let setup = |instance: wgpu::Instance,
+                     display: Option<Arc<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+                     hardware_only,
+                     start: std::time::Instant|
+         -> anyhow::Result<_> {
+            let surface = create_surface(&instance, display.as_deref())?;
+            let instance_time = start.elapsed();
+            let mut context = Self::new_with_options(
+                instance,
+                &surface,
+                config,
+                compositor_gpu,
+                hardware_only,
+            )?;
+            context.display = display;
+            if trace {
+                let info = context.adapter.get_info();
+                eprintln!(
+                    "PROTEUS_GPU backend={:?} adapter={:?} pci={:04x}:{:04x} instance_surface_ms={} adapter_device_ms={}",
+                    info.backend,
+                    info.name,
+                    info.vendor,
+                    info.device,
+                    instance_time.as_millis(),
+                    start.elapsed().saturating_sub(instance_time).as_millis()
+                );
+            }
+            Ok((surface, context))
+        };
+        let open = |backends, hardware_only| {
+            let start = std::time::Instant::now();
+            let instance = Self::instance_with_backends(Some(Box::new(window.clone())), backends);
+            setup(instance, None, hardware_only, start)
+        };
+
+        let native = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(backends) = wgpu::Backends::from_env() {
+                let selected = backends & native;
+                anyhow::ensure!(
+                    !selected.is_empty(),
+                    "WGPU_BACKEND must include vulkan or gl"
+                );
+                return open(selected, reject_software);
+            }
+            if crate::intel_vulkan::eligible(compositor_gpu) {
+                let start = std::time::Instant::now();
+                let selected = crate::intel_vulkan::instance().and_then(|instance| {
+                    let (surface, context) =
+                        setup(instance, Some(Arc::new(window.clone())), true, start)?;
+                    let info = context.adapter.get_info();
+                    anyhow::ensure!(
+                        compositor_gpu.is_some_and(|h| {
+                            info.vendor == h.vendor_id && info.device == h.device_id
+                        }),
+                        "Intel ICD selected a different adapter"
+                    );
+                    Ok((surface, context))
+                });
+                match selected {
+                    Ok(result) => return Ok(result),
+                    Err(error) => log::debug!("Direct Intel driver unavailable: {error:#}"),
+                }
+            }
+        }
+
+        // Proteus on Linux keeps a working hardware Vulkan adapter rather
+        // than loading EGL as well, even on a VM or a compositor mismatch.
+        // Only accept software Vulkan here if GL is also explicitly software;
+        // device recovery always requires hardware. Elsewhere retain upstream's
+        // ranking check. An explicit PCI ID may name a GL-only adapter.
+        let software_gl = cfg!(target_os = "linux")
+            && std::env::var("LIBGL_ALWAYS_SOFTWARE").is_ok_and(|value| {
+                value == "1"
+                    || value.eq_ignore_ascii_case("true")
+                    || value.eq_ignore_ascii_case("yes")
+            });
+        if Self::device_id_filter().is_none() {
+            match open(wgpu::Backends::VULKAN, reject_software || !software_gl) {
+                Ok((surface, context))
+                    if cfg!(target_os = "linux")
+                        || vulkan_choice_is_final(
+                            &context.adapter.get_info(),
+                            compositor_gpu.as_ref(),
+                        ) =>
+                {
+                    return Ok((surface, context));
+                }
+                Ok((_, context)) => log::info!(
+                    "Vulkan adapter {:?} might not be the best one, trying every backend",
+                    context.adapter.get_info().name
+                ),
+                Err(error) => log::warn!("Vulkan initialization failed: {error:#}"),
+            }
+        }
+        open(native, reject_software)
     }
 
     pub fn check_compatible_with_surface(&self, surface: &wgpu::Surface<'_>) -> anyhow::Result<()> {
@@ -571,7 +689,7 @@ impl WgpuContext {
         }
 
         if let Some(device_id) = device_id_filter {
-            log::info!("ZED_DEVICE_ID filter: {:#06x}", device_id);
+            log::info!("GPU device ID filter: {:#06x}", device_id);
         }
 
         Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
@@ -636,7 +754,7 @@ impl WgpuContext {
 
     /// Sort adapters into a single priority order. Tiers (from highest to lowest):
     ///
-    /// 1. ZED_DEVICE_ID match — explicit user override
+    /// 1. GPUI_DEVICE_ID (formerly ZED_DEVICE_ID) match — explicit user override
     /// 2. Compositor GPU match — the GPU the display server is rendering on
     /// 3. Device type (Discrete > Integrated > Other > Virtual > Cpu).
     ///    "Other" ranks above "Virtual" because OpenGL seems to count as "Other".
@@ -858,9 +976,26 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
     u32::from_str_radix(id, 16).context("parsing PCI ID as hex")
 }
 
+/// Whether `info`, the adapter chosen from a Vulkan-only instance, is also the one the
+/// selection in [`WgpuContext::sort_adapters`] would choose from a `VULKAN | GL` instance.
+#[cfg(not(target_family = "wasm"))]
+fn vulkan_choice_is_final(
+    info: &wgpu::AdapterInfo,
+    compositor_gpu: Option<&CompositorGpuHint>,
+) -> bool {
+    let outranks_gl = matches!(
+        info.device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::Other
+    );
+    let is_compositor_gpu = compositor_gpu.is_none_or(|hint| {
+        info.device != 0 && info.vendor == hint.vendor_id && info.device == hint.device_id
+    });
+    outranks_gl && is_compositor_gpu
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DeviceErrorState, parse_pci_id};
+    use super::{CompositorGpuHint, DeviceErrorState, parse_pci_id, vulkan_choice_is_final};
 
     #[test]
     fn device_errors_are_observed_independently() {
@@ -901,6 +1036,43 @@ mod tests {
             Some("replacement")
         );
         assert_eq!(replacement.observe_error(&mut generation), None);
+    }
+
+    fn adapter_info(device_type: wgpu::DeviceType, vendor: u32, device: u32) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: String::new(),
+            vendor,
+            device,
+            device_type,
+            device_pci_bus_id: String::new(),
+            driver: String::new(),
+            driver_info: String::new(),
+            backend: wgpu::Backend::Vulkan,
+            subgroup_min_size: 0,
+            subgroup_max_size: 0,
+            transient_saves_memory: None,
+            limit_bucket: None,
+        }
+    }
+
+    #[test]
+    fn vulkan_choice_is_final_only_when_gl_cannot_outrank_it() {
+        let hint = CompositorGpuHint {
+            vendor_id: 0x1002,
+            device_id: 0x15bf,
+        };
+        let integrated = adapter_info(wgpu::DeviceType::IntegratedGpu, 0x1002, 0x15bf);
+        assert!(vulkan_choice_is_final(&integrated, None));
+        assert!(vulkan_choice_is_final(&integrated, Some(&hint)));
+
+        // Another GPU than the compositor's: the hint ranks the compositor's GPU first.
+        let other_gpu = adapter_info(wgpu::DeviceType::DiscreteGpu, 0x10de, 0x2684);
+        assert!(vulkan_choice_is_final(&other_gpu, None));
+        assert!(!vulkan_choice_is_final(&other_gpu, Some(&hint)));
+
+        // GL reports no device ID, so a virtual GPU behind GL's "other" type loses to it.
+        let virtual_gpu = adapter_info(wgpu::DeviceType::VirtualGpu, 0x1af4, 0x1050);
+        assert!(!vulkan_choice_is_final(&virtual_gpu, None));
     }
 
     #[test]

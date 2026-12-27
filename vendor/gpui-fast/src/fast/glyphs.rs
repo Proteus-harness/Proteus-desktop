@@ -2,9 +2,9 @@
 //! Glyph painting that works out a run's rendering once, not once a glyph.
 
 use crate::{
-    App, AtlasTile, Bounds, ContentMask, DecorationRun, DevicePixels, FontId, GlyphId, Hsla,
-    IsZero, MonochromeSprite, Pixels, Point, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
-    SUBPIXEL_VARIANTS_Y, ScaledPixels, Size, SubpixelSprite, Window, util::round_half_toward_zero,
+    AtlasTile, Bounds, ContentMask, DecorationRun, DevicePixels, FontId, GlyphId, Hsla, IsZero,
+    MonochromeSprite, Pixels, Point, RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y,
+    ScaledPixels, Size, SubpixelSprite, Window, scene::Primitive, util::round_half_toward_zero,
 };
 use anyhow::Result;
 use std::borrow::Cow;
@@ -32,7 +32,12 @@ pub(crate) fn quantize_origin(origin: Point<ScaledPixels>) -> (Point<ScaledPixel
 /// upstream's `round_half_toward_zero(value * variants)`.
 fn quantize_axis(value: f32, variants: u8) -> (f32, u8) {
     let whole = value.floor();
-    let steps = round_half_toward_zero((value - whole) * variants as f32) as i32;
+    if variants == 1 {
+        return (whole + f32::from(value - whole > 0.5), 0);
+    }
+    let scaled = (value - whole) * variants as f32;
+    let lower = scaled as i32;
+    let steps = lower + i32::from(scaled - lower as f32 > 0.5);
     let carry = steps / variants as i32;
     (whole + carry as f32, (steps % variants as i32) as u8)
 }
@@ -211,7 +216,9 @@ impl Window {
                     let tile = self
                         .sprite_atlas
                         .get_or_insert_with(params.clone().into(), &mut || {
-                            let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
+                            let (size, bytes) = self
+                                .text_system()
+                                .rasterize_glyph_with_bounds(&params, raster_bounds)?;
                             Ok(Some((size, Cow::Owned(bytes))))
                         })?
                         .expect("Callback above only errors or returns Some");
@@ -225,8 +232,8 @@ impl Window {
                 size: tile.bounds.size.map(Into::into),
             };
 
-            if subpixel_rendering {
-                self.paint_text_primitive(SubpixelSprite {
+            let sprite = if subpixel_rendering {
+                Primitive::SubpixelSprite(SubpixelSprite {
                     order: 0,
                     pad: 0,
                     bounds,
@@ -234,9 +241,9 @@ impl Window {
                     color: color.opacity(element_opacity),
                     tile,
                     transformation,
-                });
+                })
             } else {
-                self.paint_text_primitive(MonochromeSprite {
+                Primitive::MonochromeSprite(MonochromeSprite {
                     order: 0,
                     animation: Default::default(),
                     bounds,
@@ -244,7 +251,14 @@ impl Window {
                     color: color.opacity(element_opacity),
                     tile,
                     transformation,
-                });
+                })
+            };
+            if self.has_text_edge_fade() || crate::fast::glyph_transform::is_transformed(self) {
+                self.paint_text_primitive(sprite);
+            } else {
+                self.next_frame
+                    .scene
+                    .insert_layer_text(sprite, bounds, content_mask.bounds);
             }
         }
         Ok(())
@@ -484,19 +498,20 @@ const BOUNDING_BOXES: usize = 16;
 #[inline]
 pub(crate) fn bounding_box(
     window: &mut Window,
-    cx: &App,
     font_id: FontId,
     font_size: Pixels,
 ) -> Bounds<Pixels> {
-    let boxes = &mut window.fast_glyph_bounds.bounding_boxes;
-    if let Some((_, _, bounds)) = boxes
+    if let Some((_, _, bounds)) = window
+        .fast_glyph_bounds
+        .bounding_boxes
         .iter()
         .rev()
         .find(|(id, size, _)| *id == font_id && *size == font_size)
     {
         return *bounds;
     }
-    let bounds = cx.text_system().bounding_box(font_id, font_size);
+    let bounds = window.text_system().bounding_box(font_id, font_size);
+    let boxes = &mut window.fast_glyph_bounds.bounding_boxes;
     if boxes.len() == BOUNDING_BOXES {
         boxes.remove(0);
     }

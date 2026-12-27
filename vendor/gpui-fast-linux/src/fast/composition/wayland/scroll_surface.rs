@@ -1,7 +1,7 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui::{Bounds, DevicePixels, Scene, ScrollSurface, Size, Task};
-use gpui_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
+use gpui_renderer_wgpu::{WgpuRenderer, WgpuSurfaceConfig, wgpu};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::{Composition, Globals, WaylandSubsurface, raw_window};
@@ -225,8 +225,13 @@ impl Composition {
         // scroll frame does not pay to configure it again.
         if surface.finish_hide(viewport) {
             let owner = Rc::downgrade(&self.0);
+            let delay = composition
+                .globals
+                .executor
+                .background_executor()
+                .timer(UNMAPPED_TARGET_GRACE);
             surface.retirement = Some(composition.globals.executor.spawn(async move {
-                smol::Timer::after(UNMAPPED_TARGET_GRACE).await;
+                delay.await;
                 let Some(owner) = owner.upgrade() else {
                     return;
                 };

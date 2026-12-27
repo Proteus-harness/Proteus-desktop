@@ -1,5 +1,4 @@
 // Modified by Longbridge for gpui-fast.
-// Modified for gpui-fast releases: adapted to wgpu 30.0.1.
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -203,14 +202,14 @@ pub(crate) struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
-    pub(crate) target_format: wgpu::TextureFormat,
+    pub(crate) target_format: wgpu::TextureFormat, // read by crate::fast::frame
     max_texture_size: u32,
     pub(crate) fast_frame: crate::fast::frame::FrameState,
 }
 
 /// GPU resources of a windowed renderer. A surface is only ever configured against the
 /// device that owns `core`, so it cannot outlive it: there is no surface-only state.
-enum RendererState {
+pub(crate) enum RendererState {
     /// Frames can be drawn.
     Ready {
         surface: wgpu::Surface<'static>,
@@ -231,8 +230,8 @@ pub struct WgpuRenderer {
     /// Compositor GPU hint for adapter selection (unused on WASM).
     #[allow(dead_code)]
     pub(crate) compositor_gpu: Option<CompositorGpuHint>,
-    state: RendererState,
-    surface_config: wgpu::SurfaceConfiguration,
+    pub(crate) state: RendererState,
+    pub(crate) surface_config: wgpu::SurfaceConfiguration,
     pub(crate) atlas: Arc<WgpuAtlas>,
     transparent_alpha_mode: wgpu::CompositeAlphaMode,
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
@@ -243,6 +242,69 @@ pub struct WgpuRenderer {
     observed_error_generation: u64,
     last_surface_error: Option<String>,
     needs_redraw: bool,
+}
+
+/// The format of a surface's textures, and the format GPUI draws into them with.
+///
+/// The shaders write sRGB-encoded colors, so they draw through a non-sRGB view, which stores
+/// them unchanged. An sRGB view would encode them a second time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SurfaceFormats {
+    texture: wgpu::TextureFormat,
+    view: wgpu::TextureFormat,
+}
+
+impl SurfaceFormats {
+    /// Picks the formats for a surface that supports `available` texture formats, preferring
+    /// 8-bit non-sRGB formats. When the surface supports only sRGB formats, the view is their
+    /// non-sRGB counterpart, if `view_formats_supported`.
+    fn choose(available: &[wgpu::TextureFormat], view_formats_supported: bool) -> Option<Self> {
+        let preferred = [
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ];
+        let non_srgb = preferred
+            .into_iter()
+            .find(|format| available.contains(format))
+            .or_else(|| {
+                available
+                    .iter()
+                    .copied()
+                    .find(|format| !format.has_srgb_suffix())
+            });
+        if let Some(format) = non_srgb {
+            return Some(Self {
+                texture: format,
+                view: format,
+            });
+        }
+        let texture = *available.first()?;
+        let view = if view_formats_supported {
+            texture.remove_srgb_suffix()
+        } else {
+            texture
+        };
+        Some(Self { texture, view })
+    }
+
+    fn of(config: &wgpu::SurfaceConfiguration) -> Self {
+        Self {
+            texture: config.format,
+            view: config
+                .view_formats
+                .first()
+                .copied()
+                .unwrap_or(config.format),
+        }
+    }
+
+    fn view_formats(self) -> Vec<wgpu::TextureFormat> {
+        if self.view == self.texture {
+            Vec::new()
+        } else {
+            vec![self.view]
+        }
+    }
 }
 
 impl WgpuRenderer {
@@ -283,28 +345,42 @@ impl WgpuRenderer {
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
 
-        crate::fast::wgpu_context::note_gpu_context(&gpu_context);
-        let mut ctx_ref = gpu_context.borrow_mut();
-        let surface_configured = ctx_ref.is_none();
-        let (context, surface) = match ctx_ref.as_mut() {
-            Some(context) => {
-                let surface = create_surface(
-                    &context.instance,
-                    window_handle.as_raw(),
-                    context.display.as_deref(),
-                )?;
-                context.check_compatible_with_surface(&surface)?;
-                (context, surface)
-            }
+        let raw_window_handle = window_handle.as_raw();
+
+        // An existing context's instance must create the surface, since the surface has to come
+        // from the instance that selects the adapter, or wgpu panics. Without a context, the
+        // first window's surface and the context come out of one call: which instance they
+        // come from is decided there.
+        let existing_instance = gpu_context
+            .borrow()
+            .as_ref()
+            .map(|ctx| (ctx.instance.clone(), ctx.display.clone()));
+        let (surface, new_context) = match existing_instance {
+            Some((instance, display)) => (
+                create_surface(&instance, raw_window_handle, display.as_deref())?,
+                None,
+            ),
             None => {
-                let (context, surface) = create_window_context(
+                let (surface, context) = WgpuContext::new_with_surface(
                     window,
-                    window_handle.as_raw(),
+                    |instance, display| create_surface(instance, raw_window_handle, display),
                     &config,
                     compositor_gpu,
                     false,
                 )?;
-                (ctx_ref.insert(context), surface)
+                (surface, Some(context))
+            }
+        };
+
+        crate::fast::wgpu_context::note_gpu_context(&gpu_context);
+        let mut ctx_ref = gpu_context.borrow_mut();
+        let surface_configured = new_context.is_some();
+        let context = match new_context {
+            Some(new_context) => ctx_ref.insert(new_context),
+            None => {
+                let context = ctx_ref.as_mut().expect("the context existed above");
+                context.check_compatible_with_surface(&surface)?;
+                context
             }
         };
 
@@ -358,30 +434,28 @@ impl WgpuRenderer {
         wgpu::CompositeAlphaMode,
     )> {
         let surface_caps = surface.get_capabilities(adapter);
-        let preferred_formats = [
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::TextureFormat::Rgba8Unorm,
-        ];
-        let surface_format = crate::fast::surface_format::preferred_canvas(&surface_caps.formats)
-            .or_else(|| {
-                preferred_formats
-                    .into_iter()
-                    .find(|f| surface_caps.formats.contains(f))
+        let view_formats_supported = adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
+        let formats = crate::fast::surface_format::preferred_canvas(&surface_caps.formats)
+            .map(|format| SurfaceFormats {
+                texture: format,
+                view: format,
             })
-            .or_else(|| {
-                surface_caps
-                    .formats
-                    .iter()
-                    .find(|format| !format.is_srgb())
-                    .copied()
-            })
-            .or_else(|| surface_caps.formats.first().copied())
+            .or_else(|| SurfaceFormats::choose(&surface_caps.formats, view_formats_supported))
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "Surface reports no supported texture formats for adapter {:?}",
                     adapter.get_info().name
                 )
             })?;
+        if formats.view.has_srgb_suffix() {
+            warn!(
+                "Surface only supports sRGB formats and can't be drawn through a non-sRGB view; \
+                 colors will be too light"
+            );
+        }
 
         let pick_alpha_mode =
             |preferences: &[wgpu::CompositeAlphaMode]| -> anyhow::Result<wgpu::CompositeAlphaMode> {
@@ -431,7 +505,7 @@ impl WgpuRenderer {
 
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
+            format: formats.texture,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
             height: clamped_height.max(1),
@@ -450,7 +524,7 @@ impl WgpuRenderer {
                 2
             },
             alpha_mode,
-            view_formats: vec![],
+            view_formats: formats.view_formats(),
         };
 
         Ok((surface_config, transparent_alpha_mode, opaque_alpha_mode))
@@ -470,10 +544,10 @@ impl WgpuRenderer {
         // Adapter selection configures the surface with this same configuration when it
         // creates the context, so only configure it here when that did not happen.
         if !surface_configured {
-            surface.configure(&context.device, &surface_config);
+            crate::fast::surface_config::configure(&surface, &context.device, &surface_config)?;
         }
 
-        let surface_format = surface_config.format;
+        let surface_format = SurfaceFormats::of(&surface_config).view;
         let alpha_mode = surface_config.alpha_mode;
         let max_texture_size = context.device.limits().max_texture_dimension_2d;
         #[cfg(not(target_family = "wasm"))]
@@ -638,6 +712,7 @@ impl WgpuRendererCore {
             format: wgpu::TextureFormat::Rgba32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let capacity = u64::from(width) * u64::from(height) * INSTANCE_TEXTURE_TEXEL_SIZE;
@@ -962,7 +1037,7 @@ impl WgpuRenderer {
             return;
         }
         self.surface_config.alpha_mode = new_alpha_mode;
-        let format = self.surface_config.format;
+        let format = SurfaceFormats::of(&self.surface_config).view;
 
         let Some(core) = self.core_mut() else {
             return;
@@ -1036,6 +1111,7 @@ impl WgpuRenderer {
             self.device_errors
                 .observe_error(&mut self.observed_error_generation)
         }) {
+            crate::fast::frame::FrameState::invalidate_layer_caches(&mut core.fast_frame);
             self.failed_frame_count += 1;
             log::error!(
                 "GPU error during frame (failure {} of 10): {error}",
@@ -1083,9 +1159,10 @@ impl WgpuRenderer {
             width: DevicePixels(frame.texture.width() as i32),
             height: DevicePixels(frame.texture.height() as i32),
         };
-        let frame_view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let frame_view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(SurfaceFormats::of(&self.surface_config).view),
+            ..Default::default()
+        });
         if let Err(error) =
             core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
         {
@@ -1274,7 +1351,7 @@ impl WgpuRendererCore {
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
         queries: Option<&mut (dyn FrameQueries + 'static)>,
-    ) -> Result<wgpu::SubmissionIndex> {
+    ) -> Result<()> {
         anyhow::ensure!(
             size.width.0 > 0 && size.height.0 > 0,
             "invalid render target size: {size:?}"
@@ -1316,11 +1393,9 @@ impl WgpuRendererCore {
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
-    ) -> Result<wgpu::SubmissionIndex> {
-        if let Some(submission) =
-            crate::fast::frame::record_frame(self, scene, frame_view, size, clear_color)?
-        {
-            return Ok(submission);
+    ) -> Result<()> {
+        if crate::fast::frame::record_frame(self, scene, frame_view, size, clear_color)? {
+            return Ok(());
         }
         let mut instance_offset = 0;
         let instance_bindings = self
@@ -1509,11 +1584,10 @@ impl WgpuRendererCore {
             }
         }
 
-        let submission = self
-            .resources()
+        self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));
-        Ok(submission)
+        Ok(())
     }
 
     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
@@ -1546,6 +1620,7 @@ impl WgpuRendererCore {
                 format: DEPTH_FORMAT,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.depth_texture = Some(DepthTexture { texture, view });
@@ -2087,6 +2162,7 @@ impl WgpuRenderer {
         if let Some(mode) = config.preferred_present_mode {
             self.surface_config.present_mode = mode;
         }
+        crate::fast::composition::clamp_present_mode(self, &surface);
 
         let mut core = match std::mem::replace(&mut self.state, RendererState::Released) {
             RendererState::Ready {
@@ -2102,12 +2178,9 @@ impl WgpuRenderer {
             }
         };
         if alpha_mode_changed {
-            core.rebuild_pipelines(self.surface_config.format, alpha_mode);
+            core.rebuild_pipelines(SurfaceFormats::of(&self.surface_config).view, alpha_mode);
         }
-        surface.configure(&core.resources.device, &self.surface_config);
-        self.state = RendererState::Ready { surface, core };
-
-        Ok(())
+        crate::fast::surface_config::configure_moved(self, surface, core)
     }
 
     pub fn destroy(&mut self) {
@@ -2174,9 +2247,9 @@ impl WgpuRenderer {
             // may need more time to come back (e.g. after suspend/resume).
             std::thread::sleep(std::time::Duration::from_millis(350));
 
-            let (new_context, surface) = create_window_context(
+            let (surface, new_context) = WgpuContext::new_with_surface(
                 window,
-                window_handle.as_raw(),
+                |instance, display| create_surface(instance, window_handle.as_raw(), display),
                 &config,
                 self.compositor_gpu,
                 true,
@@ -2218,19 +2291,13 @@ impl WgpuRenderer {
     }
 }
 
-#[cfg(all(
-    not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
-))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 struct HeadlessRenderTarget {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
 
-#[cfg(all(
-    not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
-))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 impl HeadlessRenderTarget {
     fn size(&self) -> Size<DevicePixels> {
         Size {
@@ -2240,10 +2307,7 @@ impl HeadlessRenderTarget {
     }
 }
 
-#[cfg(all(
-    not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
-))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 pub struct WgpuHeadlessRenderer {
     context: WgpuContext,
     pub(crate) core: WgpuRendererCore,
@@ -2442,7 +2506,9 @@ impl QueryPool {
             remaining -= queries;
         }
         encoder.copy_buffer_to_buffer(&resolve_buffer, 0, &readback_buffer, 0, size);
-        let submission = queue.submit(std::iter::once(encoder.finish()));
+        let submission = queue
+            .submit(std::iter::once(encoder.finish()))
+            .context("GPU frame query submission did not start")?;
         let (sender, receiver) = std::sync::mpsc::channel();
         readback_buffer
             .slice(..)
@@ -2464,10 +2530,7 @@ impl QueryPool {
     }
 }
 
-#[cfg(all(
-    not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
-))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 impl WgpuHeadlessRenderer {
     pub fn new() -> anyhow::Result<Self> {
         let (context, target_format) = WgpuContext::new_headless()?;
@@ -2531,6 +2594,7 @@ impl WgpuHeadlessRenderer {
                 format: self.core.target_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.render_target = Some(HeadlessRenderTarget { texture, view });
@@ -2538,15 +2602,13 @@ impl WgpuHeadlessRenderer {
     }
 
     fn check_gpu_errors(&mut self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            !self.context.device_lost(),
-            "GPU device was lost during headless rendering"
-        );
+        crate::fast::frame::check_headless_device(&self.context, &mut self.core.fast_frame)?;
         if let Some(error) = self
             .context
             .errors()
             .observe_error(&mut self.observed_error_generation)
         {
+            crate::fast::frame::FrameState::invalidate_layer_caches(&mut self.core.fast_frame);
             anyhow::bail!("GPU error during headless rendering: {error}");
         }
         Ok(())
@@ -2660,7 +2722,8 @@ impl WgpuHeadlessRenderer {
             .core
             .resources
             .queue
-            .submit(std::iter::once(encoder.finish()));
+            .submit(std::iter::once(encoder.finish()))
+            .context("headless readback submission did not start")?;
         let (sender, receiver) = std::sync::mpsc::channel();
         readback_buffer
             .slice(..)
@@ -2707,10 +2770,7 @@ impl WgpuHeadlessRenderer {
     }
 }
 
-#[cfg(all(
-    not(target_family = "wasm"),
-    any(test, feature = "bench-support", feature = "test-support")
-))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
     fn render_scene_to_image(
         &mut self,
@@ -2757,102 +2817,6 @@ fn instance_range(range: Range<usize>) -> Range<u32> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn create_window_context<W>(
-    window: &W,
-    handle: raw_window_handle::RawWindowHandle,
-    config: &WgpuSurfaceConfig,
-    compositor_gpu: Option<CompositorGpuHint>,
-    reject_software: bool,
-) -> anyhow::Result<(WgpuContext, wgpu::Surface<'static>)>
-where
-    W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
-{
-    let trace = std::env::var("PROTEUS_STARTUP_TRACE").as_deref() == Ok("1");
-    let setup = |instance: wgpu::Instance,
-                 display: Option<Arc<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
-                 hardware_only,
-                 start: std::time::Instant|
-     -> anyhow::Result<_> {
-        let surface = create_surface(&instance, handle, display.as_deref())?;
-        let instance_time = start.elapsed();
-        let mut context = WgpuContext::new_with_options(
-            instance,
-            &surface,
-            config,
-            compositor_gpu,
-            hardware_only,
-        )?;
-        context.display = display;
-        if trace {
-            let info = context.adapter.get_info();
-            eprintln!(
-                "PROTEUS_GPU backend={:?} adapter={:?} pci={:04x}:{:04x} instance_surface_ms={} adapter_device_ms={}",
-                info.backend,
-                info.name,
-                info.vendor,
-                info.device,
-                instance_time.as_millis(),
-                start.elapsed().saturating_sub(instance_time).as_millis()
-            );
-        }
-        Ok((context, surface))
-    };
-
-    let open = |backends, hardware_only| {
-        let start = std::time::Instant::now();
-        setup(
-            WgpuContext::instance_with(backends, Some(Box::new(window.clone()))),
-            None,
-            hardware_only,
-            start,
-        )
-    };
-
-    let native = wgpu::Backends::VULKAN | wgpu::Backends::GL;
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(backends) = wgpu::Backends::from_env() {
-            let selected = backends & native;
-            anyhow::ensure!(
-                !selected.is_empty(),
-                "WGPU_BACKEND must include vulkan or gl"
-            );
-            return open(selected, reject_software);
-        }
-        let hint = compositor_gpu.or_else(crate::wgpu_context::boot_gpu_hint);
-        if crate::intel_vulkan::eligible(hint) {
-            let start = std::time::Instant::now();
-            let selected = crate::intel_vulkan::instance().and_then(|instance| {
-                let (context, surface) =
-                    setup(instance, Some(Arc::new(window.clone())), true, start)?;
-                let info = context.adapter.get_info();
-                anyhow::ensure!(
-                    hint.is_some_and(|h| info.vendor == h.vendor_id && info.device == h.device_id),
-                    "Intel ICD selected a different adapter"
-                );
-                Ok((context, surface))
-            });
-            match selected {
-                Ok(result) => return Ok(result),
-                Err(error) => log::debug!("Direct Intel driver unavailable: {error:#}"),
-            }
-        }
-        // EGL initializes a second driver and context even if Vulkan wins.
-        // Normally probe it before accepting a CPU adapter: GL may be hardware
-        // accelerated. With software GL explicitly requested, it cannot improve
-        // on a working Vulkan adapter. Device recovery still requires hardware.
-        let software_gl = std::env::var("LIBGL_ALWAYS_SOFTWARE").is_ok_and(|value| {
-            value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
-        });
-        match open(wgpu::Backends::VULKAN, reject_software || !software_gl) {
-            Ok(selected) => return Ok(selected),
-            Err(error) => log::warn!("Vulkan initialization failed: {error:#}"),
-        }
-    }
-    open(native, reject_software)
-}
-
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn create_surface(
     instance: &wgpu::Instance,
     raw_window_handle: raw_window_handle::RawWindowHandle,
@@ -2868,7 +2832,7 @@ pub(crate) fn create_surface(
                 raw_display_handle,
                 raw_window_handle,
             })
-            .map_err(|e| anyhow::anyhow!("{e}"))
+            .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))
     }
 }
 
@@ -2882,20 +2846,23 @@ impl RenderingParameters {
     pub(crate) fn new() -> Self {
         use std::env;
 
-        let gamma = env::var("ZED_FONTS_GAMMA")
+        let gamma = env::var("GPUI_FONTS_GAMMA")
+            .or_else(|_| env::var("ZED_FONTS_GAMMA"))
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(1.8_f32)
             .clamp(1.0, 2.2);
         let gamma_ratios = get_gamma_correction_ratios(gamma);
 
-        let grayscale_enhanced_contrast = env::var("ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST")
+        let grayscale_enhanced_contrast = env::var("GPUI_FONTS_GRAYSCALE_ENHANCED_CONTRAST")
+            .or_else(|_| env::var("ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST"))
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(1.0_f32)
             .max(0.0);
 
-        let subpixel_enhanced_contrast = env::var("ZED_FONTS_SUBPIXEL_ENHANCED_CONTRAST")
+        let subpixel_enhanced_contrast = env::var("GPUI_FONTS_SUBPIXEL_ENHANCED_CONTRAST")
+            .or_else(|_| env::var("ZED_FONTS_SUBPIXEL_ENHANCED_CONTRAST"))
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.5_f32)
@@ -3301,6 +3268,65 @@ mod tests {
                 32.0_f32.to_bits(),
                 33.0_f32.to_bits(),
             ]
+        );
+    }
+
+    #[test]
+    fn surface_formats_prefer_8_bit_non_srgb_formats() {
+        use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgb10a2Unorm, Rgba8Unorm};
+
+        let chosen = SurfaceFormats::choose(&[Bgra8UnormSrgb, Rgb10a2Unorm, Rgba8Unorm], true);
+        assert_eq!(
+            chosen,
+            Some(SurfaceFormats {
+                texture: Rgba8Unorm,
+                view: Rgba8Unorm,
+            })
+        );
+        let chosen = SurfaceFormats::choose(&[Bgra8UnormSrgb, Rgb10a2Unorm], true);
+        assert_eq!(
+            chosen,
+            Some(SurfaceFormats {
+                texture: Rgb10a2Unorm,
+                view: Rgb10a2Unorm,
+            })
+        );
+        let chosen = SurfaceFormats::choose(&[Bgra8Unorm], false);
+        assert_eq!(chosen.map(SurfaceFormats::view_formats), Some(Vec::new()));
+        assert_eq!(SurfaceFormats::choose(&[], true), None);
+    }
+
+    #[test]
+    fn surface_formats_draw_to_srgb_only_surfaces_through_a_non_srgb_view() {
+        use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8UnormSrgb};
+
+        let chosen = SurfaceFormats::choose(&[Bgra8UnormSrgb, Rgba8UnormSrgb], true);
+        let expected = SurfaceFormats {
+            texture: Bgra8UnormSrgb,
+            view: Bgra8Unorm,
+        };
+        assert_eq!(chosen, Some(expected));
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: expected.texture,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width: 1,
+            height: 1,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: expected.view_formats(),
+        };
+        assert_eq!(SurfaceFormats::of(&config), expected);
+
+        let chosen = SurfaceFormats::choose(&[Bgra8UnormSrgb], false);
+        assert_eq!(
+            chosen,
+            Some(SurfaceFormats {
+                texture: Bgra8UnormSrgb,
+                view: Bgra8UnormSrgb,
+            })
         );
     }
 }

@@ -1,4 +1,4 @@
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use gpui_kit::component::h_flex;
 use gpui_kit::component::progress::ProgressCircle;
@@ -11,7 +11,7 @@ const STRIP_DIAMETER: f32 = 18.;
 const STROKE_RATIO: f32 = 0.12;
 const INNER_DIAMETER_RATIO: f32 = 1. - 2. * STROKE_RATIO;
 static TABULAR: LazyLock<FontFeatures> =
-    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+    LazyLock::new(|| FontFeatures::new([(FontFeatureTag::expect_valid(*b"tnum"), 1)]));
 
 /// Keep the narrow rail label within four glyphs. The tooltip retains the
 /// exact measurement, including for counts rounded across a magnitude.

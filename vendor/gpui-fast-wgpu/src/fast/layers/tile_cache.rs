@@ -331,6 +331,7 @@ fn create_tile_texture(
     size: u32,
 ) -> TileTexture {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: Some("scroll_layer_tile"),
         size: wgpu::Extent3d {
             width: size,
