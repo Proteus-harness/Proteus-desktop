@@ -267,3 +267,13 @@ style clones. The first override on a shared bundle detaches it via
 behind `Rc` on the UI thread so layout clones can reuse them. Unset overrides
 require no allocation. Keep the clone-isolation and value-equality test in
 `text/style.rs` when rebasing.
+
+## Capped auto-grow textareas
+
+Flex layout can probe a zero-width field before assigning its actual width.
+Once hard lines alone fill the row cap, the height no longer depends on the
+probe. With negative text space plain soft-wrapped text that already fills
+the cap cannot get shorter either. These measurements leave the wrap map
+alone. Prepaint checks the map against the actual width, even if the field
+has not moved since the last frame. Test `capped_auto_grow_keeps_the_real_wrap_map_across_flex_probes`
+together with first-frame height, resizing and scroll at fractional scale.

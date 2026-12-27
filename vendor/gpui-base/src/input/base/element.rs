@@ -394,8 +394,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut gpui::Context<Self>,
     ) {
         if self.mode.is_auto_grow() || self.is_single_line() {
-            if width_changed {
+            // The last measured width need not be the one we actually paint.
+            if width_changed
+                || self.mode.is_auto_grow() && self.display_map.wrap_width() != wrap_width
+            {
                 self.display_map.on_layout_changed(wrap_width, cx);
+                self.mode.update_auto_grow(&self.display_map);
             }
             return;
         }
@@ -2338,6 +2342,41 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     /// when it doesn't wrap.
     fn wrap_width(state: &InputBaseState<M>, text_width: Pixels) -> Option<Pixels> {
         (state.is_multi_line() && state.soft_wrap).then(|| text_width - RIGHT_MARGIN)
+    }
+
+    /// Taffy can offer several widths (including zero) before choosing one.
+    /// A measurement only needs the capped height, not a new map at every width.
+    fn measure_auto_grow_rows(
+        state: &mut InputBaseState<M>,
+        width: Option<Pixels>,
+        cx: &mut App,
+    ) -> usize {
+        let cap = state.mode.max_rows();
+        // Every hard line contributes at least one wrap row, even when empty.
+        if state.text.lines_len() >= cap {
+            state.mode.set_rows(cap);
+            return cap;
+        }
+        if let Some(width) = width {
+            // No gutter in auto grow; only a left scrollbar's clearance comes off
+            // the width, as in prepaint.
+            let (_, _, reserved) = Self::text_columns(state, px(0.), width, cx);
+            let wrap_width = Self::wrap_width(state, width - reserved);
+            // With negative space even a zero-advance grapheme cannot fit. The
+            // text wrapper consumes one whole grapheme per row, so a plain-text
+            // map already at the cap cannot get shorter. Tokens wrap separately.
+            if wrap_width.is_some_and(|w| w < px(0.))
+                && state.inline_tokens.is_none()
+                && state.display_map.wrap_row_count() >= cap
+                && !state.display_map.has_stale_lines()
+            {
+                return cap;
+            }
+            state.display_map.ensure_text_prepared(&state.text, cx);
+            state.display_map.on_layout_changed(wrap_width, cx);
+            state.mode.update_auto_grow(&state.display_map);
+        }
+        cap.min(state.mode.rows())
     }
 
     /// Layout shaped lines for whitespace indicators (space and tab).
@@ -4369,16 +4408,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     _ => None,
                 });
                 let rows = field.update(cx, |state, cx| {
-                    if let Some(width) = width {
-                        state.display_map.ensure_text_prepared(&state.text, cx);
-                        // No gutter in auto grow; only a left scrollbar's
-                        // clearance comes off the width, as in prepaint.
-                        let (_, _, reserved) = Self::text_columns(state, px(0.), width, cx);
-                        let wrap_width = Self::wrap_width(state, width - reserved);
-                        state.display_map.on_layout_changed(wrap_width, cx);
-                        state.mode.update_auto_grow(&state.display_map);
-                    }
-                    state.mode.max_rows().min(state.mode.rows())
+                    Self::measure_auto_grow_rows(state, width, cx)
                 });
                 size(
                     width.unwrap_or_default(),
@@ -6279,6 +6309,50 @@ mod tests {
                 field.line_height().unwrap(),
             )
         })
+    }
+
+    #[gpui::test]
+    fn capped_auto_grow_keeps_the_real_wrap_map_across_flex_probes(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ScaledTextareaHarness(cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx)
+                    .auto_grow(1, 3)
+                    .default_value("a\n\n")
+            }))
+        });
+        let field = view.read_with(cx, |view, _| view.0.clone());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            field.update(cx, |state, cx| {
+                let probe = TextElement::<crate::input::TextareaMode>::measure_auto_grow_rows;
+                assert_eq!(state.display_map.wrap_row_count(), 3);
+                let width = state.display_map.wrap_width().unwrap();
+                assert!(width > px(0.));
+                for w in [0., 4., 120., 800.] {
+                    assert_eq!(probe(state, Some(px(w)), cx), 3);
+                    assert_eq!(state.display_map.wrap_width(), Some(width));
+                }
+
+                // One long soft-wrapped line can shrink, unlike three hard lines.
+                state.set_value("word 界 e\u{301} ".repeat(24), window, cx);
+                assert!(state.display_map.wrap_row_count() > 3);
+                let version = state.display_map.version();
+                assert_eq!(probe(state, Some(px(0.)), cx), 3);
+                assert_eq!(state.display_map.version(), version);
+                assert_eq!(probe(state, Some(px(10000.)), cx), 1);
+                assert_eq!(state.display_map.wrap_row_count(), 1);
+
+                // An intermediate probe did not change the actual window width.
+                state.wrap_for_frame(Some(width), false, px(18.), px(54.), window, cx);
+                assert_eq!(state.display_map.wrap_width(), Some(width));
+                assert!(state.display_map.wrap_row_count() > 3);
+                assert_eq!(state.mode.rows(), 3);
+                state.set_value("x", window, cx);
+                assert_eq!(probe(state, Some(px(0.)), cx), 1);
+            });
+        });
     }
 
     #[gpui::test]
