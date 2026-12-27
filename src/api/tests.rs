@@ -269,8 +269,6 @@ fn typed_sse_envelope_preserves_fragmented_snapshot_and_response_errors() {
 
 #[test]
 fn sse_fast_envelope_does_not_relax_or_replace_the_canonical_decoder() {
-    use proteus_contracts::app_protocol::StdioOutput;
-
     let snapshot = r#"{"session_id":"00000000-0000-0000-0000-00000000002a","stream_id":"fixture","seq":1,"transcript":[],"history":null,"execution":{"active":null,"last":null}}"#;
     let event = format!(r#"{{"type":"session_snapshot","snapshot":{snapshot}}}"#);
     for wire in [
@@ -286,15 +284,117 @@ fn sse_fast_envelope_does_not_relax_or_replace_the_canonical_decoder() {
         format!(r#"{{"type":"event","event":{event}}} 0"#),
         r#"{"type":"event","event":{"type":"session_snapshot","snapshot":null}}"#.into(),
     ] {
-        let expected = match serde_json::from_str::<StdioOutput>(&wire) {
-            Ok(StdioOutput::Event { event }) => Ok(serde_json::to_value(event).unwrap()),
-            Ok(_) => Err("unexpected response on the event stream".to_owned()),
-            Err(error) => Err(error.to_string()),
+        assert_canonical(&wire);
+    }
+}
+
+fn assert_canonical(wire: &str) {
+    use proteus_contracts::app_protocol::StdioOutput;
+    let expected = match serde_json::from_str::<StdioOutput>(wire) {
+        Ok(StdioOutput::Event { event }) => Ok(serde_json::to_value(event).unwrap()),
+        Ok(_) => Err("unexpected response on the event stream".to_owned()),
+        Err(error) => Err(error.to_string()),
+    };
+    let actual = super::parse_output(wire)
+        .map(|event| serde_json::to_value(event).unwrap())
+        .map_err(|error| error.to_string());
+    assert_eq!(actual, expected, "{wire}");
+}
+
+#[test]
+fn runtime_records_keep_envelopes_across_fragmentation_and_heartbeat() {
+    use super::{EventStream, StreamItem};
+    use proteus_contracts::app_protocol::{AppServerEvent, StdioOutput};
+    use proteus_contracts::domain::{Event, EventContext, EventEnvelope, ToolResult};
+    use uuid::Uuid;
+
+    let message_id = new_message_id();
+    let context = EventContext::new(Uuid::from_u128(1), Uuid::from_u128(2), None);
+    let events = [
+        Event::AssistantTextDelta {
+            message_id,
+            phase: None,
+            offset: 0,
+            text: "я\n界".into(),
+        },
+        Event::AssistantReasoningTextDelta {
+            message_id,
+            offset: 8,
+            text: "ещё".into(),
+        },
+        Event::ToolFinished {
+            result: ToolResult::ok("call".into(), "Ж\n\t".repeat(4096))
+                .with_metadata(serde_json::json!({"nested":[1, false, null, {"type":"response"}]})),
+        },
+    ];
+    let mut records = String::new();
+    let mut expected = Vec::new();
+    for (i, event) in events.into_iter().enumerate() {
+        let envelope = EventEnvelope::new(context.clone(), i as u64, event);
+        let wire = serde_json::to_string(&StdioOutput::Event {
+            event: Box::new(AppServerEvent::Runtime {
+                envelope: Box::new(envelope.clone()),
+            }),
+        })
+        .unwrap();
+        assert_canonical(&wire);
+        records.push_str(&format!("event: output\ndata: {wire}\n\n: heartbeat\n\n"));
+        expected.push(envelope);
+    }
+    for size in [1, 127, records.len()] {
+        let mut stream = EventStream {
+            reader: BufReader::with_capacity(
+                size,
+                Box::new(std::io::Cursor::new(records.as_bytes().to_vec())),
+            ),
         };
-        let actual = super::parse_output(&wire)
-            .map(|event| serde_json::to_value(event).unwrap())
-            .map_err(|error| error.to_string());
-        assert_eq!(actual, expected, "{wire}");
+        for original in &expected {
+            let Some(Ok(StreamItem::Event(event))) = stream.next() else {
+                panic!("missing runtime record");
+            };
+            let AppServerEvent::Runtime { envelope } = *event else {
+                panic!("wrong event");
+            };
+            assert_eq!(envelope.as_ref(), original);
+            assert!(matches!(stream.next(), Some(Ok(StreamItem::Heartbeat))));
+        }
+        assert!(stream.next().is_none());
+    }
+}
+
+#[test]
+fn runtime_records_do_not_relax_validation_or_change_errors() {
+    use proteus_contracts::domain::{Event, EventContext, EventEnvelope};
+    use uuid::Uuid;
+    let envelope = serde_json::to_string(&EventEnvelope::new(
+        EventContext::new(Uuid::from_u128(1), Uuid::from_u128(2), None),
+        7,
+        Event::AssistantTextDelta {
+            message_id: new_message_id(),
+            offset: 0,
+            text: "chunk".into(),
+            phase: None,
+        },
+    ))
+    .unwrap();
+    let event = format!(r#"{{"type":"runtime","envelope":{envelope}}}"#);
+    let wire = format!(r#"{{"type":"event","event":{event}}}"#);
+    for input in [
+        format!("  {wire}"),
+        format!(r#"{{"event":{event},"type":"event"}}"#),
+        format!(r#"{{"type":"event","event":{{"envelope":{envelope},"type":"runtime"}}}}"#),
+        format!(r#"{{"type":"event","event":{event},"extra":0}}"#),
+        wire.replace(
+            r#""envelope":"#,
+            &format!(r#""envelope":{envelope},"envelope":"#),
+        ),
+        wire.replace(r#""seq":7"#, r#""seq":7,"seq":8"#),
+        wire.replace(r#""seq":7"#, r#""seq":-1"#),
+        wire.replace("AssistantTextDelta", "UnknownEvent"),
+        wire.replace(&envelope, "null"),
+        format!("{wire} 0"),
+    ] {
+        assert_canonical(&input);
     }
 }
 

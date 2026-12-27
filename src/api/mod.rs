@@ -20,7 +20,7 @@ use proteus_contracts::app_protocol::{
     AppTranscriptTurns, StdioOutput,
 };
 use proteus_contracts::contracts::{ApprovalCacheScope, UserInputResponse};
-use proteus_contracts::domain::MessageId;
+use proteus_contracts::domain::{EventEnvelope, MessageId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -882,10 +882,10 @@ impl EventStream {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SnapshotOutput<'a> {
+struct EventOutput<'a, T> {
     #[serde(rename = "type")]
     _kind: &'a str,
-    event: SnapshotEvent<'a>,
+    event: T,
 }
 
 #[derive(Deserialize)]
@@ -896,19 +896,37 @@ struct SnapshotEvent<'a> {
     snapshot: Box<AppSessionSnapshot>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeEvent<'a> {
+    #[serde(rename = "type")]
+    _kind: &'a str,
+    envelope: Box<EventEnvelope>,
+}
+
 fn parse_output(data: &str) -> Result<Box<AppServerEvent>> {
-    // Core's minified snapshot has these two tags first. Decode its typed
-    // body directly rather than stage the entire history in Serde's tagged
-    // enum buffers. Other ordering, extra fields, and diagnostics use the
-    // original decoder. The complete object still goes through Serde.
-    if data
+    // Core emits both tags first. Decode the typed payload directly: passing
+    // through two internally tagged enums stages every nested field twice,
+    // even for one text delta. Keep the canonical decoder for other layouts,
+    // extra fields and all diagnostics. Never strip bytes from Serde's input.
+    if let Some(body) = data
         .trim_ascii_start()
-        .starts_with(r#"{"type":"event","event":{"type":"session_snapshot","#)
-        && let Ok(output) = serde_json::from_str::<SnapshotOutput<'_>>(data)
+        .strip_prefix(r#"{"type":"event","event":{"type":"#)
     {
-        return Ok(Box::new(AppServerEvent::SessionSnapshot {
-            snapshot: output.event.snapshot,
-        }));
+        if body.starts_with(r#""runtime","#)
+            && let Ok(output) = serde_json::from_str::<EventOutput<'_, RuntimeEvent<'_>>>(data)
+        {
+            return Ok(Box::new(AppServerEvent::Runtime {
+                envelope: output.event.envelope,
+            }));
+        }
+        if body.starts_with(r#""session_snapshot","#)
+            && let Ok(output) = serde_json::from_str::<EventOutput<'_, SnapshotEvent<'_>>>(data)
+        {
+            return Ok(Box::new(AppServerEvent::SessionSnapshot {
+                snapshot: output.event.snapshot,
+            }));
+        }
     }
     match serde_json::from_str::<StdioOutput>(data)? {
         StdioOutput::Event { event } => Ok(event),
