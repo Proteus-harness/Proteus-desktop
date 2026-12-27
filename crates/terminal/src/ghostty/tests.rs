@@ -101,6 +101,25 @@ fn ghostty_unicode_styles_and_cursor() {
 }
 
 #[test]
+fn rewriting_identical_cells_shares_rows_but_style_changes_do_not() {
+    with_vt(|vt, frame| {
+        vt.vt_write(b"first\r\nsecond");
+        let original = frame(vt);
+        vt.vt_write(b"\x1b[1;1Hfirst");
+        let repeated = frame(vt);
+        assert_ne!(original.cursor, repeated.cursor);
+        assert!(Arc::ptr_eq(&original.rows, &repeated.rows));
+
+        vt.vt_write(b"\x1b[1;1H\x1b[1mfirst\x1b[0m");
+        let restyled = frame(vt);
+        assert_eq!(original.text(), restyled.text());
+        assert!(!original.rows[0][0].style.bold);
+        assert!(restyled.rows[0][0].style.bold);
+        assert!(Arc::ptr_eq(&original.rows[1], &restyled.rows[1]));
+    });
+}
+
+#[test]
 fn ghostty_keeps_clean_rows_and_matches_full_projection_across_viewport_changes() {
     let mut vt = configured_vt(Grid::new(60, 30), Base::DEFAULT).unwrap();
     let mut frames = snapshot::Frames::new().unwrap();

@@ -63,16 +63,22 @@ impl Frames {
         let rows = match reusable {
             Some((_, screen)) if dirty == Dirty::Clean => Arc::clone(&screen.rows),
             Some((_, screen)) => {
-                let mut output = screen.rows.to_vec();
+                // Ghostty can flag a cursor's old row even when its runs did
+                // not change. Keep the list shared until a projection differs.
+                let mut output = Arc::clone(&screen.rows);
                 let mut rows = self.rows.update(&frame)?;
                 let empty = Arc::default();
                 while let Some((y, row)) = rows.next_dirty() {
-                    let Some(out) = output.get_mut(usize::from(y)) else {
+                    let y = usize::from(y);
+                    let Some(previous) = screen.rows.get(y) else {
                         break;
                     };
-                    *out = project(row, &mut self.cells, &mut glyph, &colors, &empty)?;
+                    let next = project(row, &mut self.cells, &mut glyph, &colors, &empty)?;
+                    if *previous != next {
+                        Arc::make_mut(&mut output)[y] = next;
+                    }
                 }
-                output.into()
+                output
             }
             None => {
                 let empty = Arc::default();
