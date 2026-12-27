@@ -2428,7 +2428,7 @@ impl Interactivity {
                     );
                 }
 
-                let style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
+                let style = self.compute_style_internal(None, element_state.as_ref(), window, cx);
                 let layout_id = f(style, window, cx);
                 (layout_id, element_state)
             },
@@ -2493,13 +2493,15 @@ impl Interactivity {
             |element_state, window| {
                 let mut element_state =
                     element_state.map(|element_state| element_state.unwrap_or_default());
-                let style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
+                let style = self.compute_style_internal(None, element_state.as_ref(), window, cx);
 
                 if let Some(element_state) = element_state.as_mut() {
-                    if let Some(clicked_state) = element_state.clicked_state.as_ref() {
-                        let clicked_state = clicked_state.borrow();
-                        self.active = Some(clicked_state.element);
-                    }
+                    self.active = Some(
+                        element_state
+                            .clicked_state
+                            .as_ref()
+                            .is_some_and(|state| state.borrow().element),
+                    );
                     if self.hover_style.is_some() || self.group_hover_style.is_some() {
                         element_state
                             .hover_state
@@ -2684,7 +2686,7 @@ impl Interactivity {
                 let mut element_state =
                     element_state.map(|element_state| element_state.unwrap_or_default());
 
-                let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
+                let style = self.compute_style_internal(hitbox, element_state.as_ref(), window, cx);
 
                 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
                 if let Some(debug_selector) = &self.debug_selector {
@@ -3652,22 +3654,36 @@ impl Interactivity {
         cx: &mut App,
     ) -> Style {
         window.with_optional_element_state(global_id, |element_state, window| {
-            let mut element_state =
+            let element_state =
                 element_state.map(|element_state| element_state.unwrap_or_default());
-            let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
+            let style = self.compute_style_internal(hitbox, element_state.as_ref(), window, cx);
             (style, element_state)
         })
     }
 
-    /// Called from internal methods that have already called with_element_state.
+    /// Called with element state already borrowed. Keep the Style in the
+    /// caller's frame instead of returning it from the large interaction path.
+    #[inline(always)]
     fn compute_style_internal(
         &self,
         hitbox: Option<&Hitbox>,
-        element_state: Option<&mut InteractiveElementState>,
+        element_state: Option<&InteractiveElementState>,
         window: &mut Window,
         cx: &mut App,
     ) -> Style {
         let mut style = Style::default();
+        self.apply_styles(&mut style, hitbox, element_state, window, cx);
+        style
+    }
+
+    fn apply_styles(
+        &self,
+        style: &mut Style,
+        hitbox: Option<&Hitbox>,
+        element_state: Option<&InteractiveElementState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         style.refine(&self.base_style);
 
         if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
@@ -3696,7 +3712,7 @@ impl Interactivity {
                 let is_group_hovered =
                     if let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx) {
                         !window.last_input_was_touch() && group_hitbox_id.is_hovered(window)
-                    } else if let Some(element_state) = element_state.as_ref() {
+                    } else if let Some(element_state) = element_state {
                         !window.last_input_was_touch()
                             && element_state
                                 .hover_state
@@ -3715,7 +3731,7 @@ impl Interactivity {
             if let Some(hover_style) = self.hover_style.as_ref() {
                 let is_hovered = if let Some(hitbox) = hitbox {
                     !window.last_input_was_touch() && hitbox.is_hovered(window)
-                } else if let Some(element_state) = element_state.as_ref() {
+                } else if let Some(element_state) = element_state {
                     !window.last_input_was_touch()
                         && element_state
                             .hover_state
@@ -3763,11 +3779,10 @@ impl Interactivity {
             }
         }
 
-        if let Some(element_state) = element_state {
-            let clicked_state = element_state
-                .clicked_state
-                .get_or_insert_with(Default::default)
-                .borrow();
+        // Reading styles must not allocate press state. Mouse handlers create
+        // it when installed; until then neither active style can apply.
+        if let Some(clicked_state) = element_state.and_then(|state| state.clicked_state.as_ref()) {
+            let clicked_state = clicked_state.borrow();
             if clicked_state.group
                 && let Some(group) = self.group_active_style.as_ref()
             {
@@ -3780,8 +3795,6 @@ impl Interactivity {
                 style.refine(active_style)
             }
         }
-
-        style
     }
 
     pub(crate) fn write_a11y_info(&self, node: &mut accesskit::Node) {
@@ -4774,6 +4787,54 @@ mod tests {
         WindowHandle, canvas, util::FluentBuilder as _,
     };
     use std::{cell::Cell, rc::Weak};
+
+    #[gpui::test]
+    fn resolving_styles_only_reads_press_state(cx: &mut TestAppContext) {
+        use crate::window::DrawPhase;
+
+        let handle = cx.add_window(|_, _| crate::EmptyView);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.invalidator.set_phase(DrawPhase::Prepaint);
+            let id = GlobalElementId::new(&["target".into()]);
+            let mut target = div()
+                .id("target")
+                .opacity(0.25)
+                .group_active("group", |s| s.opacity(0.5))
+                .active(|s| s.opacity(0.75));
+            let mut read = |window: &mut Window| {
+                let target = target.interactivity();
+                let opacity = target.prepaint(
+                    Some(&id),
+                    None,
+                    Bounds::default(),
+                    Size::default(),
+                    window,
+                    cx,
+                    |style, _, _, _, _| style.opacity,
+                );
+                (opacity, target.active)
+            };
+            assert_eq!(read(window), (Some(0.25), Some(false)));
+            let press =
+                window.with_element_state(&id, |state: Option<InteractiveElementState>, _| {
+                    let mut state = state.unwrap();
+                    assert!(state.clicked_state.is_none());
+                    let press = state
+                        .clicked_state
+                        .get_or_insert_with(Default::default)
+                        .clone();
+                    (press, state)
+                });
+            press.borrow_mut().group = true;
+            assert_eq!(read(window), (Some(0.5), Some(false)));
+            press.borrow_mut().element = true;
+            assert_eq!(read(window), (Some(0.75), Some(true)));
+            *press.borrow_mut() = ElementClickedState::default();
+            assert_eq!(read(window), (Some(0.25), Some(false)));
+            window.invalidator.set_phase(DrawPhase::None);
+        })
+        .unwrap();
+    }
 
     struct GroupHoverTestView {
         render_count: Rc<Cell<usize>>,

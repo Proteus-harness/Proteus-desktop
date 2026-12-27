@@ -146,3 +146,11 @@ preserves `Window::transact` retries: rolling back prepaint truncates the log
 without reverting a state written by the element itself. The final sweep drops
 unused states and resets the marks. The log keeps duplicates and their order
 because retained layout and paint ranges refer to its original indices.
+
+# Style resolution and press state
+
+`Interactivity` applies the usual refinements in place. No style is cached
+between layout, prepaint and paint: a new hitbox can change the hover result.
+Reading a style no longer creates a shared press flag. Event handlers allocate
+it when needed; until then a stateful element reports `Some(false)` after
+prepaint. `Canvas` lends its style to layout and keeps the original for paint.
