@@ -2,6 +2,7 @@
 //! Its order is the order of task creation, not the order of the current turn.
 use super::{find_progress, status, task_child, task_link};
 use proteus_contracts::app_protocol::AppTranscriptMessage as Message;
+use std::collections::HashSet;
 
 fn overlay(row: &Message) -> bool {
     row.role == "system"
@@ -18,20 +19,34 @@ fn overlay(row: &Message) -> bool {
 /// Keep the committed row, including its ordinal, call ID, time and turn metrics.
 /// Inline progress and late events still use the ordinary live folding path.
 pub(crate) fn fold_background(rows: &mut Vec<Message>) {
-    let start = rows.len() - rows.iter().rev().take_while(|row| overlay(row)).count();
-    if start == rows.len() || start == 0 {
+    let mut bound = 0;
+    let mut unmatched = rows
+        .iter()
+        .rev()
+        .take_while(|row| {
+            if !overlay(row) {
+                return false;
+            }
+            bound += usize::from(
+                row.subagent
+                    .as_ref()
+                    .is_some_and(|agent| agent.session.is_some()),
+            );
+            true
+        })
+        .count();
+    let start = rows.len() - unmatched;
+    if unmatched == 0 || start == 0 {
         return;
     }
     let (history, suffix) = rows.split_at_mut(start);
-    let last_prompt = history
-        .iter()
-        .rev()
-        .find(|r| r.role == "user")
-        .and_then(|r| r.timestamp_ms);
     // A followup can reuse a thread. Resolve exact typed sessions first,
     // before an unbound progress row can steal a later call's binding.
     for exact in [true, false] {
         for row in history.iter_mut().rev() {
+            if unmatched == 0 || (exact && bound == 0) {
+                break;
+            }
             if row.subagent.is_some() || row.role != "system" {
                 continue;
             }
@@ -50,6 +65,8 @@ pub(crate) fn fold_background(rows: &mut Vec<Message>) {
             });
             if let Some(index) = find_progress(tool, child, candidates) {
                 let mut agent = suffix[index].subagent.take().expect("matched child");
+                unmatched -= 1;
+                bound -= usize::from(agent.session.is_some());
                 if agent.session.is_none() {
                     agent.session = task_link(tool).map(|(_, session)| session);
                 }
@@ -57,33 +74,81 @@ pub(crate) fn fold_background(rows: &mut Vec<Message>) {
             }
         }
     }
+    if unmatched == 0 {
+        rows.truncate(start);
+        return;
+    }
     // An older call may already be outside the resident history page. Its
     // saved card is still accessible by paging up. Don't replay an orphaned
     // terminal update under a newer prompt. Keep live children, ambiguous
     // clocks and conflicting bindings visible rather than guessing a link.
+    let last_prompt = history
+        .iter()
+        .rev()
+        .find(|row| row.role == "user")
+        .and_then(|row| row.timestamp_ms);
+    let stale = suffix
+        .iter()
+        .filter_map(|row| old_terminal(row, last_prompt));
+    // A few orphan checks are cheaper than building any index.
+    let bulk = history.len() >= 16 && stale.clone().nth(3).is_some();
+    let discard: Vec<_> = if bulk {
+        // Only IDs that could be discarded enter this temporary index.
+        // Include saved owners with conflicting or already-folded status.
+        let mut absent: HashSet<_> = stale.collect();
+        for child in history.iter().rev().filter_map(recorded) {
+            absent.remove(child);
+            if absent.is_empty() {
+                break;
+            }
+        }
+        suffix
+            .iter()
+            .map(|row| {
+                !absent.is_empty()
+                    && old_terminal(row, last_prompt).is_some_and(|id| absent.contains(id))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut write = 0;
     for index in 0..suffix.len() {
         let row = &suffix[index];
-        let Some(agent) = &row.subagent else { continue };
-        if (agent.iterations.is_some()
-            || matches!(
-                status(&agent.status),
-                "completed" | "cancelled" | "failed" | "idle"
-            ))
-            && row
-                .timestamp_ms
-                .zip(last_prompt)
-                .is_some_and(|(started, prompt)| started < prompt)
-            && !history.iter().any(|r| {
-                r.tool.as_ref().and_then(task_child) == Some(agent.child_thread_id.as_str())
-            })
-        {
+        if row.subagent.is_none() {
             continue;
         }
-        suffix.swap(write, index);
+        let orphan = if bulk {
+            discard[index]
+        } else {
+            old_terminal(row, last_prompt)
+                .is_some_and(|child| !history.iter().any(|owner| recorded(owner) == Some(child)))
+        };
+        if orphan {
+            continue;
+        }
+        if write != index {
+            suffix.swap(write, index);
+        }
         write += 1;
     }
     rows.truncate(start + write);
+}
+
+fn recorded(row: &Message) -> Option<&str> {
+    row.tool.as_ref().and_then(task_child)
+}
+
+fn old_terminal(row: &Message, last_prompt: Option<i64>) -> Option<&str> {
+    let (started, prompt) = row.timestamp_ms.zip(last_prompt)?;
+    let agent = row.subagent.as_ref()?;
+    (started < prompt
+        && (agent.iterations.is_some()
+            || matches!(
+                status(&agent.status),
+                "completed" | "cancelled" | "failed" | "idle"
+            )))
+    .then_some(agent.child_thread_id.as_str())
 }
 
 #[cfg(test)]
@@ -130,6 +195,72 @@ mod tests {
                 assert_eq!(row.timestamp_ms, Some(i as i64 + 1));
             }
         }
+    }
+
+    #[test]
+    fn many_orphans_preserve_live_ambiguous_and_conflicting_cards_in_order() {
+        let overlay = |child: &str, clock, state: &str, iterations| {
+            let mut row = progress(Some(2));
+            row.timestamp_ms = clock;
+            let agent = row.subagent.as_mut().unwrap();
+            agent.child_thread_id = child.into();
+            agent.status = state.into();
+            agent.iterations = iterations;
+            row
+        };
+        let mut other_role = task(3);
+        other_role.role = "assistant".into();
+        other_role.tool.as_mut().unwrap().metadata["child_thread_id"] = json!("other-role");
+        let prompt = serde_json::from_value(json!({
+            "role":"user", "text":"latest", "images":[], "streaming":false, "timestamp_ms":10
+        }))
+        .unwrap();
+        let mut rows = vec![
+            task(1),
+            other_role,
+            prompt,
+            overlay("evicted", Some(1), "done", None),
+            overlay("child", Some(2), "completed", Some(2)),
+            overlay("still-running", Some(2), "running", None),
+            overlay("old-with-iterations", Some(2), "unknown", Some(1)),
+            overlay("evicted", Some(2), "failed", None),
+            overlay("no-clock", None, "idle", None),
+            overlay("same-clock", Some(10), "canceled", None),
+            overlay("other-role", Some(1), "idle", None),
+        ];
+        let mut direct = rows.clone();
+        fold_background(&mut direct);
+        // The same historical owners and prompt, now on a longer page.
+        let filler = std::iter::repeat_n(rows[1].clone(), 47).map(|mut row| {
+            row.tool = None;
+            row
+        });
+        rows.splice(3..3, filler);
+        fold_background(&mut rows);
+        rows.drain(3..50);
+        assert_eq!(
+            serde_json::to_vec(&rows).unwrap(),
+            serde_json::to_vec(&direct).unwrap()
+        );
+        assert!(
+            rows[0].subagent.is_none(),
+            "never link a conflicting durable session"
+        );
+        assert!(rows[1].subagent.is_none(), "manual row role cannot bind");
+        assert_eq!(rows[2].text, "latest");
+        assert_eq!(
+            rows[3..]
+                .iter()
+                .map(|r| r.subagent.as_ref().unwrap().child_thread_id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "child",
+                "still-running",
+                "no-clock",
+                "same-clock",
+                "other-role"
+            ],
+        );
     }
 
     #[test]

@@ -275,7 +275,7 @@ impl Transcript {
             let layout = if entry.streaming {
                 Change::None
             } else {
-                entry.streaming = true;
+                self.set_streaming(index, true);
                 Change::Updated(index)
             };
             return TextRunOutcome::new(changes, layout);
@@ -291,14 +291,14 @@ impl Transcript {
         let layout = if let Some(index) = index {
             let entry = &mut self.entries[index];
             entry.text = text;
-            entry.streaming = true;
+            self.set_streaming(index, true);
             Change::Updated(index)
         } else {
             let mut entry =
                 self.begin_live_row(super::Role::Assistant, Some(first.message_id), text);
             entry.streaming = true;
             entry.time = created.map(|(_, at)| at);
-            self.entries.push(entry);
+            self.push_entry(entry);
             // Creation survives even if a later empty delta truncates the row.
             Change::Pushed
         };

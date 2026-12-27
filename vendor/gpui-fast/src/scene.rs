@@ -90,6 +90,7 @@ impl Scene {
         self.subpixel_sprites.clear();
         self.polychrome_sprites.clear();
         self.surfaces.clear();
+        self.sort_scratch.release_frame_resources();
         self.scroll_viewports.clear();
         crate::fast::layers::scene::SceneLayers::clear(&mut self.layers);
         crate::fast::beyond_window::bands::ScenePopups::clear(&mut self.fast_popups);

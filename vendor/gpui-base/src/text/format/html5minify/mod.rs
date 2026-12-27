@@ -3,7 +3,7 @@
 //! This is a fork of the `html5minify` crate.
 //! https://github.com/martingallagher/html5minify
 
-use std::{cell::RefCell, io, rc::Rc, str};
+use std::{borrow::Cow, cell::RefCell, io, rc::Rc, str};
 
 use html5ever::{
     Attribute, ParseOpts, QualName, parse_document,
@@ -261,11 +261,7 @@ where
 
                 // Second empty check after trimming whitespace
                 if !contents.is_empty() {
-                    // replace \n, \r to ' '
-                    let contents = contents
-                        .bytes()
-                        .map(|c| if matches!(c, b'\n' | b'\r') { b' ' } else { c })
-                        .collect::<Vec<u8>>();
+                    let contents = normalized_text(contents.as_bytes());
 
                     self.write_collapse_whitespace(&contents, reserved_entity, None)?;
 
@@ -644,6 +640,21 @@ where
 
 type EntityFn = fn(u8) -> Option<&'static [u8]>;
 
+/// Borrow text that already needs no newline substitutions. For multiline
+/// text preserve the same buffer and write boundaries as before.
+fn normalized_text(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if !bytes.contains(&b'\n') && !bytes.contains(&b'\r') {
+        Cow::Borrowed(bytes)
+    } else {
+        Cow::Owned(
+            bytes
+                .iter()
+                .map(|&c| if matches!(c, b'\n' | b'\r') { b' ' } else { c })
+                .collect(),
+        )
+    }
+}
+
 const fn reserved_entity(v: u8) -> Option<&'static [u8]> {
     match v {
         b'<' => Some(b"&lt;"),
@@ -931,5 +942,17 @@ mod tests {
 
             assert_eq!(expected, s);
         }
+    }
+
+    #[test]
+    fn plain_text_borrows_the_dom_buffer_but_line_breaks_still_normalize() {
+        let inline = "alpha\të🦀".as_bytes();
+        assert!(
+            matches!(normalized_text(inline), Cow::Borrowed(bytes) if bytes.as_ptr() == inline.as_ptr())
+        );
+        assert_eq!(
+            normalized_text(b"a\r\nb"),
+            Cow::Owned::<[u8]>(b"a  b".to_vec())
+        );
     }
 }

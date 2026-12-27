@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use super::{Status, Workspace};
 use crate::connection::BackendGuard;
-use crate::conversations::{AgentKind, ConversationSummary};
+use crate::conversations::{AgentKind, CatalogRows};
 use crate::launch::Target;
 use crate::preferences::TabWorkspace;
 use crate::tabs::{self, ChatSpaces, TabLayout};
@@ -40,7 +40,7 @@ pub(in crate::ui) struct DetachedWorkspace {
     target: Target,
     spaces: ChatSpaces,
     group: WindowGroup,
-    sessions: Vec<ConversationSummary>,
+    sessions: CatalogRows,
     session_projects: HashMap<PathBuf, PathBuf>,
     visual: prefs::WindowVisualPreferences,
 }

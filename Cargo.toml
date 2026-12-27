@@ -64,6 +64,7 @@ async-channel = "2"
 futures-lite = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 libc = "0.2"
+memchr = "2.8"
 rustix = { version = "1.1", features = ["fs", "process"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 serde = { version = "1", features = ["derive", "rc"] }

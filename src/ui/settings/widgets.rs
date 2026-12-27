@@ -520,7 +520,7 @@ pub(super) fn select_menu_in<T: Clone + 'static>(
         return super::picker_menu::Searchable {
             id,
             label: label.into(),
-            options,
+            options: Rc::new(move |_| options.clone()),
             select,
         }
         .into_any_element();
@@ -535,6 +535,22 @@ pub(super) fn select_menu_in<T: Clone + 'static>(
             )
         })
     })
+}
+
+/// Project the catalog only when the searchable model picker is opened.
+pub(super) fn select_menu_on_open<T: Clone + 'static>(
+    id: ElementId,
+    label: impl Into<SharedString>,
+    options: impl Fn(&App) -> Vec<MenuOption<T>> + 'static,
+    select: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    super::picker_menu::Searchable {
+        id,
+        label: label.into(),
+        options: Rc::new(move |cx| Rc::new(options(cx))),
+        select: Rc::new(select),
+    }
+    .into_any_element()
 }
 
 /// The same trigger, anchored popup and motion for single and multiple choices.

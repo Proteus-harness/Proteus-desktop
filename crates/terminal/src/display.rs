@@ -123,13 +123,7 @@ impl Display {
         let grid = Grid::new(grid.columns, grid.rows);
         let shared = Arc::new(Shared {
             view: Mutex::new(View {
-                screen: Arc::new(Screen {
-                    columns: grid.columns,
-                    rows: vec![vec![]; grid.rows],
-                    cursor: None,
-                    scrolled: 0,
-                    history: 0,
-                }),
+                screen: Arc::new(Screen::empty(grid)),
                 base,
                 grid,
                 scroll: 0,

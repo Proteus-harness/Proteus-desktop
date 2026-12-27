@@ -131,7 +131,9 @@ pub(crate) struct Observation {
 
 impl Observation {
     fn tokens(&self) -> &[Weak<Readiness>] {
-        self.tokens.as_ref().map_or(&[], |list| list.tokens.as_slice())
+        self.tokens
+            .as_ref()
+            .map_or(&[], |list| list.tokens.as_slice())
     }
 
     fn push(&mut self, token: Weak<Readiness>) {
@@ -149,7 +151,9 @@ impl Observation {
             return;
         }
         if list.tokens.iter().any(|token| token.strong_count() == 0) {
-            Rc::make_mut(list).tokens.retain(|token| token.strong_count() > 0);
+            Rc::make_mut(list)
+                .tokens
+                .retain(|token| token.strong_count() > 0);
             if list.tokens.is_empty() {
                 self.tokens = None;
                 return;
@@ -212,8 +216,19 @@ impl ActiveObservation {
             if at > 0 && tokens[at - 1].as_ptr() == key {
                 return;
             }
-            // A different traversal is valid. Fall back to exact indexed
-            // membership for the whole observation, including replayed rows.
+            // Only the layouts revisited in this frame call track. A
+            // retained branch can therefore be missing from this traversal.
+            // A forward match keeps replaying: the cursor only advances,
+            // so skipped tokens are inspected at most once before a fallback.
+            if let Some(skip) = tokens[at..]
+                .iter()
+                .position(|cached| cached.as_ptr() == key)
+            {
+                self.replay = Some(at + skip + 1);
+                return;
+            }
+            // A backwards revisit or a new token needs exact indexed
+            // membership for the whole observation, including skipped rows.
             self.replay = None;
         }
         let new = if self.observation.tokens().len() < INDEX_AT {
@@ -407,6 +422,42 @@ mod tests {
         assert!(!reordered.is_ready());
         extra.set_ready(true);
         assert!(reordered.is_ready());
+    }
+
+    #[::core::prelude::v1::test]
+    fn partial_replay_keeps_skipped_dependencies_without_a_membership_table() {
+        let tokens: Vec<_> = (0..512).map(|_| Token::default()).collect();
+        tokens.iter().for_each(|token| token.set_ready(true));
+        let (_, cold) = observe(Observation::default(), || tokens.iter().for_each(track));
+        let (_, partial) = observe(cold, || {
+            for token in tokens.iter().skip(30).take(329).step_by(9) {
+                track(token);
+                track(token);
+            }
+            SCOPES.with(|scopes| {
+                assert!(scopes.borrow().last().unwrap().known.is_none());
+            });
+        });
+        assert_eq!(partial.tokens().len(), 512);
+        // An omitted visit is not a membership change or a readiness proof.
+        tokens[128].set_ready(false);
+        assert!(!partial.is_ready());
+        tokens[128].set_ready(true);
+        let fresh = Token::default();
+        let (_, fallback) = observe(partial, || {
+            track(&tokens[400]);
+            track(&tokens[42]); // A backwards jump needs indexed membership.
+            track(&fresh);
+            track(&fresh);
+            track(&tokens[489]);
+            SCOPES.with(|scopes| {
+                assert!(scopes.borrow().last().unwrap().known.is_some());
+            });
+        });
+        assert_eq!(fallback.tokens().len(), 513);
+        assert!(!fallback.is_ready());
+        fresh.set_ready(true);
+        assert!(fallback.is_ready());
     }
 
     #[::core::prelude::v1::test]

@@ -1,9 +1,12 @@
 use super::{File, FilePatch, Kind, Line};
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
     let mut files: Vec<File> = Vec::new();
     let mut clipboard = ClipboardBlock::new(0);
+    // Most old headers name the final destination and need no owned
+    // old_path. Keep the candidate borrowed until the block is complete.
+    let mut old_path = None;
     let mut offset = 0;
     let (mut old, mut new) = (None, None);
     let (mut hunk, mut envelope) = (false, false);
@@ -83,7 +86,7 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
         // unified start is also the block's old-file header.
         let consumed_start = start.is_some() && !plain_header;
         if let Some(file) = start {
-            finish_block(&mut files, patch, &clipboard, None);
+            finish_block(&mut files, patch, &clipboard, None, old_path.take());
             clipboard = ClipboardBlock::new(line_start);
             keep_literal_path = literal_path;
             (explicit_source, explicit_target) = (false, false);
@@ -106,7 +109,7 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
             continue;
         }
         if let Some(target) = line.strip_prefix("*** Move to: ") {
-            file.old_path = Some(std::mem::replace(&mut file.path, target.into()));
+            old_path = Some(Cow::Owned(std::mem::replace(&mut file.path, target.into())));
             file.status = "renamed".into();
         } else if line.starts_with("@@") {
             let positions = positions(line);
@@ -120,7 +123,7 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
             }
             let path = file_header_path(&line[4..], keep_literal_path);
             if path != "/dev/null" {
-                file.old_path = Some(path);
+                old_path = Some(path);
             } else {
                 file.status = "added".into();
             }
@@ -129,32 +132,36 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
                 continue;
             }
             let path = file_header_path(&line[4..], keep_literal_path);
-            if path != "/dev/null" {
-                file.path = path;
-            } else {
+            if path == "/dev/null" {
                 file.status = "deleted".into();
-                file.path = file.old_path.clone().unwrap_or_default();
+                if let Some(source) = &old_path {
+                    set_path(&mut file.path, Cow::Borrowed(source));
+                } else {
+                    file.path.clear();
+                }
+            } else {
+                set_path(&mut file.path, path);
             }
         } else if !hunk && line.starts_with("rename from ") {
             // Rename metadata is already repository-relative. The later
             // ---/+++ headers may have no artificial a/ and b/ prefixes.
             explicit_source = true;
-            file.old_path = Some(unquote(&line[12..]));
+            old_path = Some(unquote(&line[12..]));
             file.status = "renamed".into();
         } else if !hunk && line.starts_with("rename to ") {
             explicit_target = true;
-            file.path = unquote(&line[10..]);
+            set_path(&mut file.path, unquote(&line[10..]));
             file.status = "renamed".into();
         } else if !hunk && let Some(source) = line.strip_prefix("copy from ") {
             // Copy metadata is repository-relative too. A later unified
             // header may have been emitted without artificial prefixes.
             explicit_source = true;
-            file.old_path = Some(unquote(source));
+            old_path = Some(unquote(source));
             file.status = "copied".into();
             file.lines.push(Line::new(Kind::Note, line));
         } else if !hunk && let Some(target) = line.strip_prefix("copy to ") {
             explicit_target = true;
-            file.path = unquote(target);
+            set_path(&mut file.path, unquote(target));
             file.status = "copied".into();
             file.lines.push(Line::new(Kind::Note, line));
         } else if !hunk && line.starts_with("new file mode ") {
@@ -221,7 +228,7 @@ pub(super) fn files(patch: &str, shared: Option<&Arc<String>>) -> Vec<File> {
     }
     let shared = shared
         .filter(|source| files.len() == 1 && std::ptr::eq(clipboard.text(patch), source.as_str()));
-    finish_block(&mut files, patch, &clipboard, shared);
+    finish_block(&mut files, patch, &clipboard, shared, old_path);
     files
 }
 
@@ -253,7 +260,7 @@ fn literal_git_directory(header: &str) -> Option<String> {
         return None;
     }
     let path = unquote(source);
-    (path.starts_with("a/") || path.starts_with("b/")).then_some(path)
+    (path.starts_with("a/") || path.starts_with("b/")).then(|| path.into_owned())
 }
 
 fn content_line(raw: &str) -> Option<&str> {
@@ -263,16 +270,23 @@ fn content_line(raw: &str) -> Option<&str> {
     }
 }
 
+fn set_path(destination: &mut String, path: Cow<'_, str>) {
+    if destination.as_str() != path.as_ref() {
+        *destination = path.into_owned();
+    }
+}
+
 fn finish_block(
     files: &mut [File],
     patch: &str,
     clipboard: &ClipboardBlock,
     shared: Option<&Arc<String>>,
+    old_path: Option<Cow<'_, str>>,
 ) {
     if let Some(file) = files.last_mut() {
-        if file.old_path.as_ref() == Some(&file.path) {
-            file.old_path = None;
-        }
+        file.old_path = old_path
+            .filter(|old| old.as_ref() != file.path.as_str())
+            .map(Cow::into_owned);
         // Only empty cards can receive a single metadata note after parsing.
         file.lines.shrink_to_fit();
         file.patch = clipboard.finish(patch, shared);
@@ -396,29 +410,45 @@ fn positions(line: &str) -> Option<Positions> {
 }
 
 fn path(header: &str) -> String {
-    file_header_path(header, false)
+    file_header_path(header, false).into_owned()
 }
 
-fn file_header_path(header: &str, keep_literal_path: bool) -> String {
+fn file_header_path(header: &str, keep_literal_path: bool) -> Cow<'_, str> {
     let value = unquote(header.split('\t').next().unwrap_or(header));
     if keep_literal_path {
         return value;
     }
-    let value = value
+    let bare = value
         .strip_prefix("a/")
         .or_else(|| value.strip_prefix("b/"))
         .unwrap_or(&value);
-    value.strip_prefix("./").unwrap_or(value).to_owned()
+    let offset = value.len() - bare.strip_prefix("./").unwrap_or(bare).len();
+    if offset == 0 {
+        return value;
+    }
+    match value {
+        Cow::Borrowed(text) => Cow::Borrowed(&text[offset..]),
+        Cow::Owned(mut text) => {
+            text.replace_range(..offset, "");
+            Cow::Owned(text)
+        }
+    }
 }
 
 /// Git quotes whitespace and non-ASCII bytes with C escapes, including
 /// three-digit octal UTF-8 bytes. This is not JSON string escaping.
-fn unquote(text: &str) -> String {
+fn unquote(text: &str) -> Cow<'_, str> {
     let Some(text) = text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
-        return text.into();
+        return Cow::Borrowed(text);
     };
-    let mut out = Vec::new();
-    let mut chars = text.bytes().peekable();
+    let Some(escaped_at) = text.find('\\') else {
+        return Cow::Borrowed(text);
+    };
+    // Ordinary repository/filename prefixes need no per-byte escape work.
+    // Limit the initial allowance for a long run of compact octal escapes.
+    let mut out = Vec::with_capacity(text.len().min(escaped_at + 32));
+    out.extend_from_slice(&text.as_bytes()[..escaped_at]);
+    let mut chars = text[escaped_at..].bytes().peekable();
     while let Some(byte) = chars.next() {
         if byte != b'\\' {
             out.push(byte);
@@ -451,7 +481,7 @@ fn unquote(text: &str) -> String {
             });
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Cow::Owned(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn git_destination(header: &str) -> String {

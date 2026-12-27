@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 const LIST_OVERDRAW: Pixels = px(240.);
 
@@ -28,6 +28,7 @@ pub(super) struct Tree {
     rows: Arc<Vec<Row>>,
     pub layout: Layout,
     pub(super) cursor: usize,
+    guide: GuideMemo,
     focus: FocusHandle,
     list: ListState,
     /// Branches opening or closing right now.
@@ -79,6 +80,7 @@ impl Tree {
             rows,
             layout,
             cursor: 0,
+            guide: GuideMemo::default(),
             focus: cx.focus_handle().tab_stop(true),
             list,
             folds: Vec::new(),
@@ -133,8 +135,8 @@ impl Tree {
         let top = self.list.logical_scroll_top();
         let anchor = if old == 0 {
             Some(ListOffset::default())
-        } else if removed.contains(&top.item_ix) {
-            self.anchor_after_splice(rows, top)
+        } else if !rows.is_empty() && removed.contains(&top.item_ix) {
+            self.anchor_after_splice(rows, &removed, top)
         } else {
             None
         };
@@ -144,13 +146,17 @@ impl Tree {
         }
     }
 
-    fn anchor_after_splice(&self, rows: &[Row], top: ListOffset) -> Option<ListOffset> {
+    fn anchor_after_splice(
+        &self,
+        rows: &[Row],
+        removed: &Range<usize>,
+        top: ListOffset,
+    ) -> Option<ListOffset> {
         let current = &self.rows[top.item_ix];
         let above = &self.rows[..top.item_ix];
         let parent = (current.depth != 0)
             .then(|| above.iter().rfind(|row| row.depth < current.depth))
             .flatten();
-
         // Reorders usually keep the top row; a collapse usually keeps its
         // nearest parent. Find either without indexing the entire tree.
         // Reverse order still gives the last position for repeated IDs.
@@ -169,33 +175,68 @@ impl Tree {
                 offset_in_item: px(0.),
             });
         }
+        self.fallback_anchor(
+            rows,
+            removed,
+            top.item_ix,
+            parent.map_or(0, |row| row.depth),
+        )
+    }
 
-        // When the branch itself disappeared, several ancestor or neighbor
-        // candidates may need a lookup. Index once instead of rescanning.
+    fn fallback_anchor(
+        &self,
+        rows: &[Row],
+        removed: &Range<usize>,
+        top: usize,
+        mut depth: usize,
+    ) -> Option<ListOffset> {
+        let at_start = |item_ix| ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        };
+        // The nearest parent already missed. Try its ancestors, then the
+        // closest following rows, then the closest earlier rows.
+        let above = if depth == 0 { &[] } else { &self.rows[..top] };
+        let ancestors = above.iter().enumerate().rev().filter_map(|(index, row)| {
+            if row.depth >= depth {
+                return None;
+            }
+            depth = row.depth;
+            Some(index)
+        });
+        let mut candidates = ancestors
+            .chain(top + 1..self.rows.len())
+            .chain((0..top).rev());
+        let first = candidates.next()?;
+
+        // The first choice may be in one of the unchanged ends already
+        // identified by the splice. A duplicate can only move it further
+        // right; no index of the whole replacement is needed in this case.
+        let kept = if first < removed.start {
+            Some(first)
+        } else if first >= removed.end {
+            Some(rows.len() - (self.rows.len() - first))
+        } else {
+            None
+        };
+        if let Some(start) = kept {
+            let id = self.rows[first].id.as_str();
+            if let Some(index) = rows[start..].iter().rposition(|row| row.id == id) {
+                return Some(at_start(start + index));
+            }
+        }
+
+        // Wholesale edits may have no known surviving candidate. Index once
+        // in that case instead of rescanning for each possible anchor.
         let positions: HashMap<_, _> = rows
             .iter()
             .enumerate()
             .map(|(index, row)| (row.id.as_str(), index))
             .collect();
-        let position = |row: &Row| positions.get(row.id.as_str()).copied();
-        let mut depth = current.depth;
-        let ancestor = above.iter().rev().find_map(|row| {
-            if row.depth >= depth {
-                return None;
-            }
-            depth = row.depth;
-            position(row)
-        });
-        let item_ix = ancestor.or_else(|| {
-            self.rows[top.item_ix + 1..]
-                .iter()
-                .chain(above.iter().rev())
-                .find_map(position)
-        })?;
-        Some(ListOffset {
-            item_ix,
-            offset_in_item: px(0.),
-        })
+        std::iter::once(first)
+            .chain(candidates)
+            .find_map(|index| positions.get(self.rows[index].id.as_str()).copied())
+            .map(at_start)
     }
 
     fn update_folds(&mut self, rows: &[Row], cx: &mut Context<Self>) {
@@ -349,24 +390,11 @@ impl Tree {
 
     /// Rows under the open branch nearest to the cursor and that branch's
     /// depth: its guide is drawn brighter.
-    fn active_guide(&self) -> Option<(Range<usize>, usize)> {
+    fn active_guide(&mut self) -> Option<Guide> {
         if !self.layout.guides {
             return None;
         }
-        let row = self.rows.get(self.cursor)?;
-        let opened = row.expanded == Some(true)
-            && self
-                .rows
-                .get(self.cursor + 1)
-                .is_some_and(|next| next.depth > row.depth);
-        let anchor = if opened {
-            self.cursor
-        } else {
-            self.rows[..self.cursor]
-                .iter()
-                .rposition(|parent| parent.depth < row.depth)?
-        };
-        Some((children(&self.rows, anchor), self.rows[anchor].depth))
+        self.guide.at(&self.rows, self.cursor)
     }
 
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -503,6 +531,127 @@ fn bind_folds(folds: &mut [Fold], rows: &[Row]) {
     }
     for anchor in anchors.into_values() {
         *anchor = None;
+    }
+}
+
+type Guide = (Range<usize>, usize);
+
+/// One scalar projection of a particular immutable rows snapshot. The
+/// weak key prevents reuse after replacement without retaining any rows.
+#[derive(Default)]
+struct GuideMemo {
+    snapshot: Weak<Vec<Row>>,
+    cursor: usize,
+    result: Option<Guide>,
+}
+
+impl GuideMemo {
+    fn at(&mut self, rows: &Arc<Vec<Row>>, cursor: usize) -> Option<Guide> {
+        let same_snapshot = self.snapshot.as_ptr() == Arc::as_ptr(rows);
+        if same_snapshot {
+            if self.cursor == cursor {
+                return self.result.clone();
+            }
+            // A direct child inside this extent has the same nearest parent:
+            // intervening rows cannot be shallower than the direct child. An
+            // open or deeper nested child can need a different guide.
+            if let Some((children, depth)) = &self.result
+                && children.contains(&cursor)
+                && rows[cursor].depth.checked_sub(*depth) == Some(1)
+                && !opens_branch(rows, cursor, &rows[cursor])
+            {
+                self.cursor = cursor;
+                return self.result.clone();
+            }
+        } else {
+            self.snapshot = Arc::downgrade(rows);
+        }
+        self.cursor = cursor;
+        self.result = guide_at(rows, cursor);
+        self.result.clone()
+    }
+}
+
+fn guide_at(rows: &[Row], cursor: usize) -> Option<Guide> {
+    let row = rows.get(cursor)?;
+    let anchor = if opens_branch(rows, cursor, row) {
+        cursor
+    } else {
+        rows[..cursor]
+            .iter()
+            .rposition(|parent| parent.depth < row.depth)?
+    };
+    Some((children(rows, anchor), rows[anchor].depth))
+}
+
+fn opens_branch(rows: &[Row], cursor: usize, row: &Row) -> bool {
+    row.expanded == Some(true)
+        && rows
+            .get(cursor + 1)
+            .is_some_and(|next| next.depth > row.depth)
+}
+
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(id: &str, depth: usize, expanded: Option<bool>) -> Row {
+        serde_json::from_value(json!({
+            "id": id, "label": id, "depth": depth, "expanded": expanded
+        }))
+        .unwrap()
+    }
+
+    #[::core::prelude::v1::test]
+    fn guide_tracks_cursor_and_does_not_treat_a_closed_branch_as_open() {
+        let mut cache = GuideMemo::default();
+        let rows = Arc::new(vec![
+            row("root", 0, Some(true)),
+            row("a", 1, None),
+            row("nested", 1, Some(true)),
+            row("b", 2, None),
+            row("closed", 1, Some(false)),
+            row("outside", 0, None),
+        ]);
+        for (index, expected) in [
+            (0, Some((1..5, 0))),
+            (0, Some((1..5, 0))),
+            (1, Some((1..5, 0))),
+            (2, Some((3..4, 1))),
+            (3, Some((3..4, 1))),
+            (4, Some((1..5, 0))),
+            (5, None),
+            (5, None),
+            (usize::MAX, None),
+        ] {
+            assert_eq!(cache.at(&rows, index), expected);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn replacing_rows_discards_a_guide_for_the_same_cursor_index() {
+        let mut rows = Arc::new(vec![
+            row("root", 0, Some(true)),
+            row("a", 1, None),
+            row("b", 1, None),
+        ]);
+        let mut cache = GuideMemo::default();
+        assert_eq!(cache.at(&rows, 0), Some((1..3, 0)));
+        assert_eq!(Arc::strong_count(&rows), 1);
+
+        // Even an exact owner-local edit dissociates the weak snapshot. The
+        // same cursor index must now pick the new branch extent.
+        Arc::make_mut(&mut rows)[2] = row("c", 0, None);
+        assert!(cache.snapshot.upgrade().is_none());
+        assert_eq!(cache.at(&rows, 0), Some((1..2, 0)));
+        assert_eq!(cache.at(&rows, 1), Some((1..2, 0)));
+
+        let removed = std::mem::replace(&mut rows, Arc::new(Vec::new()));
+        assert_eq!(Arc::strong_count(&removed), 1);
+        drop(removed);
+        assert!(cache.snapshot.upgrade().is_none());
+        assert_eq!(cache.at(&rows, 1), None);
     }
 }
 
@@ -680,18 +829,18 @@ mod navigation_tests {
             };
             let rewritten = [
                 file("visible", 1),
-                folder("parent", 0, true),
                 file("visible", 1),
+                folder("parent", 0, true),
                 file("tail", 0),
             ];
-            let kept = tree.anchor_after_splice(&rewritten, top).unwrap();
-            assert_eq!((kept.item_ix, kept.offset_in_item), (2, px(7.)));
+            let kept = tree.anchor_after_splice(&rewritten, &(0..2), top).unwrap();
+            assert_eq!((kept.item_ix, kept.offset_in_item), (1, px(7.)));
             let collapsed = [
                 folder("parent", 0, false),
                 file("tail", 0),
                 folder("parent", 0, false),
             ];
-            let parent = tree.anchor_after_splice(&collapsed, top).unwrap();
+            let parent = tree.anchor_after_splice(&collapsed, &(1..3), top).unwrap();
             assert_eq!((parent.item_ix, parent.offset_in_item), (2, px(0.)));
         });
     }
@@ -746,6 +895,46 @@ mod navigation_tests {
         update_rows(cx, &tree, new);
         draw(cx, &tree);
         assert_eq!(viewport_anchor(cx, &tree), ("b".into(), px(0.), px(0.)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn tree_without_its_visible_branch_keeps_the_last_surviving_ancestor_at_the_top() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let cx = app.add_empty_window();
+        let mut old = vec![
+            folder("outer", 0, true),
+            folder("removed", 1, true),
+            file("visible", 2),
+            file("next", 0),
+            folder("outer", 0, true),
+        ];
+        append_tail(&mut old);
+        let mut new = old.clone();
+        new.drain(1..3);
+        let tree = tree(cx, old);
+        draw(cx, &tree);
+        cx.update(|_, cx| {
+            tree.read(cx).list.scroll_to(ListOffset {
+                item_ix: 2,
+                offset_in_item: px(7.),
+            });
+        });
+        draw(cx, &tree);
+        assert_eq!(
+            viewport_anchor(cx, &tree),
+            ("visible".into(), px(7.), px(-7.))
+        );
+
+        update_rows(cx, &tree, new);
+        draw(cx, &tree);
+        assert_eq!(viewport_anchor(cx, &tree), ("outer".into(), px(0.), px(0.)));
+        tree.read_with(cx, |tree, _| {
+            assert_eq!(tree.list.logical_scroll_top().item_ix, 2);
+        });
     }
 
     #[::core::prelude::v1::test]

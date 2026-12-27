@@ -307,3 +307,36 @@ fn copied_parts_preserve_each_wire_fragment_and_skip_blank_gaps() {
     parts.push_owned("first".into()).unwrap();
     assert_eq!(parts.finish().unwrap(), "first\n\n🦀\n\n last \n\ntail");
 }
+
+#[test]
+fn large_fetched_prefix_copies_same_bytes_across_the_history_and_visible_boundary() {
+    let mut parts = Parts::default();
+    let first = " Я".repeat(128 * 1024);
+    let second = "🦀".repeat(256 * 1024);
+    let third = "\n x".repeat(512 * 1024);
+    parts.push("  visible tail\n".into()).unwrap();
+    read_core(&mut parts, cursor(6), |cursor, _| {
+        Ok(match cursor.before {
+            6 => page(
+                3,
+                vec![
+                    message("assistant", "  \n"),
+                    message("assistant", &third),
+                    message("reasoning", "not copied"),
+                ],
+            ),
+            3 => page(
+                0,
+                vec![
+                    message("user", "prompt"),
+                    message("assistant", &first),
+                    message("assistant", &second),
+                ],
+            ),
+            _ => panic!("read beyond the copied turn"),
+        })
+    })
+    .unwrap();
+    let expected = format!("{first}\n\n{second}\n\n{third}\n\n  visible tail\n");
+    assert_eq!(parts.finish().unwrap(), expected);
+}

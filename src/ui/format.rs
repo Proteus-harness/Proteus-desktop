@@ -57,14 +57,50 @@ pub fn clip_slice(text: &str, max_chars: usize) -> &str {
 /// The first lines of `text`, with a byte cap, without a mark of
 /// what is left out: the caller fades the end out instead.
 pub fn peek_block(text: &str, max_lines: usize, max_bytes: usize) -> String {
-    let (mut out, _, _, _) = block_prefix(text, max_lines, max_bytes);
-    out.truncate(out.trim_end().len());
-    out
+    // Plain LF-delimited text is already a contiguous preview. Borrow it
+    // until the final copy instead of growing a string line by line.
+    let clipped = &text[..text.floor_char_boundary(max_bytes)];
+    let mut end = 0;
+    for (count, line) in clipped.split_inclusive('\n').take(max_lines).enumerate() {
+        if line.ends_with("\r\n") {
+            // Resume the shared normalizer at the first CRLF. Its budget
+            // still includes the prefix, which needs no normalization.
+            let (mut out, _, _, _) = block_prefix_after(
+                text[..end].to_owned(),
+                &text[end..],
+                max_lines - count,
+                max_bytes,
+            );
+            out.truncate(out.trim_end().len());
+            return out;
+        }
+        end += line.len();
+    }
+    clipped[..end].trim_end().to_owned()
 }
 
 /// Leading part of a long tool result, kept short enough for the thread.
 pub fn clip_block(text: &str, max_lines: usize, max_bytes: usize) -> String {
-    clip_block_counting(text, max_lines, max_bytes, Iterator::count)
+    clip_block_counting(text, max_lines, max_bytes, OmittedLines::count)
+}
+
+/// Raw suffix of a clipped presentation; a caller can cache its count
+/// without walking the source or retaining the rendered preview.
+pub(super) struct OmittedLines<'a> {
+    text: &'a str,
+    skip: usize,
+}
+
+impl OmittedLines<'_> {
+    pub(super) fn count(self) -> usize {
+        let bytes = self.text.as_bytes();
+        // str::lines does not produce an extra row after a final LF, and
+        // CRLF is one ending. Counting bytes keeps both rules without
+        // locating and slicing every hidden row.
+        let lines = memchr::memchr_iter(b'\n', bytes).count()
+            + usize::from(bytes.last().is_some_and(|&byte| byte != b'\n'));
+        lines.saturating_sub(self.skip)
+    }
 }
 
 /// Let a retained preview reuse the same source's omitted-line count.
@@ -72,7 +108,7 @@ pub(super) fn clip_block_counting<'a>(
     text: &'a str,
     max_lines: usize,
     max_bytes: usize,
-    remaining: impl FnOnce(std::iter::Skip<std::str::Lines<'a>>) -> usize,
+    remaining: impl FnOnce(OmittedLines<'a>) -> usize,
 ) -> String {
     let (mut out, cut, tail, skipped) = block_prefix(text, max_lines, max_bytes);
     if cut.is_some() || !tail.is_empty() {
@@ -81,7 +117,7 @@ pub(super) fn clip_block_counting<'a>(
         // presence is already proved by the nonempty tail; skip it lazily
         // so a retained count never scans a huge line just to discard it.
         let skip = if cut.is_none() { 1 } else { skipped };
-        let rest = remaining(tail.lines().skip(skip)) + usize::from(!partial);
+        let rest = remaining(OmittedLines { text: tail, skip }) + usize::from(!partial);
         if rest == 0 {
             out.truncate(out.trim_end().len());
             out.push_str("\n… Текст обрезан");
@@ -101,11 +137,19 @@ pub(super) fn clip_block_counting<'a>(
 /// On a long line the returned tail still starts at that line; the caller
 /// can lazily skip it, so a cached count never scans its unrendered bytes.
 fn block_prefix(
+    input: &str,
+    max_lines: usize,
+    max_bytes: usize,
+) -> (String, Option<usize>, &str, usize) {
+    block_prefix_after(String::new(), input, max_lines, max_bytes)
+}
+
+fn block_prefix_after(
+    mut out: String,
     mut input: &str,
     max_lines: usize,
     max_bytes: usize,
 ) -> (String, Option<usize>, &str, usize) {
-    let mut out = String::new();
     for _ in 0..max_lines {
         if input.is_empty() {
             break;
@@ -113,7 +157,7 @@ fn block_prefix(
         let room = max_bytes.saturating_sub(out.len());
         // One extra byte for CR, another for LF.
         let inspect = input.len().min(room.saturating_add(2));
-        let end = input.as_bytes()[..inspect].iter().position(|&b| b == b'\n');
+        let end = memchr::memchr(b'\n', &input.as_bytes()[..inspect]);
         let (line, rest) = if let Some(end) = end {
             let line = &input[..end];
             (line.strip_suffix('\r').unwrap_or(line), &input[end + 1..])
@@ -246,9 +290,28 @@ mod tests {
             "heading\nя\n… Текст обрезан · Ещё строк: 1"
         );
         assert_eq!(
-            clip_block_counting(&text, 5, 12, Iterator::count),
+            clip_block_counting(&text, 5, 12, OmittedLines::count),
             "heading\nя\n… Текст обрезан · Ещё строк: 1"
         );
+    }
+
+    #[test]
+    fn omitted_rows_match_rust_lines_for_partial_empty_and_non_ascii_suffixes() {
+        let atoms = ["", "\n", "\r", "\r\n", "a", "Я🦀", "\u{2028}"];
+        for left in atoms {
+            for middle in atoms {
+                for right in atoms {
+                    let text = [left, middle, right].concat();
+                    for skip in 0..=5 {
+                        assert_eq!(
+                            OmittedLines { text: &text, skip }.count(),
+                            text.lines().skip(skip).count(),
+                            "{text:?} skip {skip}",
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -256,6 +319,30 @@ mod tests {
         assert_eq!(peek_block("a\nb\nc", 2, 100), "a\nb");
         assert_eq!(peek_block("abcdef\nz", 5, 3), "abc");
         assert_eq!(peek_block("ab\ncdef", 5, 4), "ab\nc");
+    }
+
+    #[::core::prelude::v1::test]
+    fn borrowed_preview_matches_normalization_around_both_limits() {
+        for text in [
+            "",
+            "\n\r",
+            "hi\n  Привет   \n",
+            "a\r\nbé\r\n c",
+            "x\n日\u{301}\r\n y\n",
+            "é\r",
+            " x 👩‍💻  \n\n y",
+        ] {
+            for lines in 0..=8 {
+                for bytes in 0..=text.len() + 2 {
+                    let (old, _, _, _) = block_prefix(text, lines, bytes);
+                    assert_eq!(
+                        peek_block(text, lines, bytes),
+                        old.trim_end(),
+                        "{text:?}, {lines} lines, {bytes} bytes"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

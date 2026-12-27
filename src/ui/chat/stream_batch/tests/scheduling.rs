@@ -84,6 +84,67 @@ fn ready_batches_leave_overflow_in_fifo_order_including_barriers() {
 }
 
 #[test]
+fn tool_result_bodies_share_the_soft_budget_without_splitting_or_dropping() {
+    use proteus_contracts::domain::ToolContent;
+
+    let (send, receive) = async_channel::unbounded();
+    let body = MAX_READY_TEXT_BYTES * 3 / 4;
+    for (seq, result) in [
+        (11, ToolResult::ok("plain".into(), "x".repeat(body))),
+        (12, ToolResult::error("failure".into(), "y".repeat(body))),
+        (
+            13,
+            ToolResult::ok("structured".into(), "").with_content(vec![
+                ToolContent::Text {
+                    text: "г".repeat(body / 2),
+                },
+                ToolContent::Json {
+                    value: json!("🦀".repeat(body / 4)),
+                },
+            ]),
+        ),
+    ] {
+        assert!(
+            send.try_send(PumpItem::Event(event(Event::ToolFinished { result }, seq)))
+                .is_ok()
+        );
+    }
+    assert!(send.try_send(PumpItem::Event(text(14))).is_ok());
+    let mut sequences = Vec::new();
+    let mut lengths = Vec::new();
+    while let Ok(first) = receive.try_recv() {
+        let count = sequences.len();
+        ready_batch(first, &receive).for_each(|item| {
+            let events = match item {
+                BatchItem::Barrier(PumpItem::Event(event)) => vec![event],
+                BatchItem::Text(run) => run.into_events(),
+                _ => panic!("unexpected event"),
+            };
+            for event in events {
+                let AppServerEvent::Runtime { envelope } = *event else {
+                    unreachable!()
+                };
+                sequences.push(envelope.seq);
+                if let Event::ToolFinished { result } = &envelope.event {
+                    let size = result.text_or_status().len();
+                    let expected = if envelope.seq == 13 {
+                        2 * body + 3
+                    } else {
+                        body
+                    };
+                    assert_eq!(size, expected);
+                }
+            }
+        });
+        lengths.push(sequences.len() - count);
+    }
+    assert_eq!(sequences, [11, 12, 13, 14]);
+    // The second atomic event can cross the soft limit. A first oversized
+    // result must not also dequeue the later text.
+    assert_eq!(lengths, [2, 1, 1]);
+}
+
+#[test]
 fn partial_batch_returns_without_waiting_for_the_budget() {
     let (send, receive) = async_channel::unbounded();
     let batch = ready_batch(PumpItem::Connected, &receive);

@@ -249,6 +249,7 @@ pub(super) struct Chat {
     tool_diffs: HashMap<u64, patch::PreparedDiff>,
     patch_stats: patch::PatchStats,
     tool_result_lines: tool_row::ResultLines,
+    tool_command_syntax: tool_row::CommandSyntax,
     /// Resident calls in open runs; a page can evict the current header.
     open_chains: HashSet<u64>,
     /// Rows pushed by live events, for enter motion.
@@ -543,6 +544,7 @@ impl Chat {
             tool_diffs: HashMap::new(),
             patch_stats: patch::PatchStats::default(),
             tool_result_lines: tool_row::ResultLines::default(),
+            tool_command_syntax: tool_row::CommandSyntax::default(),
             open_chains: HashSet::new(),
             fresh_rows: Recent::default(),
             stamp_tail: None,

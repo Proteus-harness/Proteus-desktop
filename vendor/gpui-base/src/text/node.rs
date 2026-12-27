@@ -402,6 +402,91 @@ enum BlockTextKind {
     SelectedSource,
 }
 
+/// Append a nonempty plain block with its terminating newline. Measure
+/// the already available fragment lengths so the destination can grow once.
+fn append_plain_block<'a>(out: &mut String, pieces: impl Iterator<Item = &'a str> + Clone) {
+    let bytes: usize = pieces.clone().map(str::len).sum();
+    if bytes != 0 {
+        out.reserve(bytes + 1);
+        for piece in pieces {
+            out.push_str(piece);
+        }
+        out.push('\n');
+    }
+}
+
+/// Write a whole table as plain text without making temporary cell or row strings.
+fn append_plain_table(out: &mut String, table: &Table) {
+    let bytes: usize = table
+        .children
+        .iter()
+        .map(|row| {
+            let content_bytes: usize = row
+                .children
+                .iter()
+                .flat_map(|cell| &cell.children.children)
+                .map(|node| node.text.len())
+                .sum();
+            // For a nonempty row, separators plus its newline equal the cell count.
+            content_bytes + row.children.len()
+        })
+        .sum();
+    if bytes == 0 {
+        return;
+    }
+    out.reserve(bytes + 1);
+    for row in &table.children {
+        if row.children.is_empty() {
+            continue;
+        }
+        for (ix, cell) in row.children.iter().enumerate() {
+            if ix != 0 {
+                out.push(' ');
+            }
+            for node in &cell.children.children {
+                out.push_str(&node.text);
+            }
+        }
+        out.push('\n');
+    }
+    out.push('\n');
+}
+
+#[cfg(test)]
+#[test]
+fn appending_a_plain_table_preserves_ragged_rows_and_empty_cells() {
+    let make = |cells: &[&str]| {
+        cells
+            .iter()
+            .map(|&cell| Paragraph::new(cell.into()))
+            .collect()
+    };
+    let table = Table::new(
+        vec![
+            vec![],
+            make(&["A", "", "é"]),
+            make(&["", "x\n y"]),
+            make(&[""]),
+        ],
+        vec![],
+    );
+    let table = BlockNode::Table(table);
+    let mut out = String::from("prefix\n");
+    table.append_text(&mut out);
+    assert_eq!(out, "prefix\nA  é\n x\n y\n\n\n");
+    assert_eq!(table.text(), "A  é\n x\n y\n\n\n");
+}
+
+#[cfg(test)]
+#[test]
+fn appending_plain_leaf_keeps_the_existing_prefix_and_block_separator() {
+    let mut out = String::from("before\n");
+    append_plain_block(&mut out, ["", "é", "界", ""].into_iter());
+    append_plain_block(&mut out, ["", ""].into_iter());
+    append_plain_block(&mut out, ["with\n", "newline"].into_iter());
+    assert_eq!(out, "before\né界\nwith\nnewline\n");
+}
+
 impl BlockNode {
     pub(super) fn is_list_item(&self) -> bool {
         matches!(self, Self::ListItem { .. })
@@ -436,6 +521,29 @@ impl BlockNode {
 
     pub(super) fn text(&self) -> String {
         self.text_by_kind(BlockTextKind::All)
+    }
+
+    pub(super) fn append_text(&self, out: &mut String) {
+        match self {
+            BlockNode::Paragraph(paragraph)
+            | BlockNode::Heading {
+                children: paragraph,
+                ..
+            } => {
+                append_plain_block(
+                    out,
+                    paragraph.children.iter().map(|node| node.text.as_ref()),
+                );
+            }
+            BlockNode::CodeBlock(code) => {
+                let text = code.state.lock().map(|state| state.text.clone());
+                if let Ok(text) = text {
+                    append_plain_block(out, std::iter::once(text.as_ref()));
+                }
+            }
+            BlockNode::Table(table) => append_plain_table(out, table),
+            _ => out.push_str(&self.text()),
+        }
     }
 
     /// The selected text within this block, in `format`.

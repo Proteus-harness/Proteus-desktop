@@ -1,5 +1,7 @@
 //! Immutable visible-screen contract, independent of the VT engine.
 
+use std::sync::Arc;
+
 /// The host theme's default colors and its ANSI 0–15 palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Base {
@@ -117,7 +119,8 @@ pub(crate) fn trim(row: &mut Vec<Run>) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screen {
     pub columns: usize,
-    pub rows: Vec<Vec<Run>>,
+    /// Clean rows are shared between frames; cursor-only frames can share the list.
+    pub rows: Arc<[Arc<Vec<Run>>]>,
     /// Row and column of the cursor when it is visible on screen.
     pub cursor: Option<(usize, usize)>,
     /// Lines scrolled back from the live screen.
@@ -127,6 +130,16 @@ pub struct Screen {
 }
 
 impl Screen {
+    pub(crate) fn empty(grid: crate::Grid) -> Self {
+        Self {
+            columns: grid.columns,
+            rows: vec![Arc::default(); grid.rows].into(),
+            cursor: None,
+            scrolled: 0,
+            history: 0,
+        }
+    }
+
     #[cfg(test)]
     pub fn text(&self) -> String {
         let lines: Vec<String> = self

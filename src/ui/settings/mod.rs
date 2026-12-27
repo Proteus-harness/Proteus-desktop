@@ -382,6 +382,10 @@ impl SettingsView {
         (self.profile_revision, self.edit_revision)
     }
 
+    fn is_current_draft(&self, page: &PageId, revision: (u64, u64)) -> bool {
+        &self.page == page && self.draft_revision() == revision
+    }
+
     /// A popup can outlive the page, draft or accepted profile that gave
     /// meaning to its choices (including aliases, server indices and IDs).
     fn draft_choice<T: 'static, F>(
@@ -397,7 +401,7 @@ impl SettingsView {
         let revision = self.draft_revision();
         move |value, window, cx| {
             let _ = view.update(cx, |this, cx| {
-                if this.page == page && this.draft_revision() == revision {
+                if this.is_current_draft(&page, revision) {
                     select(this, value, window, cx);
                 }
             });

@@ -6,7 +6,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
@@ -53,7 +53,48 @@ fn run(args: &[&str], dir: &Path, input: Option<&[u8]>) -> Result<Vec<u8>> {
 /// Commands with a known bounded payload may write to disk without retaining
 /// their complete output in the client process.
 fn run_to_file(args: &[&str], dir: &Path, input: Option<&[u8]>, out: &Path) -> Result<()> {
-    // Files, rather than unread pipes, prevent verbose git from blocking.
+    with_git(
+        args,
+        dir,
+        input,
+        std::fs::File::create(out)?.into(),
+        |child, log| wait_git(child, args, log),
+    )
+}
+
+/// Read a validated batch directly into its final staging files. A scoped
+/// reader drains stdout while the owner enforces the normal child deadline.
+fn read_git<T: Send>(
+    args: &[&str],
+    dir: &Path,
+    input: &[u8],
+    read: impl FnOnce(ChildStdout) -> Result<T> + Send,
+) -> Result<T> {
+    with_git(args, dir, Some(input), Stdio::piped(), |child, log| {
+        let stdout = child.stdout.take().expect("piped git stdout");
+        std::thread::scope(|scope| {
+            let reader = std::thread::Builder::new().spawn_scoped(scope, move || read(stdout))?;
+            let status = wait_git(child, args, log);
+            let output = reader
+                .join()
+                .map_err(|_| anyhow::anyhow!("Чтение Git-объектов прервано"))?;
+            match (status, output) {
+                (Ok(()), output) => output,
+                (Err(error), Ok(_)) => Err(error),
+                (Err(error), Err(output)) => Err(output.context(error)),
+            }
+        })
+    })
+}
+
+fn with_git<T>(
+    args: &[&str],
+    dir: &Path,
+    input: Option<&[u8]>,
+    stdout: Stdio,
+    work: impl FnOnce(&mut Child, &Path) -> Result<T>,
+) -> Result<T> {
+    // Files keep stderr and the batch feed independent of stdout pressure.
     let name = uuid::Uuid::new_v4();
     let (log, feed) = (
         dir.join(format!(".git-output-{name}")),
@@ -85,49 +126,68 @@ fn run_to_file(args: &[&str], dir: &Path, input: Option<&[u8]>, out: &Path) -> R
             .env("GIT_CONFIG_KEY_1", "http.lowSpeedTime")
             .env("GIT_CONFIG_VALUE_1", "30")
             .stdin(stdin)
-            .stdout(std::fs::File::create(&out)?)
+            .stdout(stdout)
             .stderr(std::fs::File::create(&log)?)
             .spawn()
             .context("Не удалось запустить git")?;
-        let start = Instant::now();
-        let poll_interval = Duration::from_millis(40);
-        let quick_local_read = matches!(
-            args,
-            [
-                "--git-dir",
-                _,
-                "cat-file",
-                "-t" | "--batch-check" | "--batch",
-                ..
-            ] | ["--git-dir", _, "ls-tree", "-r", "-z", ..]
-        );
-        loop {
-            if let Some(status) = child.try_wait()? {
-                let text = std::fs::read_to_string(&log).unwrap_or_default();
-                ensure!(status.success(), "git: {}", text.trim());
-                return Ok(());
-            }
-            let elapsed = start.elapsed();
-            if elapsed >= TIMEOUT {
-                // SAFETY: the group is the one this child leads.
-                unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
-                let _ = child.wait();
-                bail!("git: превышено время ожидания (90 с)");
-            }
-            // These commands cannot lazily fetch. Check short local reads
-            // sooner, without increasing the sustained polling cadence.
-            let delay = if quick_local_read && elapsed < poll_interval {
-                Duration::from_millis(4).min(poll_interval - elapsed)
-            } else {
-                poll_interval
-            };
-            std::thread::sleep(delay);
+        let result = work(&mut child, &log);
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            stop_git(&mut child);
         }
+        result
     })();
     for file in [log, feed] {
         let _ = std::fs::remove_file(file);
     }
     result
+}
+
+fn stop_git(child: &mut Child) {
+    // SAFETY: the group is the one this child leads.
+    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+    let _ = child.wait();
+}
+
+fn wait_git(child: &mut Child, args: &[&str], log: &Path) -> Result<()> {
+    let start = Instant::now();
+    let poll_interval = Duration::from_millis(40);
+    let quick_local_read = matches!(
+        args,
+        [
+            "--git-dir",
+            _,
+            "cat-file",
+            "-t" | "--batch-check" | "--batch",
+            ..
+        ] | ["--git-dir", _, "ls-tree", "-r", "-z", ..]
+    );
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => {
+                let text = std::fs::read_to_string(log).unwrap_or_default();
+                bail!("git: {}", text.trim());
+            }
+            Ok(None) => {}
+            Err(error) => {
+                stop_git(child);
+                return Err(error.into());
+            }
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= TIMEOUT {
+            stop_git(child);
+            bail!("git: превышено время ожидания (90 с)");
+        }
+        // These commands cannot lazily fetch. Check short local reads
+        // sooner, without increasing the sustained polling cadence.
+        let delay = if quick_local_read && elapsed < poll_interval {
+            Duration::from_millis(4).min(poll_interval - elapsed)
+        } else {
+            poll_interval
+        };
+        std::thread::sleep(delay);
+    }
 }
 
 pub(super) fn valid_revision(revision: &str) -> bool {

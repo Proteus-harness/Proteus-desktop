@@ -228,14 +228,16 @@ fn edited_copies_keep_both_literal_paths_and_one_file_card() {
             assert_eq!(file.old_path.as_deref(), Some(source));
             assert_eq!(file.status, "copied");
             assert_eq!((file.added, file.removed), (1, 1));
-            assert!(file
-                .lines
-                .iter()
-                .any(|row| row.kind == Kind::Removed && row.old == Some(15)));
-            assert!(file
-                .lines
-                .iter()
-                .any(|row| row.kind == Kind::Added && row.new == Some(15)));
+            assert!(
+                file.lines
+                    .iter()
+                    .any(|row| row.kind == Kind::Removed && row.old == Some(15))
+            );
+            assert!(
+                file.lines
+                    .iter()
+                    .any(|row| row.kind == Kind::Added && row.new == Some(15))
+            );
             assert_eq!(file.patch.as_str(), patch);
         }
     }
@@ -705,4 +707,70 @@ fn recursive_gnu_diff_keeps_each_command_with_its_own_clipboard_block() {
         assert_eq!(file.path, format!("b/{name}"));
         assert_eq!((file.added, file.removed, file.lines.len()), (1, 1, 2));
     }
+}
+
+#[test]
+fn source_header_is_preserved_only_when_the_final_destination_differs() {
+    let patch = concat!(
+        "diff --git \"a/src/file with space.rs\" \"b/src/file with space.rs\"\r\n",
+        "--- \"a/src/file with space.rs\"\r\n",
+        "+++ \"b/src/file with space.rs\"\r\n",
+        "@@ -1 +1 @@\r\n-before\r\n+after\r\n",
+        "diff --git a/head.rs b/header.rs\r\n",
+        "--- a/actual-old.rs\r\n",
+        "+++ b/actual-new.rs\r\n",
+        "@@ -1 +1 @@\r\n-a\r\n+b",
+    );
+    let files = parse(patch, &[]);
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].path, "src/file with space.rs");
+    assert_eq!(files[0].old_path, None);
+    assert_eq!(files[1].path, "actual-new.rs");
+    assert_eq!(files[1].old_path.as_deref(), Some("actual-old.rs"));
+    assert_eq!(
+        files
+            .iter()
+            .map(|file| file.patch.as_str())
+            .collect::<String>(),
+        patch,
+    );
+}
+
+#[test]
+fn decoded_source_can_name_a_deletion_and_never_leaks_into_the_next_file() {
+    let patch = concat!(
+        "diff --git a/placeholder.txt b/placeholder.txt\n",
+        "deleted file mode 100644\n",
+        "--- \"a/\\320\\260.txt\"\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n",
+        "diff --git a/untitled b/untitled\n+++ /dev/null\n",
+        "diff --git a/live b/live\n--- a/live\n+++ b/live\n",
+    );
+    let files = parse(patch, &[]);
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[0].path, "а.txt");
+    assert_eq!(files[0].old_path, None);
+    assert_eq!(files[0].status, "deleted");
+    assert_eq!(files[1].path, "Changes");
+    assert_eq!(files[1].old_path, None);
+    assert_eq!(files[2].path, "live");
+    assert_eq!(files[2].old_path, None);
+}
+
+#[test]
+fn explicit_encoded_copy_replaces_an_earlier_plain_source_header() {
+    let patch = concat!(
+        "diff --git \"a/initial path\" \"b/initial path\"\n",
+        "--- a/unused source\n",
+        "copy from \"a/\\321\\224.txt\"\n",
+        "copy to \"b/\\320\\260.txt\"\n",
+        "--- a/still-unused\n",
+        "+++ b/irrelevant\n",
+        "@@ -1 +1 @@\n-original\n+changed\n",
+    );
+    let files = parse_shared(&Arc::new(patch.to_owned()), &[]);
+    let file = &files[0];
+    assert_eq!(file.old_path.as_deref(), Some("a/є.txt"));
+    assert_eq!(file.path, "b/а.txt");
+    assert_eq!(file.status, "copied");
+    assert_eq!(file.patch.as_str(), patch);
 }

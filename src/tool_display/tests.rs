@@ -24,8 +24,8 @@ fn known_tools_name_the_action_and_its_subject() {
         )
         .collect::<Vec<_>>(),
         vec![
-            ("justification", ArgumentValue::Inline("j".to_owned())),
-            ("workdir", ArgumentValue::Inline("/w".to_owned()))
+            ("justification", ArgumentValue::Inline("j".into())),
+            ("workdir", ArgumentValue::Inline("/w".into()))
         ]
     );
     let files = json!({"paths": ["a.rs", "b.rs", "c.rs"]});
@@ -77,13 +77,53 @@ fn expanded_string_arguments_keep_long_text_and_line_breaks() {
     assert_eq!(
         other_args(&args, Some("cmd")).collect::<Vec<_>>(),
         [
-            ("boundary", ArgumentValue::Inline(boundary)),
+            ("boundary", ArgumentValue::Inline(boundary.into())),
             ("content", ArgumentValue::Block(multiline)),
-            ("flag", ArgumentValue::Inline("true".to_owned())),
+            ("flag", ArgumentValue::Inline("true".into())),
             ("long", ArgumentValue::Block(&long)),
-            ("timeout_ms", ArgumentValue::Inline("1000".to_owned())),
+            ("timeout_ms", ArgumentValue::Inline("1000".into())),
         ],
     );
+}
+
+#[test]
+fn compact_text_arguments_borrow_the_trimmed_source_until_display() {
+    let args = json!({
+        "source": " \tданные🙂 \u{3000}",
+        "trim_only": " \t",
+        "enabled": true,
+        "disabled": false,
+        "count": 1.25,
+        "rows": ["x", "y"],
+    });
+    for (name, argument) in other_args(&args, None) {
+        match name {
+            "source" => {
+                let source = args[name].as_str().unwrap();
+                let ArgumentValue::Inline(Cow::Borrowed(text)) = argument else {
+                    panic!("a compact source string should borrow its tool argument");
+                };
+                assert_eq!(text, "данные🙂");
+                assert_eq!(text.as_ptr(), source[2..].as_ptr());
+            }
+            "trim_only" => assert!(matches!(argument, ArgumentValue::Inline(Cow::Borrowed("")))),
+            "enabled" => assert!(matches!(
+                argument,
+                ArgumentValue::Inline(Cow::Borrowed("true"))
+            )),
+            "disabled" => assert!(matches!(
+                argument,
+                ArgumentValue::Inline(Cow::Borrowed("false"))
+            )),
+            "count" => assert!(
+                matches!(argument, ArgumentValue::Inline(Cow::Owned(ref value)) if value == "1.25")
+            ),
+            "rows" => assert!(
+                matches!(argument, ArgumentValue::Inline(Cow::Owned(ref value)) if value == "[2]")
+            ),
+            _ => panic!("unexpected argument {name}"),
+        }
+    }
 }
 
 #[test]
@@ -109,7 +149,7 @@ fn code_mode_uses_the_complete_script_as_its_disclosed_subject() {
     assert_eq!(args["code"].as_str(), Some(code.as_str()));
     assert_eq!(
         other_args(&args, key).collect::<Vec<_>>(),
-        [("timeout_ms", ArgumentValue::Inline("1000".to_owned()))]
+        [("timeout_ms", ArgumentValue::Inline("1000".into()))]
     );
 }
 

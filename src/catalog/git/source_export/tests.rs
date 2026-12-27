@@ -363,6 +363,10 @@ fn source_export_removes_partial_stage_if_materialization_fails() {
         &hash,
         "invalid-link",
     ]);
+    // Leave a following blob much larger than stdout. A reader that
+    // rejects this link must release the stream even while Git is writing.
+    fs::write(fixture.repository.join("last.bin"), vec![b'x'; 1024 * 1024]).unwrap();
+    fixture.git(&["add", "last.bin"]);
     fixture.commit();
     let selected = fixture.refresh();
     let destination = fixture.root.join("downloaded");
@@ -378,4 +382,57 @@ fn source_export_removes_partial_stage_if_materialization_fails() {
     );
     assert!(!destination.exists());
     fixture.assert_clean_staging();
+}
+
+#[test]
+fn source_export_streams_a_large_binary_and_preserves_following_entries() {
+    let fixture = Fixture::new();
+    let bytes: Vec<_> = (0usize..1024 * 1024 + 3)
+        .map(|offset| (offset.wrapping_mul(191).wrapping_add(offset / 4096) & 255) as u8)
+        .collect();
+    fs::write(fixture.repository.join("components/demo/binary"), &bytes).unwrap();
+    fs::write(fixture.repository.join("components/demo/empty"), []).unwrap();
+    fixture.git(&["add", "."]);
+    fixture.commit();
+    let selected = fixture.refresh();
+    let destination = fixture.root.join("downloaded");
+    export_source(
+        &fixture.cache,
+        &fixture.source,
+        &selected,
+        Path::new("components/demo"),
+        &destination,
+    )
+    .unwrap();
+    assert_eq!(fs::read(destination.join("binary")).unwrap(), bytes);
+    assert_eq!(fs::metadata(destination.join("empty")).unwrap().len(), 0);
+    assert_eq!(
+        fs::read(destination.join("main.rs")).unwrap(),
+        b"old source\n"
+    );
+    fixture.assert_clean_staging();
+}
+
+#[test]
+fn streaming_git_never_accepts_output_without_a_successful_exit() {
+    let fixture = Fixture::new();
+    let absent = fixture.root.join("absent.git");
+    let result = read_git(
+        &["--git-dir", absent.to_str().unwrap(), "cat-file", "--batch"],
+        &fixture.root,
+        b"",
+        |mut stream| {
+            let mut data = Vec::new();
+            stream.read_to_end(&mut data)?;
+            Ok(data)
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("git:"));
+    assert!(fs::read_dir(&fixture.root).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".git-")
+    }));
 }

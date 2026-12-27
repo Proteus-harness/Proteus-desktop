@@ -191,3 +191,85 @@ fn small_snapshot_consumes_only_the_last_matching_old_duplicate() {
     assert!(Arc::ptr_eq(&live.entries()[0].text, &winner.text));
     assert_ne!(live.entries()[1].key, winner.key);
 }
+
+fn large_tool() -> AppTranscriptMessage {
+    let mut result = row("system", None, "");
+    result.tool = Some(AppTranscriptTool {
+        parent_call_id: None,
+        terminal: None,
+        call_id: "large-result".into(),
+        name: "read_file".into(),
+        args: json!({"path": "fixture.txt", "cursor": -0.0}),
+        effective_args: Some(json!({"path": "effective.txt"})),
+        status: "done".into(),
+        result: Some("text 🦀 ".repeat(8000)),
+        metadata: json!({"source": ["archived", {"line": 12}], "duration": 42}),
+    });
+    result
+}
+
+#[test]
+fn identical_settled_result_reuses_the_buffer_held_by_the_history_reader() {
+    let mut live = Transcript::default();
+    let wire = large_tool();
+    live.reset(vec![wire.clone()]);
+    let mut archive = live.empty_window();
+    archive.complete_history_window(&live, 1);
+
+    let changes = live.reset_window(vec![wire.clone()], false, Some((100, 100)));
+    assert_eq!(changes, (Change::None, vec![], None));
+    let old = archive.entries()[0].tool.as_ref().unwrap();
+    let new = live.entries()[0].tool.as_ref().unwrap();
+    assert!(Arc::ptr_eq(old, new));
+    assert_eq!(
+        serde_json::to_vec(new).unwrap(),
+        serde_json::to_vec(wire.tool.as_ref().unwrap()).unwrap()
+    );
+
+    let mut changed = wire;
+    changed
+        .tool
+        .as_mut()
+        .unwrap()
+        .result
+        .as_mut()
+        .unwrap()
+        .push('!');
+    live.reset(vec![changed]);
+    let new = live.entries()[0].tool.as_ref().unwrap();
+    assert!(!Arc::ptr_eq(old, new));
+    assert!(new.result.as_ref().unwrap().ends_with('!'));
+    assert!(!old.result.as_ref().unwrap().ends_with('!'));
+}
+
+#[test]
+fn exact_tool_copy_keeps_wire_only_changes_and_bypasses_large_comparisons() {
+    for variant in 0..6 {
+        let mut wire = large_tool();
+        if variant == 4 {
+            wire.tool.as_mut().unwrap().metadata = json!({"opaque": "x".repeat(64 * 1024)});
+        }
+        let mut live = Transcript::default();
+        live.reset(vec![wire.clone()]);
+        let mut archive = live.empty_window();
+        archive.complete_history_window(&live, 1);
+        let tool = wire.tool.as_mut().unwrap();
+        match variant {
+            0 => tool.args = json!({"cursor": -0.0, "path": "fixture.txt"}),
+            1 => tool.args["cursor"] = json!(0.0),
+            2 => tool.metadata["duration"] = json!(999),
+            3 => tool.effective_args = None,
+            4 => {} // Same but deliberately outside the comparison budget.
+            _ => {
+                tool.status = "running".into();
+                wire.streaming = true;
+            }
+        };
+        let expected = serde_json::to_vec(wire.tool.as_ref().unwrap()).unwrap();
+        live.reset(vec![wire]);
+        let old = archive.entries()[0].tool.as_ref().unwrap();
+        let new = live.entries()[0].tool.as_ref().unwrap();
+        assert!(!Arc::ptr_eq(old, new), "variant {variant}");
+        assert_eq!(serde_json::to_vec(new).unwrap(), expected);
+    }
+}

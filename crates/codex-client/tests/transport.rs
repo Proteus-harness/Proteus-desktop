@@ -45,6 +45,20 @@ fn initializes_and_routes_concurrent_out_of_order_replies() {
 }
 
 #[test]
+fn fragmented_reply_near_the_byte_limit_preserves_the_next_response() {
+    let limit = 64 * 1024 + 123;
+    let client = Client::spawn(launch(Limits {
+        max_line_bytes: limit,
+        ..Limits::default()
+    }))
+    .unwrap();
+    let text = "a".repeat(limit - 256);
+    let payload = json!({ "text": text, "tail": "é 界\n\"" });
+    assert_eq!(client.request("echo", payload.clone()).unwrap(), payload);
+    assert_eq!(client.request("echo", json!("next")).unwrap(), "next");
+}
+
+#[test]
 fn cancellation_proceeds_with_approval_held_and_opaque_ids_round_trip() {
     for id in [json!("approval/string-7"), json!(-4321)] {
         let client = client();

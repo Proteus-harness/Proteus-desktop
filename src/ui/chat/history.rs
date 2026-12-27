@@ -86,11 +86,11 @@ impl HistoryWindow {
             Direction::Older,
             visible.start + count..visible.end + count,
             None,
-            |row| {
+            |row, left| {
                 if row < count {
-                    crate::transcript::incoming_bytes(&page.messages[row])
+                    crate::transcript::incoming_budget_after(&page.messages[row], left)
                 } else {
-                    entries[row - count].retained_bytes()
+                    entries[row - count].budget_after(left)
                 }
             },
         );
@@ -121,8 +121,8 @@ impl HistoryWindow {
         charged: Option<ChargedRows>,
     ) -> Option<Change> {
         let entries = self.transcript.entries();
-        let removed = trim_range(entries.len(), direction, visible, charged, |row| {
-            entries[row].retained_bytes()
+        let removed = trim_range(entries.len(), direction, visible, charged, |row, left| {
+            entries[row].budget_after(left)
         });
         if removed.is_empty() {
             return None;
@@ -144,7 +144,7 @@ fn trim_range(
     direction: Direction,
     visible: Range<usize>,
     charged: Option<ChargedRows>,
-    charge: impl Fn(usize) -> usize,
+    budget_after: impl Fn(usize, usize) -> Option<usize>,
 ) -> Range<usize> {
     // Rows outside the cardinality limit can be dropped without walking
     // their payload, provided the active page and visible rows stay intact.
@@ -166,8 +166,8 @@ fn trim_range(
             .map_or((0, 0), |edge| (edge.count, edge.bytes));
         let fitting = CACHE_BYTES.checked_sub(bytes).map_or(0, |mut left| {
             // Scan from the edge we keep; extending it can only add bytes.
-            let fits = |&charge: &usize| {
-                let Some(next) = left.checked_sub(charge) else {
+            let fits = |&row: &usize| {
+                let Some(next) = budget_after(row, left) else {
                     return false;
                 };
                 left = next;
@@ -175,13 +175,9 @@ fn trim_range(
             };
             count
                 + match direction {
-                    Direction::Older => (keep.start + count..keep.end)
-                        .map(charge)
-                        .take_while(fits)
-                        .count(),
+                    Direction::Older => (keep.start + count..keep.end).take_while(fits).count(),
                     Direction::Newer => (keep.start..keep.end - count)
                         .rev()
-                        .map(charge)
                         .take_while(fits)
                         .count(),
                 }
@@ -406,8 +402,8 @@ impl History {
         if visible.start >= verified {
             return None;
         }
-        let keep = trim_range(verified, Direction::Older, visible, None, |i| {
-            rows[i].retained_bytes()
+        let keep = trim_range(verified, Direction::Older, visible, None, |i, left| {
+            rows[i].budget_after(left)
         })
         .start;
         let mut transcript = live.empty_window();
@@ -606,11 +602,11 @@ impl History {
             Direction::Older,
             visible.start + count..visible.end + count,
             charged,
-            |row| {
+            |row, left| {
                 if row < count {
-                    transcript.entries()[row].retained_bytes()
+                    transcript.entries()[row].budget_after(left)
                 } else {
-                    live.entries()[row - count].retained_bytes()
+                    live.entries()[row - count].budget_after(left)
                 }
             },
         );
@@ -658,11 +654,11 @@ impl History {
             Direction::Newer,
             visible,
             charged,
-            |row| {
+            |row, left| {
                 cached
                     .get(row)
                     .unwrap_or_else(|| &tail[row - before])
-                    .retained_bytes()
+                    .budget_after(left)
             },
         )
         .len();
@@ -1169,7 +1165,13 @@ impl Chat {
                 Direction::Older => visible.start == 0,
                 Direction::Newer => visible.end >= entries.len(),
             };
-            folded::Limit::new(protected, touching && scroller.moving_toward(direction))
+            let limit =
+                folded::Limit::new(protected, touching && scroller.moving_toward(direction));
+            if direction == Direction::Older {
+                limit.with_older_boundary(entries, self.history.archived())
+            } else {
+                limit
+            }
         });
         let probe = (browsing && direction == Direction::Older)
             .then(|| {
@@ -1266,9 +1268,13 @@ impl Chat {
                             visible,
                         ) {
                             this.apply_history_changes(changes, cx);
-                            if probe.is_some() {
+                            if reader_took_over || probe.is_some() {
                                 this.scroller.update(cx, |state, _| {
-                                    state.history_probe.await_rows(probe, inserted);
+                                    if reader_took_over {
+                                        state.history_probe.adopted_startup_rows(inserted);
+                                    } else {
+                                        state.history_probe.await_rows(probe, inserted);
+                                    }
                                 });
                             }
                             this.resume_history_context(cx);

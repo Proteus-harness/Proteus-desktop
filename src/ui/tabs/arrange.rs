@@ -2,7 +2,7 @@
 //! hovers, where it would land, and its old place closes up behind it. Over
 //! a pane's content or away from every strip it goes back to its place.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -32,6 +32,7 @@ struct Arrange {
     target: Target,
     /// Last drawn bounds of every tab, for hit testing and the gap width.
     bounds: HashMap<String, Bounds<Pixels>>,
+    centers_revision: u64,
 }
 
 /// Shared by the strips of one workspace, never by two system windows.
@@ -41,7 +42,9 @@ pub(in crate::ui) struct TabArrangement(Rc<RefCell<Arrange>>);
 impl TabArrangement {
     pub(super) fn forget(&self, id: &str) {
         self.update(|state| {
-            state.bounds.remove(id);
+            if state.bounds.remove(id).is_some() {
+                state.centers_revision = state.centers_revision.wrapping_add(1);
+            }
         });
     }
 
@@ -67,8 +70,9 @@ pub(super) fn frame(
 ) -> Frame {
     arrangement.update(|state| {
         if state.dragging.as_deref() != dragging {
-            if dragging.is_none() {
+            if dragging.is_none() && !state.bounds.is_empty() {
                 state.bounds.clear();
+                state.centers_revision = state.centers_revision.wrapping_add(1);
             }
             state.dragging = dragging.map(str::to_owned);
             state.generation += 1;
@@ -91,48 +95,83 @@ pub(super) fn frame(
 }
 
 pub(super) fn record(arrangement: &TabArrangement, id: &str, bounds: Bounds<Pixels>) {
-    arrangement.update(|state| match state.bounds.get_mut(id) {
-        Some(known) => *known = bounds,
-        None => {
-            state.bounds.insert(id.to_string(), bounds);
+    arrangement.update(|state| {
+        let changed = match state.bounds.get_mut(id) {
+            Some(known) => {
+                let changed = known.center().x != bounds.center().x;
+                *known = bounds;
+                changed
+            }
+            None => {
+                state.bounds.insert(id.to_owned(), bounds);
+                true
+            }
+        };
+        if changed {
+            state.centers_revision = state.centers_revision.wrapping_add(1);
         }
     });
 }
 
-/// Follows the pointer over the strip of `pane`: over it the tab goes in
-/// front of the first other tab whose middle lies to the right, within its
-/// own group of pinned or unpinned tabs; leaving the strip sends it back.
-pub(super) fn hover(
-    arrangement: &TabArrangement,
-    pane: &Pane,
-    dragging: &str,
-    pinned: bool,
-    strip: Bounds<Pixels>,
-    position: Point<Pixels>,
-    window: &mut Window,
-) {
-    let reach = strip.extend(Edges {
-        top: REACH_Y,
-        bottom: REACH_Y,
-        ..Default::default()
-    });
-    arrangement.update(|state| {
-        let next = if reach.contains(&position) {
-            Target::At(
-                pane.id,
-                insertion_index(pane, dragging, pinned, &state.bounds, position.x),
-            )
-        } else {
-            match state.target {
-                Target::At(at, _) if at == pane.id => Target::Home,
-                _ => return,
+/// One callback's pane and dragged tab are immutable snapshots. While the
+/// pointer stays between the same measured centers, the drop slot is known.
+#[derive(Default)]
+pub(super) struct Hover(Cell<Option<(u64, Option<Hit>)>>);
+
+impl Hover {
+    pub(super) fn update(
+        &self,
+        arrangement: &TabArrangement,
+        pane: &Pane,
+        dragged: (&str, bool),
+        strip: Bounds<Pixels>,
+        position: Point<Pixels>,
+        window: &mut Window,
+    ) {
+        let reach = strip.extend(Edges {
+            top: REACH_Y,
+            bottom: REACH_Y,
+            ..Default::default()
+        });
+        arrangement.update(|state| {
+            let next = if reach.contains(&position) {
+                Target::At(pane.id, self.index(state, pane, dragged, position.x))
+            } else {
+                match state.target {
+                    Target::At(at, _) if at == pane.id => Target::Home,
+                    _ => return,
+                }
+            };
+            if state.target != next {
+                state.target = next;
+                window.refresh();
             }
-        };
-        if state.target != next {
-            state.target = next;
-            window.refresh();
+        });
+    }
+
+    fn index(&self, state: &Arrange, pane: &Pane, dragged: (&str, bool), x: Pixels) -> usize {
+        // Tiny strips and non-finite coordinates use the direct calculation.
+        if pane.tabs.len() < 16 || !x.as_f32().is_finite() {
+            return scan_slot::<false>(pane, dragged, &state.bounds, x).index;
         }
-    });
+        if let Some((revision, hit)) = self.0.get() {
+            if revision != state.centers_revision {
+                // Moving centers may invalidate every pointer event during
+                // an animation. Use a direct scan until the next stable move.
+                self.0.set(Some((state.centers_revision, None)));
+                return scan_slot::<false>(pane, dragged, &state.bounds, x).index;
+            }
+            if let Some(hit) = hit
+                && hit.left < x
+                && x <= hit.right
+            {
+                return hit.index;
+            }
+        }
+        let hit = scan_slot::<true>(pane, dragged, &state.bounds, x);
+        self.0.set(Some((state.centers_revision, Some(hit))));
+        hit.index
+    }
 }
 
 /// The tab a drop on the strip of `pane` lands in front of: `Some(None)`
@@ -154,35 +193,101 @@ fn others<'a>(pane: &'a Pane, dragging: &'a str) -> impl Iterator<Item = &'a Str
     pane.tabs.iter().filter(move |tab| tab.as_str() != dragging)
 }
 
-/// Count passed tab centers and the pinned boundary among the same siblings.
-fn insertion_index(
+#[derive(Clone, Copy)]
+struct Hit {
+    index: usize,
+    left: Pixels,
+    right: Pixels,
+}
+
+/// Count passed centers and the pinned boundary among the same siblings.
+/// A center exactly at the pointer is not counted: the interval is (left, right].
+#[inline]
+fn scan_slot<const HOLD_INTERVAL: bool>(
     pane: &Pane,
-    dragging: &str,
-    pinned: bool,
+    (dragging, pinned): (&str, bool),
     bounds: &HashMap<String, Bounds<Pixels>>,
     x: Pixels,
-) -> usize {
+) -> Hit {
     let mut passed = 0;
     let mut pinned_others = 0;
+    let mut left = px(f32::NEG_INFINITY);
+    let mut right = px(f32::INFINITY);
     for (ix, tab) in pane.tabs.iter().enumerate() {
         if tab == dragging {
             continue;
         }
         pinned_others += usize::from(ix < pane.pinned);
-        if bounds.get(tab).is_some_and(|bounds| bounds.center().x < x) {
-            passed += 1;
+        if let Some(center) = bounds.get(tab).map(|bounds| bounds.center().x) {
+            if center < x {
+                passed += 1;
+                if HOLD_INTERVAL && left < center {
+                    left = center;
+                }
+            } else if HOLD_INTERVAL && center < right {
+                right = center;
+            }
         }
     }
-    if pinned {
+    let index = if pinned {
         passed.min(pinned_others)
     } else {
         passed.max(pinned_others)
-    }
+    };
+    Hit { index, left, right }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn insertion_index(
+        pane: &Pane,
+        dragging: &str,
+        pinned: bool,
+        bounds: &HashMap<String, Bounds<Pixels>>,
+        x: Pixels,
+    ) -> usize {
+        scan_slot::<false>(pane, (dragging, pinned), bounds, x).index
+    }
+
+    #[::core::prelude::v1::test]
+    fn slot_interval_updates_when_a_center_moves_or_disappears() {
+        let arrangement = TabArrangement::default();
+        let mut pane = Pane::new(PaneId(7));
+        pane.tabs = (0..32).map(|i| format!("tab-{i}")).collect();
+        pane.pinned = 3;
+        let at = |center: f32| Bounds::new(point(px(center - 10.), px(0.)), size(px(20.), px(5.)));
+        for (i, id) in pane.tabs.iter().enumerate() {
+            if i != 4 {
+                record(&arrangement, id, at(i as f32 * 20.));
+            }
+        }
+        let hover = Hover::default();
+        let index =
+            |x| arrangement.update(|state| hover.index(state, &pane, ("tab-3", false), px(x)));
+        assert_eq!(index(120.), 4);
+        let Some((revision, Some(hit))) = hover.0.get() else {
+            panic!("missing measured range")
+        };
+        assert_eq!((hit.left, hit.right), (px(100.), px(120.)));
+        assert_eq!(index(101.), 4);
+        record(&arrangement, "tab-6", at(120.));
+        assert_eq!(arrangement.0.borrow().centers_revision, revision);
+        assert_eq!(index(121.), 5);
+        record(&arrangement, "tab-4", at(119.));
+        assert_eq!(index(120.), 5);
+        arrangement.forget("tab-5");
+        assert_eq!(index(120.), 4);
+        record(&arrangement, "tab-6", at(110.));
+        assert_eq!(index(120.), 5);
+        assert_eq!(
+            index(f32::NAN),
+            arrangement.update(|state| {
+                insertion_index(&pane, "tab-3", false, &state.bounds, px(f32::NAN))
+            })
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn unmeasured_tabs_still_define_the_dragged_tabs_group() {

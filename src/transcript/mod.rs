@@ -15,10 +15,17 @@ use proteus_contracts::domain::{Event, ImageRef, MessageId, ThreadId, ToolResult
 use serde::Deserialize;
 use serde_json::Value;
 
+#[cfg(test)]
+mod streaming_tests;
+
 const MAX_SUBAGENT_TOOLS: usize = 64;
 // Match Core's turn_progress snapshot for nested tool previews. The child's
 // own transcript remains the source for the complete result.
 const MAX_SUBAGENT_TOOL_RESULT_BYTES: usize = 10_000;
+
+pub(crate) fn tool_is_running(status: &str) -> bool {
+    matches!(status, "running" | "approved")
+}
 
 pub(crate) fn tool_args(tool: &AppTranscriptTool) -> &Value {
     tool.effective_args.as_ref().unwrap_or(&tool.args)
@@ -64,9 +71,62 @@ pub enum Change {
     Updated(usize),
 }
 
+/// Usually a settled transcript or one live stream. Imports and late events
+/// can leave several active rows; fall back to the exact clear in that case.
+#[derive(Default, Clone, Copy)]
+enum Streaming {
+    #[default]
+    None,
+    One(usize),
+    Untracked,
+}
+
+impl Streaming {
+    fn update(&mut self, index: usize, streaming: bool) {
+        match (*self, streaming) {
+            (Self::None, true) => *self = Self::One(index),
+            (Self::One(previous), true) if previous != index => *self = Self::Untracked,
+            (Self::One(previous), false) if previous == index => *self = Self::None,
+            _ => {}
+        }
+    }
+
+    fn append(&mut self, offset: usize, rows: &[Entry]) {
+        if matches!(self, Self::Untracked) {
+            return;
+        }
+        for (index, _) in rows.iter().enumerate().filter(|(_, row)| row.streaming) {
+            self.update(offset + index, true);
+            if matches!(self, Self::Untracked) {
+                break;
+            }
+        }
+    }
+
+    fn prepend(&mut self, incoming: Self, count: usize) {
+        *self = match (*self, incoming) {
+            (Self::None, first) => first,
+            (Self::One(index), Self::None) => Self::One(index + count),
+            _ => Self::Untracked,
+        };
+    }
+
+    fn remove(&mut self, range: std::ops::Range<usize>) {
+        if let Self::One(index) = *self {
+            if range.contains(&index) {
+                *self = Self::None;
+            } else if range.end <= index {
+                *self = Self::One(index - range.len());
+            }
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Transcript {
     entries: Vec<Entry>,
+    streaming: Streaming,
+    running_tool: Cell<RunningTool>,
     external_ids: HashMap<(Cow<'static, str>, Cow<'static, str>), u64>,
     turn_thread: Option<ThreadId>,
     /// A known snapshot root remains authoritative over child TurnStarted events.
@@ -76,7 +136,52 @@ pub struct Transcript {
     text_work: text_run::TextWork,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RunningTool {
+    #[default]
+    Unknown,
+    Known(Option<usize>),
+}
+
 impl Transcript {
+    /// The live caption can be queried many times while only text changes.
+    /// Store the row index, not a payload. Rebuild lazily after a splice
+    /// or when the newest running tool settles.
+    pub(crate) fn latest_running_tool(&self) -> Option<(u64, &AppTranscriptTool)> {
+        let row = match self.running_tool.get() {
+            RunningTool::Known(row) => row,
+            RunningTool::Unknown => {
+                let row = self
+                    .entries
+                    .iter()
+                    .rposition(|entry| entry.running_tool().is_some());
+                self.running_tool.set(RunningTool::Known(row));
+                row
+            }
+        };
+        row.and_then(|row| {
+            let entry = &self.entries[row];
+            Some((entry.key, entry.running_tool()?))
+        })
+    }
+
+    fn invalidate_running_tool(&mut self) {
+        *self.running_tool.get_mut() = RunningTool::Unknown;
+    }
+
+    fn changed_tool_row(&mut self, row: usize) {
+        let latest = self.running_tool.get_mut();
+        if self.entries[row].running_tool().is_some() {
+            if row + 1 == self.entries.len()
+                || matches!(*latest, RunningTool::Known(previous) if previous.is_none_or(|i| i < row))
+            {
+                *latest = RunningTool::Known(Some(row));
+            }
+        } else if *latest == RunningTool::Known(Some(row)) {
+            *latest = RunningTool::Unknown;
+        }
+    }
+
     /// A snapshot replaces routing too: its TurnStarted need not be replayed.
     pub fn set_root_thread(&mut self, root: Option<ThreadId>) {
         self.turn_thread = root;
@@ -116,8 +221,9 @@ impl Transcript {
         starts: Option<(usize, usize)>,
     ) -> (Change, Vec<Change>, Option<Change>) {
         let old = std::mem::take(&mut self.entries);
-        let entries = self.snapshot_rows(messages, &old, starts);
-        let changes = snapshot_changes(&old, &entries, visible);
+        let mut entries = self.snapshot_rows(messages, &old, starts);
+        let changes = snapshot_changes(&old, &mut entries, visible);
+        self.invalidate_running_tool();
         self.entries = entries;
         changes
     }
@@ -125,6 +231,7 @@ impl Transcript {
     /// Restore the same row identities without planning edits for a native list.
     pub(crate) fn replace_snapshot(&mut self, messages: Vec<AppTranscriptMessage>) {
         let old = std::mem::take(&mut self.entries);
+        self.invalidate_running_tool();
         self.entries = self.snapshot_rows(messages, &old, None);
     }
 
@@ -134,13 +241,13 @@ impl Transcript {
         old: &[Entry],
         starts: Option<(usize, usize)>,
     ) -> Vec<Entry> {
+        self.streaming = Streaming::None;
         // A snapshot consumes the last old duplicate once; a page can reuse
         // its first match repeatedly. Both index just what a short input needs.
         let previous = matching_rows(&messages, old.iter().rev(), |entry| Cell::new(Some(entry)));
         let mut entries = Vec::with_capacity(messages.len());
         let first_key = self.reserve_keys(messages.len());
-        let mut local_rows = old;
-        let mut clock_lookups = 0;
+        let mut local_clocks = LocalClocks::new(old);
         for (index, message) in messages.into_iter().enumerate() {
             let role = role_of(&message.role);
             // A sliding server page uses document ordinals, not local indices.
@@ -183,6 +290,9 @@ impl Transcript {
                         (before, time)
                     }),
             };
+            if message.streaming {
+                self.streaming.update(index, true);
+            }
             let mut entry = Entry::from_wire(
                 first_key + index as u64,
                 message,
@@ -191,23 +301,7 @@ impl Transcript {
             );
             entry.time = entry.time.or_else(|| match reused {
                 Some((_, time)) => time,
-                None => {
-                    // Most snapshots need at most a few optimistic clocks.
-                    // When an import supplies many untimed rows, find the
-                    // first possible old clock once instead of rescanning a
-                    // settled history behind each missing identity.
-                    if clock_lookups < 5 {
-                        if clock_lookups == 4 {
-                            let start = local_rows
-                                .iter()
-                                .position(has_provisional_clock)
-                                .unwrap_or(local_rows.len());
-                            local_rows = &local_rows[start..];
-                        }
-                        clock_lookups += 1;
-                    }
-                    local_time_of(&mut local_rows, &entry)
-                }
+                None => local_clocks.time_of(&entry),
             });
             entries.push(entry);
         }
@@ -220,10 +314,15 @@ impl Transcript {
             return Change::None;
         }
         let first_key = self.reserve_keys(inserted);
+        let mut streaming = Streaming::None;
         let incoming = messages.into_iter().enumerate().map(|(index, message)| {
+            if message.streaming {
+                streaming.update(index, true);
+            }
             let role = role_of(&message.role);
             Entry::from_wire(first_key + index as u64, message, role, None)
         });
+        self.invalidate_running_tool();
         // Eviction leaves reusable storage in a full paging window. Only
         // reuse an exact fit; a much larger former window must still be freed.
         if self.entries.capacity() - self.entries.len() == inserted {
@@ -236,6 +335,7 @@ impl Transcript {
             prefix.append(&mut self.entries);
             self.entries = prefix;
         }
+        self.streaming.prepend(streaming, inserted);
         Change::Spliced {
             start: 0,
             removed: 0,
@@ -255,6 +355,9 @@ impl Transcript {
     pub fn append_page(&mut self, messages: Vec<AppTranscriptMessage>, known: &Self) -> Change {
         let start = self.entries.len();
         let live = matching_rows(&messages, known.entries.iter(), |entry| entry);
+        if !messages.is_empty() {
+            self.invalidate_running_tool();
+        }
         self.reserve_window_rows(messages.len());
         let first_key = self.reserve_keys(messages.len());
         for (index, message) in messages.into_iter().enumerate() {
@@ -264,7 +367,7 @@ impl Transcript {
             if let Some(old) = old {
                 entry.time = entry.time.or(old.time);
             }
-            self.entries.push(entry);
+            self.push_entry(entry);
         }
         Change::Spliced {
             start,
@@ -287,13 +390,21 @@ impl Transcript {
             removed: range.len(),
             inserted: 0,
         };
-        self.entries.drain(range);
+        if !range.is_empty() {
+            self.invalidate_running_tool();
+        }
+        drop(self.entries.drain(range.clone()));
+        self.streaming.remove(range);
         change
     }
 
     pub fn append_known(&mut self, entries: &[Entry]) -> Change {
         let start = self.entries.len();
         self.reserve_window_rows(entries.len());
+        if !entries.is_empty() {
+            self.invalidate_running_tool();
+        }
+        self.streaming.append(start, entries);
         self.entries.extend_from_slice(entries);
         Change::Spliced {
             start,
@@ -306,6 +417,16 @@ impl Transcript {
     /// live transcript, but never clone live rows already planned for eviction.
     pub(crate) fn complete_history_window(&mut self, live: &Self, keep: usize) {
         debug_assert!(Arc::ptr_eq(&self.next_key, &live.next_key));
+        let offset = self.entries.len();
+        match live.streaming {
+            Streaming::None => {}
+            Streaming::One(index) if index < keep => self.streaming.update(offset + index, true),
+            Streaming::One(_) => {}
+            Streaming::Untracked => self.streaming.append(offset, &live.entries[..keep]),
+        }
+        if keep != 0 {
+            self.invalidate_running_tool();
+        }
         self.entries.extend_from_slice(&live.entries[..keep]);
         // The first archive page only reaches its final size after this step.
         self.entries.shrink_to_fit();
@@ -324,7 +445,7 @@ impl Transcript {
     ) -> Change {
         let mut row = self.begin_live_row(Role::User, message_id, text);
         row.images = images;
-        self.entries.push(row);
+        self.push_entry(row);
         Change::Pushed
     }
 
@@ -365,7 +486,7 @@ impl Transcript {
                     message.text.push_str(&summary);
                 }
                 let entry = Entry::from_wire(self.allocate_key(), message, Role::System, None);
-                self.entries.push(entry);
+                self.push_entry(entry);
                 Change::Pushed
             }
             Event::AssistantTextDelta {
@@ -448,7 +569,7 @@ impl Transcript {
                     iterations: None,
                     tools: Vec::new(),
                 }));
-                self.entries.push(row);
+                self.push_entry(row);
                 Change::Pushed
             }
             Event::SubagentSessionBound {
@@ -543,7 +664,7 @@ impl Transcript {
                 None if *entry.text == *text => entry.text.clone(),
                 None => text.into(),
             };
-            entry.streaming = !completed;
+            self.set_streaming(index, !completed);
             return Change::Updated(index);
         }
         if text.is_empty() {
@@ -555,7 +676,7 @@ impl Transcript {
         }
         let mut row = self.begin_live_row(Role::Assistant, Some(message_id), text);
         row.streaming = !completed;
-        self.entries.push(row);
+        self.push_entry(row);
         Change::Pushed
     }
 
@@ -599,7 +720,8 @@ impl Transcript {
         let tool = prepare_tool();
         let mut row = self.begin_live_row(Role::System, None, "");
         row.tool = Some(Arc::new(tool));
-        self.entries.push(row);
+        self.push_entry(row);
+        self.changed_tool_row(self.entries.len() - 1);
         Change::Pushed
     }
 
@@ -627,11 +749,22 @@ impl Transcript {
             for (index, entry) in self.entries.iter_mut().enumerate().rev() {
                 if let Some(tool) = entry.tool.as_mut().filter(|tool| tool.call_id == call_id) {
                     update(Arc::make_mut(tool), false);
+                    self.changed_tool_row(index);
                     return Change::Updated(index);
                 }
             }
         }
         Change::None
+    }
+
+    fn push_entry(&mut self, entry: Entry) {
+        self.streaming.update(self.entries.len(), entry.streaming);
+        self.entries.push(entry);
+    }
+
+    fn set_streaming(&mut self, index: usize, streaming: bool) {
+        self.entries[index].streaming = streaming;
+        self.streaming.update(index, streaming);
     }
 
     /// Finish previous streams before starting a live row. Snapshot,
@@ -642,8 +775,14 @@ impl Transcript {
         message_id: Option<MessageId>,
         text: impl Into<Arc<str>>,
     ) -> Entry {
-        for entry in &mut self.entries {
-            entry.streaming = false;
+        match std::mem::take(&mut self.streaming) {
+            Streaming::None => {}
+            Streaming::One(index) => self.entries[index].streaming = false,
+            Streaming::Untracked => {
+                for entry in &mut self.entries {
+                    entry.streaming = false;
+                }
+            }
         }
         Entry {
             key: self.allocate_key(),
@@ -676,6 +815,12 @@ pub(crate) struct Compaction<'a> {
 }
 
 impl Entry {
+    fn running_tool(&self) -> Option<&AppTranscriptTool> {
+        self.tool
+            .as_deref()
+            .filter(|tool| tool_is_running(&tool.status))
+    }
+
     /// A provider checkpoint may have a caption but no public summary.
     pub(crate) fn compaction(&self) -> Option<Compaction<'_>> {
         if self.role != Role::System || self.tool.is_some() || self.subagent.is_some() {
@@ -825,15 +970,15 @@ fn identity<'a>(
 /// splice. Footer-only updates must never mark the parked history as stale.
 fn snapshot_changes(
     old: &[Entry],
-    entries: &[Entry],
+    entries: &mut [Entry],
     visible: bool,
 ) -> (Change, Vec<Change>, Option<Change>) {
     let mut display = Vec::new();
     let mut first_footer = None;
     let mut multiple_footers = false;
     let mut splice_start = old.len().min(entries.len());
-    for (index, (before, after)) in old.iter().zip(entries).enumerate() {
-        if !same_row_without_metrics(before, after) {
+    for (index, (before, after)) in old.iter().zip(entries.iter_mut()).enumerate() {
+        if !same_snapshot_row(before, after) {
             splice_start = index;
             break;
         }
@@ -870,24 +1015,74 @@ fn has_provisional_clock(row: &Entry) -> bool {
     row.message_id.is_none() && row.time.is_some()
 }
 
-fn local_time_of(old: &mut &[Entry], entry: &Entry) -> Option<i64> {
-    // A suffix with no provisional timestamps cannot serve any lookup in this
-    // reset. Forget it once, without indexing or hashing message bodies.
-    while let Some((last, rest)) = old.split_last() {
-        if has_provisional_clock(last) {
-            break;
+// Old clocks are only a fallback for new untimed rows. Start without a
+// side index; when misses repeat, skip settled islands between sparse
+// provisional rows without hashing (or copying) the messages themselves.
+struct LocalClocks<'a> {
+    rows: &'a [Entry],
+    misses: u8,
+    sparse: Option<Vec<&'a Entry>>,
+}
+
+impl<'a> LocalClocks<'a> {
+    fn new(rows: &'a [Entry]) -> Self {
+        Self {
+            rows,
+            misses: 0,
+            sparse: None,
         }
-        *old = rest;
     }
-    old.iter()
-        .rev()
-        .find(|before| {
-            has_provisional_clock(before)
-                && before.role == entry.role
-                && before.text == entry.text
-                && before.images == entry.images
-        })
-        .and_then(|before| before.time)
+
+    fn time_of(&mut self, entry: &Entry) -> Option<i64> {
+        // The suffix is stable for this snapshot. Trim it once without
+        // allocating a side index on ordinary short or successful lookups.
+        while let Some((last, rest)) = self.rows.split_last() {
+            if has_provisional_clock(last) {
+                break;
+            }
+            self.rows = rest;
+        }
+        if self.misses == 4 {
+            self.misses += 1; // Prepare at most once per snapshot.
+            let start = self
+                .rows
+                .iter()
+                .position(has_provisional_clock)
+                .unwrap_or(self.rows.len());
+            self.rows = &self.rows[start..];
+            // Dense histories keep the slice. Even on a large import, at
+            // most sixteen borrowed rows survive this preparation.
+            const MAX: usize = 16;
+            if self.rows.len() >= 4 * MAX {
+                let mut rows = self
+                    .rows
+                    .iter()
+                    .rev()
+                    .filter(|row| has_provisional_clock(row));
+                let sparse: Vec<_> = rows.by_ref().take(MAX).collect();
+                if rows.next().is_none() {
+                    self.sparse = Some(sparse);
+                }
+            }
+        }
+        let matches = |before: &&Entry| {
+            before.role == entry.role && before.text == entry.text && before.images == entry.images
+        };
+        let found = match &self.sparse {
+            Some(rows) => rows.iter().copied().find(matches),
+            None => self
+                .rows
+                .iter()
+                .rev()
+                .filter(|row| has_provisional_clock(row))
+                .find(matches),
+        }
+        .and_then(|row| row.time);
+        if found.is_none() && !self.rows.is_empty() && self.misses < 4 {
+            self.misses += 1;
+        }
+        found
+    }
 }
 
 fn delta_keep(current: &str, offset: usize) -> usize {
@@ -906,10 +1101,19 @@ fn join_text(prefix: &str, delta: &str) -> Arc<str> {
         return prefix.into();
     }
     let length = prefix.len().checked_add(delta.len()).expect("text length");
-    let mut text = String::with_capacity(length);
-    text.push_str(prefix);
-    text.push_str(delta);
-    text.into()
+    // Paint and frozen windows share this allocation. Write there directly
+    // instead of filling a temporary String and copying the whole row again.
+    let mut bytes = Arc::<[u8]>::new_uninit_slice(length);
+    let bytes_out = Arc::get_mut(&mut bytes).expect("unique new text");
+    let (left, right) = bytes_out.split_at_mut(prefix.len());
+    left.write_copy_of_slice(prefix.as_bytes());
+    right.write_copy_of_slice(delta.as_bytes());
+    // SAFETY: the split covers every byte and both parts were initialized.
+    let bytes = unsafe { bytes.assume_init() };
+    // SAFETY: concatenating two UTF-8 strings is valid UTF-8. str and [u8]
+    // have the same size, alignment and length metadata, and from_raw
+    // takes back the single strong reference transferred by into_raw.
+    unsafe { Arc::from_raw(Arc::into_raw(bytes) as *const str) }
 }
 
 fn child_tool_preview(result: &ToolResult) -> String {
@@ -963,6 +1167,32 @@ fn same_row(before: &Entry, after: &Entry) -> bool {
 }
 
 fn same_row_without_metrics(before: &Entry, after: &Entry) -> bool {
+    same_row_fields(before, after) && same_row_payloads(before, after)
+}
+
+fn same_snapshot_row(before: &Entry, after: &mut Entry) -> bool {
+    if !same_row_fields(before, after) {
+        return false;
+    }
+    // Only try sharing on the prefix the existing snapshot comparison is
+    // already visiting. A changed prefix must not force a deep scan of all
+    // the later rows when the live tail is hidden behind a parked reader.
+    if !after.streaming
+        && let (Some(previous), Some(incoming)) = (&before.tool, &mut after.tool)
+        && matches!(incoming.status.as_str(), "done" | "failed" | "denied")
+        && incoming
+            .result
+            .as_ref()
+            .is_some_and(|text| text.len() >= 16 * 1024)
+        && Arc::strong_count(previous) > 1
+        && same_wire_tool(previous, incoming)
+    {
+        *incoming = Arc::clone(previous);
+    }
+    same_row_payloads(before, after)
+}
+
+fn same_row_fields(before: &Entry, after: &Entry) -> bool {
     before.key == after.key
         && before.message_id == after.message_id
         && before.role == after.role
@@ -970,24 +1200,97 @@ fn same_row_without_metrics(before: &Entry, after: &Entry) -> bool {
         && before.time == after.time
         && before.streaming == after.streaming
         && before.images == after.images
-        && match (&before.tool, &after.tool) {
+}
+
+fn same_row_payloads(before: &Entry, after: &Entry) -> bool {
+    (match (&before.tool, &after.tool) {
+        (None, None) => true,
+        (Some(a), Some(b)) => same_tool(a, b),
+        _ => false,
+    }) && match (&before.subagent, &after.subagent) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.role == b.role
+                && a.description == b.description
+                && a.status == b.status
+                && a.session == b.session
+                && a.iterations == b.iterations
+                && a.tools.len() == b.tools.len()
+                && a.tools.iter().zip(&b.tools).all(|(a, b)| same_tool(a, b))
+        }
+        _ => false,
+    }
+}
+
+/// Presentation equality below deliberately ignores some wire fields; it
+/// must not be used to share data used by details, copy, or later events.
+fn same_wire_tool(a: &AppTranscriptTool, b: &AppTranscriptTool) -> bool {
+    let AppTranscriptTool {
+        parent_call_id,
+        terminal,
+        call_id,
+        name,
+        args,
+        effective_args,
+        status,
+        result,
+        metadata,
+    } = b;
+    // Sharing is optional. Do not add an unbounded parse-sized comparison
+    // of opaque metadata to the UI thread just to avoid duplicate retention.
+    let mut left = 32 * 1024;
+    a.parent_call_id == *parent_call_id
+        && a.terminal == *terminal
+        && a.call_id == *call_id
+        && a.name == *name
+        && a.status == *status
+        && a.result.as_ref().map(String::len) == result.as_ref().map(String::len)
+        && same_wire_value(&a.args, args, &mut left)
+        && match (&a.effective_args, effective_args) {
+            (Some(a), Some(b)) => same_wire_value(a, b, &mut left),
             (None, None) => true,
-            (Some(a), Some(b)) => same_tool(a, b),
             _ => false,
         }
-        && match (&before.subagent, &after.subagent) {
-            (None, None) => true,
-            (Some(a), Some(b)) => {
-                a.role == b.role
-                    && a.description == b.description
-                    && a.status == b.status
-                    && a.session == b.session
-                    && a.iterations == b.iterations
-                    && a.tools.len() == b.tools.len()
-                    && a.tools.iter().zip(&b.tools).all(|(a, b)| same_tool(a, b))
-            }
-            _ => false,
+        && same_wire_value(&a.metadata, metadata, &mut left)
+        && a.result == *result
+}
+
+fn same_wire_value(a: &Value, b: &Value, left: &mut usize) -> bool {
+    let mut charge = |bytes| {
+        let Some(next) = left.checked_sub(bytes) else {
+            return false;
+        };
+        *left = next;
+        true
+    };
+    if !charge(std::mem::size_of::<Value>()) {
+        return false;
+    }
+    match (a, b) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_wire_value(a, b, left))
         }
+        (Value::Object(a), Value::Object(b)) => {
+            // With preserve_order, equality of a map alone does not prove
+            // the same JSON bytes. Keep the exact insertion order as well.
+            a.len() == b.len()
+                && a.iter().zip(b).all(|((ak, av), (bk, bv))| {
+                    let Some(next) = left.checked_sub(ak.len()) else {
+                        return false;
+                    };
+                    *left = next;
+                    ak == bk && same_wire_value(av, bv, left)
+                })
+        }
+        (Value::String(a), Value::String(b)) => charge(a.len()) && a == b,
+        (Value::Number(a), Value::Number(b)) => {
+            // JSON floats preserve -0.0 in the raw presentation.
+            a == b && (!a.is_f64() || a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits))
+        }
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        _ => false,
+    }
 }
 
 fn same_tool(a: &AppTranscriptTool, b: &AppTranscriptTool) -> bool {
@@ -1024,12 +1327,14 @@ mod text_run;
 
 pub(crate) use text_run::{TextRun, TextRunOutcome};
 
-pub(crate) use cache::incoming_bytes;
 pub use cache::window_changes;
+pub(crate) use cache::{incoming_budget_after, incoming_bytes};
 
 pub(crate) use chains::{ToolGroup, tool_chain_key, tool_group, tool_group_with, tool_run};
 pub use chains::{affected_rows, tool_chain};
 
+#[cfg(test)]
+mod running_tool_tests;
 #[cfg(test)]
 mod tests;
 

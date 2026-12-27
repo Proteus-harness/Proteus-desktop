@@ -25,7 +25,7 @@ use crate::ui::kit::Hint as _;
 use crate::declarative::manifest::{ContentSurface, Installed};
 
 fn contributors(
-    ordered: Vec<&'static Installed>,
+    ordered: impl IntoIterator<Item = &'static Installed>,
     mut enabled: impl FnMut(&str) -> bool,
 ) -> impl Iterator<Item = (&'static str, &'static ContentSurface)> {
     ordered.into_iter().filter_map(move |extension| {
@@ -218,7 +218,15 @@ impl BodyContext {
 }
 
 fn populate_context<'a>(value: &'a serde_json::Value, cx: &App) -> Cow<'a, serde_json::Value> {
-    context_with_languages(value, &languages(cx))
+    // Order and enablement are still read for this update. Replay the
+    // immutable ordered catalog on a mismatch instead of allocating a
+    // temporary language table for each streamed chunk.
+    let ordered = crate::ui::extensions::ordered(cx);
+    project_context(value, || {
+        language_entries(contributors(ordered.iter().copied(), |id| {
+            crate::ui::extensions::is_enabled(id, cx)
+        }))
+    })
 }
 
 pub(super) fn inline_context(languages: &[LanguageBinding]) -> Arc<serde_json::Value> {
@@ -233,45 +241,101 @@ fn context_with_languages<'a>(
     value: &'a serde_json::Value,
     languages: &[(&str, &str)],
 ) -> Cow<'a, serde_json::Value> {
-    // Source updates are much more frequent than renderer changes. Compare
-    // the retained fields before constructing their replacement JSON.
+    project_context(value, || languages.iter().copied())
+}
+
+fn matching_names<'route>(
+    names: &[serde_json::Value],
+    mut routes: impl Iterator<Item = (&'route str, &'route str)>,
+    mut check: impl FnMut(&'route str, &'route str) -> bool,
+) -> bool {
+    let mut names = names.iter();
+    routes.all(|(language, id)| {
+        names.next().and_then(serde_json::Value::as_str) == Some(language) && check(language, id)
+    }) && names.next().is_none()
+}
+
+fn same_routes<'route, I>(
+    names: &[serde_json::Value],
+    contributors: &serde_json::Map<String, serde_json::Value>,
+    routes: &impl Fn() -> I,
+) -> bool
+where
+    I: Iterator<Item = (&'route str, &'route str)>,
+{
+    if contributors.len() > names.len() {
+        return false;
+    }
+    // The common producer layout has one map entry in language order for
+    // every name. Match it in one pass, without allocating or hashing names.
+    if contributors.len() == names.len() {
+        let mut ordered = contributors.iter();
+        if matching_names(names, routes(), |language, id| {
+            ordered
+                .next()
+                .is_some_and(|(name, owner)| name == language && owner.as_str() == Some(id))
+        }) {
+            return true;
+        }
+    }
+    // Externally supplied contexts need not preserve contributor key order.
+    // Duplicate names stay in the array, but the first claimant alone wins.
+    let owns = |language, id| {
+        contributors
+            .get(language)
+            .and_then(serde_json::Value::as_str)
+            == Some(id)
+    };
+    const INLINE: usize = 16;
+    if contributors.len() <= INLINE {
+        let mut seen = [""; INLINE];
+        let mut count = 0;
+        let matches = matching_names(names, routes(), |language, id| {
+            if seen[..count].contains(&language) {
+                return true;
+            }
+            if count == contributors.len() || !owns(language, id) {
+                return false;
+            }
+            seen[count] = language;
+            count += 1;
+            true
+        });
+        return matches && count == contributors.len();
+    }
+    let mut seen = HashSet::with_capacity(contributors.len());
+    matching_names(names, routes(), |language, id| {
+        !seen.insert(language) || owns(language, id)
+    }) && seen.len() == contributors.len()
+}
+
+fn project_context<'a, 'route, I>(
+    value: &'a serde_json::Value,
+    routes: impl Fn() -> I,
+) -> Cow<'a, serde_json::Value>
+where
+    I: Iterator<Item = (&'route str, &'route str)>,
+{
     if let (Some(names), Some(contributors)) = (
         value.get("languages").and_then(serde_json::Value::as_array),
         value
             .get("contributors")
             .and_then(serde_json::Value::as_object),
-    ) && names.len() == languages.len()
-        && contributors.len() <= languages.len()
-        && names
-            .iter()
-            .zip(languages)
-            .all(|(name, &(language, _))| name.as_str() == Some(language))
+    ) && same_routes(names, contributors, &routes)
     {
-        let mut seen = HashSet::with_capacity(contributors.len());
-        if languages.iter().all(|&(language, id)| {
-            !seen.insert(language)
-                || contributors
-                    .get(language)
-                    .and_then(serde_json::Value::as_str)
-                    == Some(id)
-        }) && seen.len() == contributors.len()
-        {
-            return Cow::Borrowed(value);
-        }
+        return Cow::Borrowed(value);
     }
 
+    let routes = routes();
+    let mut names = Vec::with_capacity(routes.size_hint().0);
     let mut contributors = serde_json::Map::new();
-    for &(language, id) in languages {
+    for (language, id) in routes {
+        names.push(serde_json::Value::String(language.to_owned()));
         contributors
             .entry(language.to_owned())
             .or_insert_with(|| serde_json::json!(id));
     }
-    let languages = serde_json::Value::Array(
-        languages
-            .iter()
-            .map(|&(language, _)| serde_json::Value::String(language.to_owned()))
-            .collect(),
-    );
+    let languages = serde_json::Value::Array(names);
     let contributors = serde_json::Value::Object(contributors);
     let (mut languages, mut contributors) = (Some(languages), Some(contributors));
     let mut context: serde_json::Map<_, _> = match value.as_object() {
@@ -314,15 +378,23 @@ fn updated_content<C: AsRef<serde_json::Value>>(
     own: impl FnOnce(C) -> Arc<serde_json::Value>,
 ) -> Option<Arc<Content>> {
     let retained = std::ptr::eq(current.context.as_ref(), context.as_ref());
-    if current.language == language
-        && current.source.as_ref() == source.as_ref()
-        && (retained || current.context.as_ref() == context.as_ref())
-    {
+    let same_source = current.language == language && {
+        let previous = current.source.as_ref();
+        let next = source.as_ref();
+        std::ptr::eq(previous, next) || previous == next
+    };
+    if same_source && (retained || current.context.as_ref() == context.as_ref()) {
         return None;
     }
     Some(Arc::new(Content {
         language: language.into(),
-        source: source.into(),
+        // Nested renderers supply a borrowed source. A route-only update
+        // must advance its revision without copying that unchanged body.
+        source: if same_source {
+            Arc::clone(&current.source)
+        } else {
+            source.into()
+        },
         context: if retained {
             Arc::clone(&current.context)
         } else {

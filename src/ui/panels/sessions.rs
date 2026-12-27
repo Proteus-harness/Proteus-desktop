@@ -276,11 +276,13 @@ impl Workspace {
                 active: current.as_ref(),
             },
             |path| {
-                if layout.searching || self.session_list.expanded.contains(path) {
-                    usize::MAX
-                } else {
-                    PROJECT_ROWS
-                }
+                self.session_list.project_open(path).then(|| {
+                    if layout.searching || self.session_list.expanded.contains(path) {
+                        usize::MAX
+                    } else {
+                        PROJECT_ROWS
+                    }
+                })
             },
         );
         if !preferences.pinned_projects.is_empty() {
@@ -783,9 +785,11 @@ mod tests {
                 offset_in_item: px(0.),
             });
             for i in 0..7 {
-                workspace
-                    .sessions
-                    .extend(project_chats(&format!("/synthetic/{i}"), 100 - i, 12));
+                workspace.sessions.make_mut().extend(project_chats(
+                    &format!("/synthetic/{i}"),
+                    100 - i,
+                    12,
+                ));
             }
             let _ = workspace.render_sessions(window, cx);
             assert_eq!(
@@ -882,9 +886,9 @@ mod tests {
         let workspace = cx.update(|window, cx| {
             cx.new(|cx| {
                 let mut workspace = Workspace::test_empty(window, cx);
-                workspace.sessions = project_chats(path, 100, 4);
-                workspace.sessions[1].parent = Some(key(0));
-                workspace.sessions[2].parent = Some(key(1));
+                workspace.sessions = project_chats(path, 100, 4).into();
+                workspace.sessions.make_mut()[1].parent = Some(key(0));
+                workspace.sessions.make_mut()[2].parent = Some(key(1));
                 workspace.session_list.branches.insert(key(1));
                 workspace
             })
@@ -929,8 +933,8 @@ mod tests {
             let path = "/synthetic/branch";
             let parent = project_chat(path, 0);
             let child = project_chat(path, 1);
-            workspace.sessions = project_chats(path, 100, 3);
-            workspace.sessions[1].parent = Some(parent.clone());
+            workspace.sessions = project_chats(path, 100, 3).into();
+            workspace.sessions.make_mut()[1].parent = Some(parent.clone());
             workspace.session_list.branches.insert(parent.clone());
             let _ = workspace.render_sessions(window, cx);
             let top = ListOffset {
@@ -965,9 +969,10 @@ mod tests {
         with_session_panel(|workspace, window, cx| {
             let path = "/synthetic/project";
             let key = more_key(Path::new(path));
-            workspace.sessions = project_chats(path, 100, 9);
+            workspace.sessions = project_chats(path, 100, 9).into();
             workspace
                 .sessions
+                .make_mut()
                 .extend(project_chats("/synthetic/next", 50, 12));
             let _ = workspace.render_sessions(window, cx);
             let extra = project_chat(path, 5);
@@ -1016,10 +1021,14 @@ mod tests {
             let earlier = Path::new("/synthetic/first");
             let middle = "/synthetic/middle";
             let later = Path::new("/synthetic/last");
-            workspace.sessions = project_chats(earlier.to_str().unwrap(), 300, 5);
-            workspace.sessions.extend(project_chats(middle, 200, 5));
+            workspace.sessions = project_chats(earlier.to_str().unwrap(), 300, 5).into();
             workspace
                 .sessions
+                .make_mut()
+                .extend(project_chats(middle, 200, 5));
+            workspace
+                .sessions
+                .make_mut()
                 .extend(project_chats(later.to_str().unwrap(), 100, 5));
             assert!(!workspace.session_list.toggle_project(later));
             let _ = workspace.render_sessions(window, cx);

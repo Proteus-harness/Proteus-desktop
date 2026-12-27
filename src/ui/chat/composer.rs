@@ -243,7 +243,7 @@ impl Render for ComposerInput {
                 .text_size(prefs::chat_text(cx))
                 .appearance(false)
                 .bordered(false)
-                .on_paste(move |item, _, cx| {
+                .on_paste_mut(move |item, _, cx| {
                     chat.update(cx, |this, cx| this.attach_clipboard(item, cx))
                         .unwrap_or(false)
                 }),

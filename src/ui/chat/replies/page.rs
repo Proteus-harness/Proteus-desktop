@@ -6,6 +6,7 @@ use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use unicode_segmentation::GraphemeCursor;
 
 const INLINE_BYTES: usize = 32 * 1024;
@@ -42,10 +43,17 @@ fn slice(text: &str, index: usize) -> &str {
     &text[boundary(index)..boundary(index + 1)]
 }
 
+// Copy buttons may outlive both a text update and a remounted page.
+fn source_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(super) struct Page {
     owner: WeakEntity<Chat>,
     pub(super) role: Role,
     full: Arc<str>,
+    source_revision: u64,
     pub(super) source: Arc<str>,
     index: usize,
     // Reading mode is independent of a transient completion. A reader who
@@ -64,6 +72,7 @@ impl Page {
             owner,
             role: entry.role,
             full: entry.text.clone(),
+            source_revision: source_revision(),
             source: slice(&entry.text, index).into(),
             index,
             follow: entry.streaming,
@@ -83,6 +92,7 @@ impl Page {
             return false;
         }
         self.full = entry.text.clone();
+        self.source_revision = source_revision();
         let source = slice(&self.full, index);
         if self.source.as_ref() != source {
             self.source = source.into();
@@ -95,13 +105,27 @@ impl Page {
             owner: self.owner.clone(),
             key,
             index: self.index,
-            full: self.full.clone(),
+            source_revision: self.source_revision,
+            count: self.full.len().div_ceil(PAGE_BYTES),
             body,
         }))
     }
 }
 
 impl Chat {
+    /// Resolve against the current displayed row on activation. A retired
+    /// toolbar must neither pin an old body nor clear the clipboard.
+    fn copy_paged_reply(&self, key: u64, revision: u64) -> Option<String> {
+        let page = self.replies.pages.get(&key)?;
+        if page.source_revision != revision {
+            return None;
+        }
+        let row = self.row_of(key)?;
+        let entry = self.display_transcript().entries().get(row)?;
+        (entry.role == page.role && Arc::ptr_eq(&entry.text, &page.full))
+            .then(|| entry.text.to_string())
+    }
+
     fn turn_reply_page(&mut self, key: u64, from: usize, to: usize, cx: &mut Context<Self>) {
         let Some(row) = self.row_of(key) else { return };
         let Some(page) = self.replies.pages.get_mut(&key) else {
@@ -129,7 +153,8 @@ pub(in crate::ui::chat) struct Paged {
     owner: WeakEntity<Chat>,
     key: u64,
     index: usize,
-    full: Arc<str>,
+    source_revision: u64,
+    count: usize,
     body: Part,
 }
 
@@ -139,10 +164,10 @@ impl RenderOnce for Paged {
             owner,
             key,
             index,
-            full,
+            source_revision,
+            count,
             body,
         } = self;
-        let count = full.len().div_ceil(PAGE_BYTES);
         let controls = |id| {
             let button = |name, hint: &'static str, target| {
                 let owner = owner.clone();
@@ -158,7 +183,7 @@ impl RenderOnce for Paged {
                             .update(cx, |chat, cx| chat.turn_reply_page(key, index, target, cx));
                     })
             };
-            let text = full.clone();
+            let copy_owner = owner.clone();
             h_flex()
                 .id(row_id(id, key))
                 .gap_1()
@@ -173,12 +198,16 @@ impl RenderOnce for Paged {
                 .child(format!("Страница {} из {count}", index + 1))
                 .child(button("next", "Следующая страница", index + 1).icon(IconName::ChevronRight))
                 .child(button("last", "Последняя страница", count - 1).label(count.to_string()))
-                .child(
-                    kit::Clipboard::new(row_id("copy-message", key))
-                        .value_fn(move |_, _| SharedString::from(text.clone()))
-                        .hint("Копировать сообщение целиком", cx)
-                        .xsmall(),
-                )
+                .child(kit::copy_button(
+                    row_id("copy-message", key),
+                    "Копировать сообщение целиком",
+                    move |cx| {
+                        copy_owner
+                            .read_with(cx, |chat, _| chat.copy_paged_reply(key, source_revision))
+                            .ok()
+                            .flatten()
+                    },
+                ))
         };
         v_flex()
             .min_w_0()
@@ -231,6 +260,30 @@ mod tests {
             }
             assert_eq!(rebuilt, text);
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_rendered_page_does_not_own_the_complete_reply() {
+        let entry = Entry {
+            key: 42,
+            role: Role::Assistant,
+            text: "x".repeat(INLINE_BYTES + PAGE_BYTES + 1).into(),
+            message_id: None,
+            images: vec![],
+            tool: None,
+            subagent: None,
+            turn_metrics: None,
+            streaming: false,
+            time: None,
+        };
+        let page = Page::new(&entry, WeakEntity::new_invalid());
+        let owners = Arc::strong_count(&entry.text);
+        let Part::Paged(rendered) = page.part(entry.key, Part::Plain(page.source.clone())) else {
+            panic!("expected paged reply");
+        };
+        assert_eq!(rendered.count, 6);
+        assert_eq!(rendered.source_revision, page.source_revision);
+        assert_eq!(Arc::strong_count(&entry.text), owners);
     }
 
     #[::core::prelude::v1::test]

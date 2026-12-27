@@ -262,6 +262,7 @@ impl Geometry {
         let mut updates = Vec::new();
         let cache = self.cache.clone();
         cache.read(|map| {
+            let mut fresh_matches = map.fresh_matches();
             for (ix, height, ready) in measurements {
                 if ix == range.rows {
                     changed |= self.tail != height;
@@ -283,7 +284,7 @@ impl Geometry {
                     // Provisional native pixels belong only to this resident
                     // layout. They are neither persisted facts nor fractional
                     // seek authority, even when their size happens to match.
-                    if ready && map.lookup(range.start + ix) != Some((value, true)) {
+                    if ready && !fresh_matches(range.start + ix, value) {
                         updates.push((range.start + ix, value));
                     }
                 }
@@ -294,8 +295,41 @@ impl Geometry {
             let protected = range.resident();
             cache.mutate(protected.clone(), updates.len() * 2 + 2, |map, allowed| {
                 map.resize(range.total);
-                for (row, height) in updates {
-                    map.set_limited(row, height, allowed, protected.clone());
+                let mut pending = updates.as_slice();
+                while let Some((&(row, height), rest)) = pending.split_first() {
+                    let mut count = 1;
+                    let mut descending = false;
+                    if height.to_bits() == 0 {
+                        // GPUI also observes leading overdraw in reverse.
+                        // Do not reorder observations across gaps, repeats
+                        // or nonzero measurements.
+                        descending = rest
+                            .first()
+                            .is_some_and(|&(next, _)| row.checked_sub(next) == Some(1));
+                        count += rest
+                            .iter()
+                            .enumerate()
+                            .take_while(|&(i, &(next, height))| {
+                                height.to_bits() == 0
+                                    && (if descending {
+                                        row.checked_sub(next)
+                                    } else {
+                                        next.checked_sub(row)
+                                    }) == Some(i + 1)
+                            })
+                            .count();
+                    }
+                    if count >= 4 {
+                        let end = if descending { row + 1 } else { row + count };
+                        if map.set_zero_run(end - count..end, allowed) {
+                            pending = &pending[count..];
+                            continue;
+                        }
+                    }
+                    for &(row, height) in &pending[..count] {
+                        map.set_limited(row, height, allowed, protected.clone());
+                    }
+                    pending = &pending[count..];
                 }
             });
         }
@@ -587,7 +621,11 @@ mod tests {
         let total = 50_000;
         let mut geometry = Geometry {
             cache: super::super::height_cache::HeightCache::new(total, 10.),
-            range: Some(HistoryRange { start: total - 100, rows: 100, total }),
+            range: Some(HistoryRange {
+                start: total - 100,
+                rows: 100,
+                total,
+            }),
             heights: vec![None; 100],
             viewport: px(300.),
             tail: px(1500.),
@@ -605,7 +643,11 @@ mod tests {
         }
         // The identical physical region is a real off-page target when
         // the resident window no longer reaches the live end.
-        geometry.range = Some(HistoryRange { start: total - 200, rows: 100, total });
+        geometry.range = Some(HistoryRange {
+            start: total - 200,
+            rows: 100,
+            total,
+        });
         geometry.prefix_dirty = true;
         geometry.rebuild();
         let row = geometry.target(px(499_655.)).unwrap();
@@ -895,6 +937,59 @@ mod tests {
         geometry.rebase(None);
         assert_eq!(geometry.heights.capacity(), 0);
         assert_eq!(geometry.stale.capacity(), 0);
+    }
+
+    #[test]
+    fn measurement_pass_keeps_freshness_across_direction_and_provisional_rows() {
+        let range = HistoryRange {
+            start: 1000,
+            rows: 200,
+            total: 5000,
+        };
+        let list = ListState::new(201, gpui_kit::ListAlignment::Top, px(400.));
+        let mut geometry = Geometry::default();
+        let height = |index| {
+            px(if index % 11 == 0 {
+                0.
+            } else {
+                27.5 + (index % 7) as f32
+            })
+        };
+        let max = |_: &Geometry, _| px(100_000.);
+        let observations = (0..200).map(|index| (index, height(index), true));
+        assert!(geometry.refresh_observed(&list, range, px(0.), max, observations.clone()));
+        let before = geometry.cache.revision();
+        let requested = (45..154).rev().chain(0..45).chain(154..200);
+        assert!(!geometry.refresh_observed(
+            &list,
+            range,
+            px(0.),
+            max,
+            requested.clone().map(|index| (index, height(index), true))
+        ));
+        assert_eq!(geometry.cache.revision(), before);
+
+        geometry.invalidate(71..73);
+        let stale = geometry.cache.revision();
+        assert!(geometry.refresh_observed(
+            &list,
+            range,
+            px(0.),
+            max,
+            requested.map(|index| {
+                let ready = index != 72;
+                (index, if ready { height(index) } else { px(999.) }, ready)
+            })
+        ));
+        assert_eq!(geometry.measured_height(1071), Some(height(71)));
+        assert_eq!(geometry.measured_height(1072), None);
+        assert_eq!(geometry.cache.revision(), stale + 1);
+        assert_eq!(
+            geometry.cache.read(|map| map.lookup(1072)),
+            Some((f64::from(f32::from(height(72))), false))
+        );
+        assert!(geometry.refresh_observed(&list, range, px(0.), max, observations));
+        assert_eq!(geometry.measured_height(1072), Some(height(72)));
     }
 
     #[test]

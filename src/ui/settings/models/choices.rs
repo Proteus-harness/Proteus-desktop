@@ -85,6 +85,47 @@ fn levels<'a>(
     suggestions(options.iter().map(|id| (id, false)))
 }
 
+fn menu_options(
+    catalog: &[ModelOption],
+    draft: &Draft,
+    saved: &Draft,
+    model: &ConfigBuilderModelPreset,
+    field: ModelText,
+) -> Vec<MenuOption<Choice>> {
+    let effort = field == ModelText::Effort;
+    let selected = model_text(model, field);
+    let option = |id: &str| {
+        let label = SharedString::from(id);
+        MenuOption {
+            checked: id == selected,
+            value: Choice::Value(label.clone()),
+            label,
+        }
+    };
+    let mut options = Vec::new();
+    if effort {
+        options.push(MenuOption {
+            label: "По умолчанию".into(),
+            value: Choice::Default,
+            checked: selected.is_empty(),
+        });
+        options.extend(levels(catalog, model).map(option));
+    } else {
+        options.extend(ids(catalog, draft, saved, &model.provider).map(option));
+    }
+    options.push(MenuOption {
+        label: if effort {
+            "Указать вручную…"
+        } else {
+            "Ввести ID вручную…"
+        }
+        .into(),
+        value: Choice::Manual,
+        checked: false,
+    });
+    options
+}
+
 impl SettingsView {
     pub(in crate::ui::settings) fn provider_picker_models<'a>(
         &'a self,
@@ -229,6 +270,34 @@ impl SettingsView {
         }
     }
 
+    fn picker_options(
+        &self,
+        key: &(ModelTarget, ModelText),
+        page: &PageId,
+        revision: (u64, u64),
+    ) -> Vec<MenuOption<Choice>> {
+        if !self.is_current_draft(page, revision) || self.editors.models.manual.contains(key) {
+            return Vec::new();
+        }
+        let (target, field) = key;
+        let Some(model) = target.configured(&self.draft) else {
+            return Vec::new();
+        };
+        if !self
+            .snapshot()
+            .is_some_and(|snapshot| target.access(snapshot) == ModelAccess::Preset)
+        {
+            return Vec::new();
+        }
+        menu_options(
+            self.chat_models.options(),
+            &self.draft,
+            &self.baseline,
+            model,
+            *field,
+        )
+    }
+
     pub(super) fn picker(
         &self,
         target: &ModelTarget,
@@ -263,38 +332,18 @@ impl SettingsView {
             .into_any_element();
         }
         let selected = model_text(model, field);
-        let option = |id: &str| {
-            let label = SharedString::from(id);
-            MenuOption {
-                checked: id == selected,
-                value: Choice::Value(label.clone()),
-                label,
-            }
+        let id = hashed_id("model-picker", &key);
+        let view = cx.weak_entity();
+        let page = self.page.clone();
+        let revision = self.draft_revision();
+        let options = move |cx: &App| {
+            view.upgrade()
+                .map(|view| view.read(cx).picker_options(&key, &page, revision))
+                .unwrap_or_default()
         };
-        let mut options = Vec::new();
-        if effort {
-            options.push(MenuOption {
-                label: "По умолчанию".into(),
-                value: Choice::Default,
-                checked: selected.is_empty(),
-            });
-            options.extend(levels(catalog, model).map(option));
-        } else {
-            options.extend(model_ids().map(option));
-        }
-        options.push(MenuOption {
-            label: if effort {
-                "Указать вручную…"
-            } else {
-                "Ввести ID вручную…"
-            }
-            .into(),
-            value: Choice::Manual,
-            checked: false,
-        });
         let target = target.clone();
-        let menu = super::super::widgets::select_menu_in(
-            hashed_id("model-picker", &key),
+        let menu = super::super::widgets::select_menu_on_open(
+            id,
             if selected.is_empty() {
                 if effort {
                     "По умолчанию"

@@ -2,12 +2,13 @@
 // (bounded tool previews and output disclosure).
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{RoundedFrameCover, SelectableText};
+use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTool;
 use serde_json::Value;
-use std::{cell::RefCell, collections::HashSet, fmt, sync::Arc};
+use std::{cell::RefCell, collections::HashSet, fmt, ops::Range, sync::Arc};
 
 use super::patch::{MEASURE_CACHE_MIN_BYTES, PreparedDiff, ToolScalarCache, displayed_patch};
 use super::{Chat, reveal_key, row_id};
@@ -18,7 +19,9 @@ use crate::ui::format;
 use crate::ui::kit::{self, Frame as _, Pressable as _};
 use crate::ui::motion::{Spinner, chevron, preview_reveal, reveal};
 
+mod command_syntax;
 mod elapsed;
+use command_syntax::{Display, Styles};
 pub(super) use elapsed::{CommandElapsed, ElapsedView};
 
 /// Lines of a long block shown until the user asks for all of them.
@@ -27,6 +30,13 @@ const PEEK_CHARS: usize = 2_000;
 /// Even a block shown in full stops somewhere.
 const FULL_LINES: usize = 400;
 const FULL_CHARS: usize = 40_000;
+
+#[derive(Default)]
+pub(super) struct CommandSyntax(
+    RefCell<
+        command_syntax::Cache<AppTranscriptTool, HighlightTheme, (Range<usize>, HighlightStyle)>,
+    >,
+);
 
 /// Expanded output needs an exact omitted-line count for its fixed preview.
 /// Keep only that scalar with the immutable tool revision, not its source.
@@ -143,9 +153,7 @@ impl ToolStatus {
     }
 }
 
-pub(super) fn is_running(status: &str) -> bool {
-    matches!(status, "running" | "approved")
-}
+pub(super) use crate::transcript::tool_is_running as is_running;
 
 pub(super) fn render_tool(
     chat: &Chat,
@@ -164,6 +172,7 @@ pub(super) fn render_tool(
         key,
         tool,
         result_lines: &chat.tool_result_lines,
+        command_syntax: &chat.tool_command_syntax,
         full: chat.full_blocks.get(&key),
         clip: external_clip || crate::ui::motion::moving(&reveal_id, expanded, cx),
         chat: cx.entity().downgrade(),
@@ -242,6 +251,7 @@ struct Fold<'a> {
     key: u64,
     tool: &'a Arc<AppTranscriptTool>,
     result_lines: &'a ResultLines,
+    command_syntax: &'a CommandSyntax,
     full: Option<&'a HashSet<BlockPart>>,
     clip: bool,
     chat: WeakEntity<Chat>,
@@ -266,27 +276,42 @@ impl Fold<'_> {
             )
         };
         let command = self.shell && part == BlockPart::Subject;
-        let selectable = |text: String| {
+        let selectable = |text: String, display| {
             let text: SharedString = text.into();
             let element = SelectableText::new(id.clone(), text.clone());
             if !command {
                 return element;
             }
-            use gpui_kit::component::highlighter::SyntaxHighlighter;
-            let mut parser = SyntaxHighlighter::new("bash");
-            parser.update(None, &gpui_kit::base::input::Rope::from_str(&text), None);
-            let styles = parser.styles(&(0..text.len()), cx.theme().highlight_theme.as_ref());
-            element.with_highlights(styles)
+            let theme = &cx.theme().highlight_theme;
+            let grammar = SyntaxHighlighter::language_revision();
+            match self.command_syntax.0.borrow_mut().styles(
+                (self.tool, display),
+                theme,
+                grammar,
+                || {
+                    let mut parser = SyntaxHighlighter::new("bash");
+                    let complete =
+                        parser.update(None, &gpui_kit::base::input::Rope::from_str(&text), None);
+                    let styles = parser.styles(&(0..text.len()), theme.as_ref());
+                    (
+                        styles,
+                        complete && SyntaxHighlighter::language_revision() == grammar,
+                    )
+                },
+            ) {
+                Styles::Owned(styles) => element.with_highlights(styles),
+                Styles::Cached(styles) => element.with_highlights(styles.iter().cloned()),
+            }
         };
         if !long {
             return frame(
                 kit::code_surface(cx)
                     .min_w_0()
                     .whitespace_normal()
-                    .child(selectable(text.trim_end().to_owned())),
+                    .child(selectable(text.trim_end().to_owned(), Display::Short)),
             );
         }
-        let build = |text: String| {
+        let build = |text: String, display| {
             div()
                 .w_full()
                 .min_w_0()
@@ -294,7 +319,7 @@ impl Fold<'_> {
                 .pt_2()
                 .pb_1()
                 .whitespace_normal()
-                .child(selectable(text))
+                .child(selectable(text, display))
         };
         let peek = || format::peek_block(text, PEEK_LINES, PEEK_CHARS);
         let preview = (!full).then(peek);
@@ -359,7 +384,7 @@ impl Fold<'_> {
                 div()
                     .relative()
                     .overflow_hidden()
-                    .child(build(preview.unwrap_or_else(peek)))
+                    .child(build(preview.unwrap_or_else(peek), Display::Peek))
                     .child(bottom_fade(theme.muted))
             },
             || {
@@ -367,7 +392,7 @@ impl Fold<'_> {
                     BlockPart::Result => self.result_lines.expanded(key, self.tool),
                     _ => format::clip_block(text, FULL_LINES, FULL_CHARS),
                 };
-                build(shown)
+                build(shown, Display::Full)
             },
         );
         frame(

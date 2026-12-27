@@ -243,6 +243,58 @@ fn routing_changes_advance_same_source_and_preserve_custom_context() {
 }
 
 #[test]
+fn route_only_update_with_equal_borrowed_source_reuses_the_body() {
+    use std::sync::Arc;
+
+    let borrowed = "линк 🦀\r\nraw\0tail".repeat(16_384);
+    let current = Content {
+        source: Arc::from(borrowed.as_str()),
+        ..current(Some(19))
+    };
+    assert_ne!(current.source.as_ptr(), borrowed.as_ptr());
+    let old_owner = Arc::downgrade(&current.source);
+    let routes = [("fixture", "first"), ("inline", "new")];
+    let next = updated_content(
+        &current,
+        &current.language,
+        borrowed.as_str(),
+        super::context_with_languages(&current.context, &routes),
+    )
+    .expect("the route change still requires a render");
+    assert!(Arc::ptr_eq(&current.source, &next.source));
+    assert_eq!(next.source_revision, Some(20));
+    assert_eq!(next.source.as_ref(), borrowed);
+    assert_eq!(
+        next.context["contributors"],
+        json!({"fixture": "first", "inline": "new"})
+    );
+    assert_eq!(next.context["custom"], current.context["custom"]);
+    drop(current);
+    assert!(old_owner.upgrade().is_some());
+    drop(next);
+    assert!(
+        old_owner.upgrade().is_none(),
+        "the update must not retain obsolete source"
+    );
+}
+
+#[test]
+fn a_same_address_shorter_source_is_not_the_same_snapshot() {
+    let current = Content {
+        source: "Привет 🦀\r\nmore".into(),
+        ..current(Some(u64::MAX))
+    };
+    let short = &current.source[.."Привет 🦀".len()];
+    assert_eq!(short.as_ptr(), current.source.as_ptr());
+    let next = updated_content(&current, "fixture", short, Cow::Borrowed(&current.context))
+        .expect("a truncated source is a change even when it starts at the same address");
+    assert_eq!(next.source_revision, Some(0));
+    assert_eq!(next.source.as_ref(), short);
+    assert!(std::sync::Arc::ptr_eq(&current.context, &next.context));
+    assert!(!std::sync::Arc::ptr_eq(&current.source, &next.source));
+}
+
+#[test]
 fn replacing_routing_fields_preserves_the_order_of_unrelated_context() {
     let original = json!({
         "before": ["世界", 1],
@@ -1227,4 +1279,72 @@ fn shared_error_and_recovery_reach_an_already_mounted_content_view() {
         cx.notify();
     });
     assert_eq!(seen.borrow().last(), Some(&None));
+}
+
+#[test]
+fn canonical_routing_visits_each_binding_once_without_replaying_the_catalog() {
+    use std::cell::Cell;
+    let binding = [
+        ("text/plain", "first"),
+        ("text/markdown", "second"),
+        ("math", "math"),
+    ];
+    let current = super::context_with_languages(&serde_json::Value::Null, &binding).into_owned();
+    let passes = Cell::new(0);
+    let observed = Cell::new(0);
+    let next = super::project_context(&current, || {
+        passes.set(passes.get() + 1);
+        binding
+            .iter()
+            .copied()
+            .inspect(|_| observed.set(observed.get() + 1))
+    });
+    assert!(matches!(next, Cow::Borrowed(_)));
+    assert_eq!(passes.get(), 1);
+    assert_eq!(observed.get(), binding.len());
+}
+
+#[test]
+fn borrowed_routes_keep_producer_map_order_at_small_and_large_claim_counts() {
+    for unique in [0, 3, 16, 17, 64] {
+        let names: Vec<_> = (0..unique).map(|i| format!("fixture/{i}")).collect();
+        let mut routes: Vec<_> = names.iter().map(|name| (name.as_str(), "first")).collect();
+        if let Some(name) = names.first() {
+            routes.push((name.as_str(), "not-elected"));
+        }
+        let mut signature =
+            super::context_with_languages(&json!({"custom":"🦀"}), &routes).into_owned();
+        let contributors = signature["contributors"].as_object_mut().unwrap();
+        let reversed: serde_json::Map<_, _> = contributors
+            .iter()
+            .rev()
+            .map(|(key, id)| (key.clone(), id.clone()))
+            .collect();
+        *contributors = reversed;
+        let same = super::context_with_languages(&signature, &routes);
+        assert!(std::ptr::eq(same.as_ref(), &signature));
+        let wire = serde_json::to_vec(&signature).unwrap();
+        assert_eq!(serde_json::to_vec(same.as_ref()).unwrap(), wire);
+
+        if let Some(first) = names.first() {
+            signature["contributors"][first] = json!("wrong");
+            let repaired = super::context_with_languages(&signature, &routes);
+            assert!(matches!(repaired, Cow::Owned(_)));
+            assert_eq!(repaired["contributors"][first], "first");
+            assert_eq!(repaired["custom"], "🦀");
+        }
+    }
+}
+
+#[test]
+fn an_equal_count_does_not_hide_duplicate_names_or_an_extra_contributor() {
+    let routes = [("tex", "one"), ("tex", "one"), ("math", "two")];
+    let invalid = json!({
+        "languages": ["tex","tex","math"],
+        "contributors": {"tex": "one","math": "two","extra": "unused"},
+    });
+    let corrected = super::context_with_languages(&invalid, &routes);
+    assert!(matches!(corrected, Cow::Owned(_)));
+    assert_eq!(corrected["contributors"], json!({"tex":"one","math":"two"}));
+    assert_eq!(corrected["languages"], invalid["languages"]);
 }

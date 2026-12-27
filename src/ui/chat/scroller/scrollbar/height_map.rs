@@ -184,6 +184,20 @@ impl<'a> SeekTarget<'a, Size, Position> for Row {
         Ord::cmp(&self.0, &position.rows)
     }
 }
+// Observation comparisons need row ordinals, not pixel sums.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Ordinal(usize);
+
+impl<'a> Dimension<'a, Size> for Ordinal {
+    fn zero(_: ()) -> Self {
+        Self(0)
+    }
+
+    fn add_summary(&mut self, size: &'a Size, _: ()) {
+        self.0 += size.rows;
+    }
+}
+
 struct Pixel(f64);
 impl<'a> SeekTarget<'a, Size, Position> for Pixel {
     fn cmp(&self, position: &Position, _: ()) -> Ordering {
@@ -253,7 +267,9 @@ impl HeightMap {
             return 0;
         }
         let mut eligible = 0;
-        let mut cursor = self.tree.filter::<_, Position>((), |size| size.marks.accepts_cold);
+        let mut cursor = self
+            .tree
+            .filter::<_, Position>((), |size| size.marks.accepts_cold);
         cursor.next();
         while let Some(span) = cursor.item() {
             let start = cursor.start().rows;
@@ -319,24 +335,23 @@ impl HeightMap {
             }
             while remaining > 0 {
                 let rows = candidate.map_or(remaining, |span| remaining.min(span.rows));
-                let restored = candidate.filter(|span| native.kind == Kind::Unknown || span.kind != 0);
+                let restored =
+                    candidate.filter(|span| native.kind == Kind::Unknown || span.kind != 0);
                 let span = restored.map_or(
                     Span {
                         rows,
                         pixels: native.height() * rows as f64,
                         ..*native
                     },
-                    |span| {
-                        Span {
-                            rows,
-                            pixels: span.pixels / span.rows as f64 * rows as f64,
-                            kind: match span.kind {
-                                1 => Kind::Stale,
-                                2 => Kind::Approx,
-                                _ => Kind::Unknown,
-                            },
-                            persistent: true,
-                        }
+                    |span| Span {
+                        rows,
+                        pixels: span.pixels / span.rows as f64 * rows as f64,
+                        kind: match span.kind {
+                            1 => Kind::Stale,
+                            2 => Kind::Approx,
+                            _ => Kind::Unknown,
+                        },
+                        persistent: true,
                     },
                 );
                 let rows = span.rows;
@@ -412,6 +427,25 @@ impl HeightMap {
         let (_, _, span) = self.tree.find((), &Row(row), Bias::Right);
         let span = span.filter(|span| matches!(span.kind, Kind::Measured | Kind::Stale))?;
         Some((span.height(), span.kind == Kind::Measured))
+    }
+
+    /// Read one fact for each run of equivalent heights in this immutable
+    /// observation pass. Folded members can share a zero-height run; jumps
+    /// (including nonmonotonic paint order) keep the ordinary tree search.
+    pub(super) fn fresh_matches(&self) -> impl FnMut(usize, f64) -> bool + '_ {
+        let mut rows: Range<usize> = 0..0;
+        let mut height = None;
+        move |row, measured| {
+            if !rows.contains(&row) {
+                let (start, _, span) = self.tree.find::<Ordinal, _>((), &Ordinal(row), Bias::Right);
+                let Some(span) = span else {
+                    return false;
+                };
+                rows = start.0..start.0 + span.rows;
+                height = (span.kind == Kind::Measured).then(|| span.height());
+            }
+            height == Some(measured)
+        }
     }
 
     pub fn estimate(&self, row: usize) -> Option<f64> {
@@ -550,6 +584,60 @@ impl HeightMap {
         true
     }
 
+    /// Folded members are measured at zero. Commit a consecutive batch
+    /// inside one untouched prior as a single native span. Other states
+    /// still follow the ordinary per-row budget and refinement rules.
+    pub(super) fn set_zero_run(&mut self, rows: Range<usize>, allowed: usize) -> bool {
+        // Keep early updates within one leaf's capacity. The two spare
+        // boundaries keep the equivalent per-row edits within that capacity
+        // and out of compaction.
+        let worst_spans = self.span_count().saturating_add(2);
+        if rows.len() < 4
+            || rows.end > self.total_rows()
+            || worst_spans > (2 * sum_tree::TREE_BASE).min(allowed)
+        {
+            return false;
+        }
+        let (start, _, span) = self.tree.find((), &Row(rows.start), Bias::Right);
+        let Some(span) = span.copied() else {
+            return false;
+        };
+        if span.kind != Kind::Unknown || rows.end > start.rows + span.rows {
+            return false;
+        }
+        // Replacing multiple rows at once can change how the sum tree adds
+        // its spans. Only take the shortcut when all existing sums and the
+        // split prior are exact on the same binary grid. Then neither that
+        // regrouping nor repeated prior splits can change a scroll pixel.
+        const GRID: f64 = 1_048_576.;
+        const MAX_EXACT_TOTAL: f64 = 8_589_934_592.; // 2^53 / GRID
+        let on_grid = |pixels: f64| !pixels.is_sign_negative() && (pixels * GRID).fract() == 0.;
+        if self.total_height() >= MAX_EXACT_TOTAL
+            || !on_grid(span.height())
+            || span.height() * span.rows as f64 != span.pixels
+            || self.tree.iter().any(|span| !on_grid(span.pixels))
+        {
+            return false;
+        }
+        let count = rows.len();
+        self.replace(
+            rows,
+            SumTree::from_item(
+                Span {
+                    rows: count,
+                    pixels: 0.,
+                    kind: Kind::Measured,
+                    persistent: span.persistent,
+                },
+                (),
+            ),
+        );
+        // Preserve the revision that the same changed native rows would
+        // have generated individually.
+        self.revision = self.revision.wrapping_add((count - 1) as u64);
+        true
+    }
+
     fn replacement_spans(&self, row: usize, replacement: Span, start: usize, span: Span) -> usize {
         let mut count =
             self.span_count() + usize::from(row > start) + usize::from(row + 1 < start + span.rows);
@@ -579,7 +667,9 @@ impl HeightMap {
             return;
         }
         if self.span_count().saturating_add(2) > self.max_spans
-            && self.span_count().saturating_add(self.invalidation_splits(&rows))
+            && self
+                .span_count()
+                .saturating_add(self.invalidation_splits(&rows))
                 > self.max_spans
         {
             // Making all facts stale preserves every estimate without
@@ -693,8 +783,7 @@ impl HeightMap {
         }
         let (start, _, span) = self.tree.find((), &Row(keep_prefix), Bias::Right);
         usize::from(
-            start.rows < keep_prefix
-                && span.is_some_and(|span| start.rows + span.rows == total),
+            start.rows < keep_prefix && span.is_some_and(|span| start.rows + span.rows == total),
         )
     }
 
@@ -773,8 +862,7 @@ impl HeightMap {
                 && *persistent == span.persistent
             {
                 *rows += span.rows;
-            } else if let Some((rows, persistent)) = pending.replace((span.rows, span.persistent))
-            {
+            } else if let Some((rows, persistent)) = pending.replace((span.rows, span.persistent)) {
                 next.push(unknown(rows, persistent), ());
             }
         }

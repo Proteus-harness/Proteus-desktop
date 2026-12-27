@@ -77,12 +77,8 @@ fn with_vt(f: impl FnOnce(&mut Vt, &mut dyn FnMut(&Vt) -> Screen)) {
         max_scrollback: 256 * 1024,
     })
     .unwrap();
-    let mut render = RenderState::new().unwrap();
-    let mut rows = ghostty_vt::render::RowIterator::new().unwrap();
-    let mut cells = ghostty_vt::render::CellIterator::new().unwrap();
-    let mut frame = |vt: &Vt| {
-        snapshot::snapshot(vt, &mut render, &mut rows, &mut cells, Base::DEFAULT).unwrap()
-    };
+    let mut render = snapshot::Frames::new().unwrap();
+    let mut frame = |vt: &Vt| render.snapshot(vt, Base::DEFAULT).unwrap();
     f(&mut vt, &mut frame);
 }
 
@@ -102,6 +98,60 @@ fn ghostty_unicode_styles_and_cursor() {
         assert_eq!(run.style.background, Some([1, 2, 3]));
         assert!(run.style.bold && run.style.italic && run.style.underline);
     });
+}
+
+#[test]
+fn ghostty_keeps_clean_rows_and_matches_full_projection_across_viewport_changes() {
+    let mut vt = configured_vt(Grid::new(60, 30), Base::DEFAULT).unwrap();
+    let mut frames = snapshot::Frames::new().unwrap();
+    for row in 1..=30 {
+        vt.vt_write(format!("\x1b[{row};1H\x1b[31mrow {row} 界 e\u{301}\x1b[0m").as_bytes());
+    }
+    let first = frames.snapshot(&vt, Base::DEFAULT).unwrap();
+    let full = |vt: &Vt, base| snapshot::Frames::new().unwrap().snapshot(vt, base).unwrap();
+
+    // A long, populated viewport with only one changed row. Previously
+    // published frames can stay with a reader while a new cell is painted.
+    vt.vt_write(b"\x1b[12;1H!");
+    let edited = frames.snapshot(&vt, Base::DEFAULT).unwrap();
+    assert_eq!(edited, full(&vt, Base::DEFAULT));
+    for (row, (old, new)) in first.rows.iter().zip(edited.rows.iter()).enumerate() {
+        assert_eq!(Arc::ptr_eq(old, new), row != 11);
+    }
+    assert!(!first.rows[11][0].text.starts_with('!'));
+    assert!(edited.rows[11][0].text.starts_with('!'));
+
+    // Cursor state is independent of dirty cells.
+    vt.vt_write(b"\x1b[2;4H");
+    let moved = frames.snapshot(&vt, Base::DEFAULT).unwrap();
+    assert_eq!(moved, full(&vt, Base::DEFAULT));
+    assert_eq!(moved.cursor, Some((1, 3)));
+    assert!(Arc::ptr_eq(&moved.rows, &edited.rows));
+
+    // Theme/OSC palette changes affect rows even without replacing glyphs.
+    vt.vt_write(b"\x1b]4;1;#234567\x07");
+    let recolored = frames.snapshot(&vt, Base::DEFAULT).unwrap();
+    assert_eq!(recolored, full(&vt, Base::DEFAULT));
+    assert_eq!(recolored.rows[0][0].style.foreground, [0x23, 0x45, 0x67]);
+    let base = Base {
+        background: [2, 3, 4],
+        ..Base::DEFAULT
+    };
+    set_default_colors(&mut vt, base, Some(Base::DEFAULT)).unwrap();
+    assert_eq!(frames.snapshot(&vt, base).unwrap(), full(&vt, base));
+
+    // Row indices may shift entirely when scrolling, reflowing or swapping
+    // the alternate buffer. Compare with a fresh native projector each time.
+    vt.vt_write(b"\x1b[30;1H\r\nnew bottom\r\n");
+    assert_eq!(frames.snapshot(&vt, base).unwrap(), full(&vt, base));
+    vt.scroll_viewport(ScrollViewport::Delta(-1));
+    assert_eq!(frames.snapshot(&vt, base).unwrap(), full(&vt, base));
+    vt.resize(32, 22, 1, 1).unwrap();
+    assert_eq!(frames.snapshot(&vt, base).unwrap(), full(&vt, base));
+    for command in [b"\x1b[?1049halternate".as_slice(), b"\x1b[?1049l"] {
+        vt.vt_write(command);
+        assert_eq!(frames.snapshot(&vt, base).unwrap(), full(&vt, base));
+    }
 }
 
 #[test]
@@ -157,13 +207,7 @@ fn input_admission_counts_bytes_before_queueing() {
     wake.set_nonblocking(true).unwrap();
     let shared = Arc::new(Shared {
         view: Mutex::new(View {
-            screen: Arc::new(Screen {
-                columns: 2,
-                rows: vec![vec![]],
-                cursor: None,
-                scrolled: 0,
-                history: 0,
-            }),
+            screen: Arc::new(Screen::empty(Grid::new(2, 1))),
             base: Base::DEFAULT,
             grid: Grid::new(2, 1),
             scroll: 0,
@@ -574,7 +618,7 @@ fn check_retained_shell_exit(rows: usize, shrunk_rows: usize, hold: bool) {
         if screen
             .rows
             .iter()
-            .flatten()
+            .flat_map(|row| row.iter())
             .any(|run| run.style.foreground == changed_base.foreground)
         {
             assert_eq!(screen.cursor, None);

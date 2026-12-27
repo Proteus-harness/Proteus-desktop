@@ -1,16 +1,14 @@
 //! Ghostty parser/render state for a remote byte stream, with no PTY ownership.
 use crate::{Base, Grid, Key, Screen, Signal};
 use anyhow::Result;
+use ghostty_vt::Terminal;
 use ghostty_vt::terminal::{CompressionMode, CompressionResult, Event, Mode, ScrollViewport};
-use ghostty_vt::{RenderState, Terminal};
 use std::time::{Duration, Instant};
 
 pub(crate) struct Engine {
     vt: Terminal,
     base: Base,
-    render: RenderState,
-    rows: ghostty_vt::render::RowIterator,
-    cells: ghostty_vt::render::CellIterator,
+    render: super::snapshot::Frames,
     encoder: ghostty_vt::key::Encoder,
     key_event: ghostty_vt::key::Event,
     activity: ghostty_vt::terminal::CompressionActivity,
@@ -24,9 +22,7 @@ impl Engine {
         Ok(Self {
             vt,
             base,
-            render: RenderState::new()?,
-            rows: ghostty_vt::render::RowIterator::new()?,
-            cells: ghostty_vt::render::CellIterator::new()?,
+            render: super::snapshot::Frames::new()?,
             encoder: ghostty_vt::key::Encoder::new()?,
             key_event: ghostty_vt::key::Event::new()?,
             activity,
@@ -79,13 +75,7 @@ impl Engine {
             }));
     }
     pub(crate) fn snapshot(&mut self, base: Base) -> Result<Screen> {
-        super::snapshot::snapshot(
-            &self.vt,
-            &mut self.render,
-            &mut self.rows,
-            &mut self.cells,
-            base,
-        )
+        self.render.snapshot(&self.vt, base)
     }
     pub(crate) fn maintain(&mut self) -> Result<()> {
         let activity = self.vt.compression_activity()?;

@@ -6902,6 +6902,7 @@ dependencies = [
  "gpui-pre-sum-tree",
  "image",
  "libc",
+ "memchr",
  "naga",
  "proteus-client-common",
  "proteus-codex-client",

@@ -423,11 +423,8 @@ impl Chat {
                 50,
                 8 * 1024 * 1024,
                 headroom,
-                if matches!(change, Change::Updated(_)) {
-                    append_bound
-                } else {
-                    None
-                },
+                change,
+                append_bound,
             );
             if self
                 .codex

@@ -1808,3 +1808,105 @@ fn older_browsing_keeps_the_visible_prefix_when_a_short_tool_page_exceeds_the_by
     assert_eq!(entries[40].key, anchor_key);
     assert_eq!(&*entries.last().unwrap().text, "row 412");
 }
+
+fn folded_fixture_page(start: usize, end: usize) -> AppTranscriptPage {
+    let mut folded = page(start, end);
+    for row in &mut folded.messages {
+        row.role = "system".into();
+        row.tool = Some(proteus_contracts::app_protocol::AppTranscriptTool {
+            parent_call_id: None,
+            terminal: None,
+            call_id: row.text.clone(),
+            name: "read_file".into(),
+            args: serde_json::Value::Null,
+            effective_args: None,
+            status: "done".into(),
+            result: None,
+            metadata: serde_json::Value::Null,
+        });
+    }
+    folded
+}
+
+#[test]
+fn older_page_with_its_own_folded_header_enters_the_window_without_lookahead() {
+    use super::folded::{Limit, browse};
+    let (mut history, live) = fixture();
+    let anchor = live.entries()[0].key;
+    let mut calls = vec![];
+    let requested = history.request(Direction::Older, &live).unwrap();
+    let request = history.begin_request(HistoryRead::Live).unwrap();
+    let limit = Limit::new(&[], true).with_older_boundary(live.entries(), false);
+    let (requested, first) = browse(requested, None, 950, Some(limit), |at, count| {
+        calls.push((at.before, count));
+        Ok(folded_fixture_page(at.before - count, at.before))
+    });
+    assert_eq!(calls, [(950, 100)]);
+    let first = first.unwrap();
+    assert_eq!(first.start, 850);
+    assert_eq!(first.messages.len(), 100);
+    assert_eq!(
+        history.finish_request(request),
+        Some((HistoryRead::Live, true))
+    );
+    history
+        .accept_page(&live, Direction::Older, &requested, first, 0..2)
+        .unwrap();
+    let displayed = history.displayed(&live).entries();
+    assert_eq!(crate::transcript::tool_chain(displayed, 0), Some(0..100));
+    assert_eq!(crate::transcript::tool_chain(displayed, 100), None);
+    assert_eq!(displayed[100].key, anchor);
+    // Later navigation is a fresh page read from the accepted edge, not an
+    // unowned result from the earlier request. Stale revisions still fail.
+    let next = history.request(Direction::Older, &live).unwrap();
+    assert_eq!(next.before, 850);
+    let old_connection = history.begin_request(HistoryRead::Live).unwrap();
+    history.retire_read_connection();
+    assert_eq!(history.finish_request(old_connection), None);
+    let mut stale = page(750, 850);
+    stale.revision = "changed".into();
+    assert!(
+        history
+            .accept_page(&live, Direction::Older, &next, stale, 0..1)
+            .is_none()
+    );
+    assert_eq!(history.window_start(), 850);
+    history
+        .accept_page(&live, Direction::Older, &next, page(750, 850), 0..1)
+        .unwrap();
+    assert_eq!(history.window_start(), 750);
+}
+
+#[test]
+fn live_reasoning_and_archive_run_seams_keep_folded_lookahead() {
+    use super::folded::{Limit, browse};
+    for (archived, role, nested_head, expected) in [
+        (false, "assistant", false, 2),
+        (true, "assistant", false, 1),
+        (true, "reasoning", false, 2),
+        (false, "user", false, 1),
+        (false, "user", true, 2),
+    ] {
+        let mut wire = rows(950, 1000);
+        wire[0].role = role.into();
+        let mut live = Transcript::default();
+        live.reset(wire);
+        let mut calls = 0;
+        let (_, got) = browse(
+            cursor("first", 950),
+            None,
+            950,
+            Some(Limit::new(&[], true).with_older_boundary(live.entries(), archived)),
+            |at, count| {
+                calls += 1;
+                let mut page = folded_fixture_page(at.before - count, at.before);
+                if nested_head {
+                    page.messages[0].tool.as_mut().unwrap().parent_call_id = Some("parent".into());
+                }
+                Ok(page)
+            },
+        );
+        assert_eq!(calls, expected, "seam {archived}/{role}/{nested_head}");
+        assert_eq!(got.unwrap().messages.len(), expected * 100);
+    }
+}

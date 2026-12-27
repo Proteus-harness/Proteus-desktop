@@ -1,7 +1,10 @@
 //! Bound one ready batch and partition it without crossing any non-text event.
 use crate::connection::PumpItem;
 use crate::transcript::TextRun;
-use proteus_contracts::{app_protocol::AppServerEvent, domain::Event};
+use proteus_contracts::{
+    app_protocol::AppServerEvent,
+    domain::{Event, ToolContent},
+};
 
 // Share the limits between startup and live feeds. Large known text bodies
 // should not keep the foreground in one poll just because few events arrived.
@@ -20,7 +23,31 @@ fn ready_text_bytes(item: &PumpItem) -> usize {
             | Event::AssistantReasoningTextDelta { text, .. }
             | Event::AssistantReasoningDelta { text }
             | Event::AssistantMessageCompleted { text, .. }
-            | Event::AssistantToolArgsDelta { args_delta: text, .. } => text.len(),
+            | Event::AssistantToolArgsDelta {
+                args_delta: text, ..
+            } => text.len(),
+            Event::ToolFinished { result } => {
+                // The body has already been decoded. Use cheap known lengths
+                // without formatting or walking arbitrary JSON on this thread.
+                let mut bytes = result
+                    .output
+                    .len()
+                    .saturating_add(result.error.as_ref().map_or(0, String::len));
+                for body in &result.content {
+                    if bytes >= MAX_READY_TEXT_BYTES {
+                        break;
+                    }
+                    bytes = bytes.saturating_add(match body {
+                        ToolContent::Text { text } => text.len(),
+                        ToolContent::Json { value } => value.as_str().map_or(0, str::len),
+                        ToolContent::Image { data, .. } | ToolContent::Binary { data, .. } => {
+                            data.len()
+                        }
+                        _ => 0,
+                    });
+                }
+                bytes
+            }
             _ => 0,
         },
         _ => 0,

@@ -379,6 +379,44 @@ fn mcp_search_indexes_rendered_controls_and_reveals_only_the_matching_server() {
 }
 
 #[::core::prelude::v1::test]
+fn large_mcp_profiles_keep_compound_field_hits_on_their_original_rows() {
+    let mut draft = Draft::default();
+    let mut rows = super::super::mcp_rows::Rows::default();
+    let mut expected = Vec::new();
+    for index in 0..32 {
+        let at = draft.add_mcp();
+        let duplicate = [3, 23].contains(&index);
+        draft.edit_mcp(at, |server| {
+            server.name = if duplicate {
+                "Тестовый Атлас".into()
+            } else {
+                format!("Сервер {index}")
+            };
+        });
+        let id = rows.push();
+        if duplicate {
+            expected.push(id);
+        }
+    }
+    let mut finder = Finder::new("атлас tools.mcp_servers.timeout_ms");
+    search_addons(&draft, None, &rows, &mut finder);
+    let hits = finder.finish();
+    assert_eq!(hits.len(), 2);
+    for ((hit, id), index) in hits.iter().zip(expected).zip([4, 24]) {
+        assert!(
+            hit.place
+                .ends_with(&format!(" · строка {index} · Тестовый Атлас"))
+        );
+        assert_eq!(
+            hit.target,
+            spot::Destination::profile_mcp(id)
+                .open(vec![id.key(), id.advanced()])
+                .spot(id.field("timeout_ms"))
+        );
+    }
+}
+
+#[::core::prelude::v1::test]
 fn same_named_mcp_drafts_keep_their_distinct_search_anchors() {
     let mut draft = Draft::default();
     let mut rows = super::super::mcp_rows::Rows::default();
@@ -590,6 +628,75 @@ fn model_search_follows_the_visible_id_control_in_each_catalogue() {
             let hits = finder.finish();
             assert_eq!(hits.len(), 1, "{term}");
             assert_eq!(hits[0].target.spot.as_ref(), Some(&spot));
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn model_search_keeps_late_role_and_correct_disclosures() {
+    use proteus_contracts::app_protocol::config_builder::ConfigBuilderModelRole;
+
+    let mut snapshot = ConfigBuilderSnapshot {
+        writable: true,
+        model_writable: true,
+        models_writable: true,
+        models: [(
+            "chosen".into(),
+            ConfigBuilderModelPreset {
+                model: "fixture-model".into(),
+                provider: "test-provider".into(),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        model_roles: (0..LIMIT * 2)
+            .map(|ix| ConfigBuilderModelRole {
+                name: format!("worker-{ix:03}"),
+                model: Some("chosen".into()),
+                editable: true,
+                description: "Routine worker".into(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    snapshot.model_roles.push(ConfigBuilderModelRole {
+        name: "reviewer".into(),
+        model: Some("chosen".into()),
+        editable: true,
+        description: "Checks drafts".into(),
+    });
+    let target = ModelTarget::Role("reviewer".into());
+    for models_writable in [true, false] {
+        snapshot.models_writable = models_writable;
+        let draft = Draft::from_snapshot(&snapshot);
+        for (term, anchor, advanced) in [
+            ("reviewer", spot::model_target(&target), false),
+            (
+                "reviewer model id",
+                if models_writable {
+                    spot::model_row(&target, ModelText::Model.title())
+                } else {
+                    spot::model_target(&target)
+                },
+                false,
+            ),
+            (
+                "reviewer reasoning.budget_tokens",
+                spot::model_row(&target, ModelText::Budget.title()),
+                true,
+            ),
+        ] {
+            let mut finder = Finder::new(term);
+            search_models(&draft, &snapshot, &mut finder);
+            let hits = finder.finish();
+            assert_eq!(hits.len(), 1, "{term}");
+            assert_eq!(hits[0].target.page, PageId::Models);
+            assert_eq!(hits[0].target.spot, Some(anchor));
+            let mut expected = vec![spot::model_target(&target)];
+            if advanced {
+                expected.push(spot::model_advanced(&target));
+            }
+            assert_eq!(hits[0].target.open, expected, "{term}");
         }
     }
 }

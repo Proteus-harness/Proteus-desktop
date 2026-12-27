@@ -1,14 +1,20 @@
 //! One pass over the calls represented by a folded header.
 use super::super::tool_row::ToolStatus;
-use crate::transcript::Entry;
+use crate::api::ContextProjection;
+use crate::transcript::{Entry, Role};
 
 pub(super) struct Summary {
     pub count: usize,
     reasoning: usize,
     pub status: ToolStatus,
+    pub excluded: usize,
 }
 
 impl Summary {
+    pub fn total(&self) -> usize {
+        self.count + self.reasoning
+    }
+
     pub fn label(&self) -> String {
         super::super::shared::tool_count(self.count, self.reasoning)
     }
@@ -17,34 +23,46 @@ impl Summary {
 pub(super) fn summarize<'a>(
     entries: impl IntoIterator<Item = &'a Entry>,
     connected: bool,
+    projection: Option<&ContextProjection>,
 ) -> Summary {
+    let projection = projection.filter(|p| !p.messages.is_empty() || !p.tools.is_empty());
+    let ceiling = if connected {
+        ToolStatus::Running
+    } else {
+        ToolStatus::Failed
+    };
     let mut count = 0;
     let mut reasoning = 0;
+    let mut excluded = 0;
     let mut status = ToolStatus::Done;
     for entry in entries {
-        let member = if let Some(agent) = &entry.subagent {
-            ToolStatus::from_agent(&agent.status)
-        } else if let Some(tool) = &entry.tool {
-            ToolStatus::from_wire(&tool.status)
-        } else {
-            reasoning += usize::from(entry.role == crate::transcript::Role::Reasoning);
+        excluded += usize::from(projection.is_some_and(|p| p.excludes(entry)));
+        if entry.role == Role::Reasoning {
+            reasoning += 1;
             continue;
-        };
+        }
         count += 1;
-        // A stale live state must not mask a settled failure when offline.
-        status = status.max(member.visible(connected));
+        // Continue counting after the definitive icon, but skip status decoding.
+        if status != ceiling {
+            let member = match (&entry.subagent, &entry.tool) {
+                (Some(agent), _) => ToolStatus::from_agent(&agent.status),
+                (_, Some(tool)) => ToolStatus::from_wire(&tool.status),
+                _ => continue,
+            };
+            status = status.max(member.visible(connected));
+        }
     }
     Summary {
         count,
         status,
         reasoning,
+        excluded,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::Role;
     use proteus_contracts::app_protocol::AppTranscriptTool;
     use std::sync::Arc;
 
@@ -68,6 +86,7 @@ mod tests {
             let summary = summarize(
                 rows.iter().filter(|entry| !progress.hides(rows, entry)),
                 true,
+                None,
             );
             assert_eq!(summary.label(), "Tools · 2");
             assert_eq!(summary.status, ToolStatus::Failed);
@@ -78,9 +97,8 @@ mod tests {
         check(&rows);
     }
 
-    #[test]
-    fn long_chain_counts_every_call_and_keeps_the_highest_priority_status() {
-        let tool = |name: &str, status: &str| Entry {
+    fn tool(name: &str, status: &str) -> Entry {
+        Entry {
             key: 1,
             message_id: None,
             role: Role::System,
@@ -101,7 +119,11 @@ mod tests {
             turn_metrics: None,
             streaming: false,
             time: None,
-        };
+        }
+    }
+
+    #[test]
+    fn long_chain_counts_every_call_and_keeps_the_highest_priority_status() {
         let mut calls: Vec<_> = (0..300)
             .map(|ix| tool(&format!("background_gui_tool_{ix}"), "done"))
             .collect();
@@ -110,12 +132,12 @@ mod tests {
             tool("read_file", "unknown"),
             tool("search", "waiting_approval"),
         ]);
-        let waiting = summarize(&calls, true);
+        let waiting = summarize(&calls, true, None);
         assert_eq!(waiting.count, 303);
         assert_eq!(waiting.status, ToolStatus::WaitingApproval);
         calls.push(tool("read_file", "approved"));
         calls.push(tool("search", "done"));
-        let running = summarize(&calls, true);
+        let running = summarize(&calls, true, None);
         assert_eq!(running.count, 305);
         assert_eq!(running.label(), "Tools · 305");
         let mut reason = tool("think", "done");
@@ -123,12 +145,59 @@ mod tests {
         reason.role = Role::Reasoning;
         calls.push(reason);
         assert_eq!(
-            summarize(&calls, true).label(),
+            summarize(&calls, true, None).label(),
             "Tools · 305   Reasoning · 1"
         );
         assert_eq!(running.status, ToolStatus::Running);
-        let offline = summarize(&calls, false);
+        let offline = summarize(&calls, false, None);
         assert_eq!(offline.count, running.count);
         assert_eq!(offline.status, ToolStatus::Failed);
+    }
+
+    #[test]
+    fn marks_count_all_members_after_the_icon_is_known() {
+        let id = uuid::Uuid::from_u128(42);
+        let mut reasoning = tool("reason", "done");
+        reasoning.role = Role::Reasoning;
+        reasoning.message_id = Some(id);
+        reasoning.tool = None;
+        let rows = [
+            tool("live", "running"),
+            reasoning,
+            tool("settled-failure", "denied"),
+            tool("settled-success", "done"),
+        ];
+        let projection = ContextProjection {
+            messages: [id].into(),
+            tools: ["settled-failure".into(), "settled-success".into()].into(),
+            ..ContextProjection::default()
+        };
+
+        let online = summarize(&rows, true, Some(&projection));
+        assert_eq!(online.label(), "Tools · 3   Reasoning · 1");
+        assert_eq!(online.status, ToolStatus::Running);
+        assert_eq!(online.excluded, 3);
+        let offline = summarize(&rows, false, Some(&projection));
+        assert_eq!(offline.status, ToolStatus::Failed);
+        assert_eq!(
+            offline.excluded, 3,
+            "count the mark after the last status lookup"
+        );
+        assert_eq!(summarize(&rows, true, None).excluded, 0);
+        assert_eq!(
+            summarize(&rows, true, Some(&ContextProjection::default())).excluded,
+            0
+        );
+
+        let all = ContextProjection {
+            tools: [
+                "live".into(),
+                "settled-failure".into(),
+                "settled-success".into(),
+            ]
+            .into(),
+            ..projection
+        };
+        assert_eq!(summarize(&rows, false, Some(&all)).excluded, rows.len());
     }
 }

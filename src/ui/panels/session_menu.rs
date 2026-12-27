@@ -267,7 +267,7 @@ mod tests {
             let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
             workspace.update(cx, |this, cx| {
                 let key = ChatKey::Codex("renamed-thread".into());
-                this.sessions.push(ConversationSummary {
+                this.sessions.make_mut().push(ConversationSummary {
                     key: key.clone(),
                     proteus_session_id: None,
                     parent: None,
@@ -281,7 +281,7 @@ mod tests {
                 let input = this.renaming.as_ref().unwrap().input.clone();
                 assert!(this.finish_rename(input.entity_id(), true, cx));
                 assert_eq!(prefs::current(cx).sessions.title(&key), None);
-                this.sessions[0].preview = Some("Первое сообщение".into());
+                this.sessions.make_mut()[0].preview = Some("Первое сообщение".into());
                 assert_eq!(this.session_title_text(&key, cx), "Первое сообщение");
 
                 this.start_rename(key.clone(), window, cx);
@@ -342,7 +342,7 @@ mod tests {
                 prefs.preferred_agent = AgentKind::Codex;
                 prefs.sessions.rename(&key, "Отладка");
             });
-            workspace.update(cx, |this, _| this.sessions.push(target));
+            workspace.update(cx, |this, _| this.sessions.make_mut().push(target));
             let (caption, item) = project_open_item(&path, &workspace, cx);
             let PopupMenuItem::Item {
                 label,
@@ -356,7 +356,7 @@ mod tests {
             assert_eq!(caption.as_ref(), "«Отладка»");
             assert_eq!(label.as_ref(), "Открыть последний чат");
 
-            workspace.update(cx, |this, _| this.sessions.push(row("newer", 2)));
+            workspace.update(cx, |this, _| this.sessions.make_mut().push(row("newer", 2)));
             prefs::update(cx, |prefs| prefs.sessions.set_archived(&key, true));
             open(&ClickEvent::default(), window, cx);
             let view = workspace.read(cx);
@@ -390,7 +390,7 @@ mod tests {
             workspace.update(cx, |this, cx| {
                 let key = ChatKey::Codex("deleted-thread".into());
                 let other = ChatKey::Codex("another-thread".into());
-                this.sessions.push(ConversationSummary {
+                this.sessions.make_mut().push(ConversationSummary {
                     key: key.clone(),
                     proteus_session_id: None,
                     parent: None,

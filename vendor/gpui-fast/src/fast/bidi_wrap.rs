@@ -22,7 +22,7 @@
 //! upstream wraps it.
 
 use crate::text_system::LineWrapper;
-use crate::{LineLayout, Pixels, ShapedRun, WrapBoundary, px};
+use crate::{LineLayout, Pixels, ShapedGlyph, ShapedRun, WrapBoundary, px};
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -66,9 +66,9 @@ fn has_rtl(text: &str) -> bool {
 }
 
 /// A glyph of the shaped line, in display order.
-struct Placed {
+struct Placed<'a> {
     run_ix: usize,
-    glyph_ix: usize,
+    glyph: &'a ShapedGlyph,
     /// How far the next glyph in display order starts after this one.
     advance: Pixels,
 }
@@ -80,37 +80,35 @@ fn rewrap(
     max_lines: Option<usize>,
 ) -> (LineLayout, SmallVec<[WrapBoundary; 1]>) {
     // The glyphs in display order, left to right.
-    let mut placed: Vec<(Pixels, usize, usize)> = layout
+    let mut placed: Vec<Placed<'_>> = layout
         .runs
         .iter()
         .enumerate()
         .flat_map(|(run_ix, run)| {
-            run.glyphs
-                .iter()
-                .enumerate()
-                .map(move |(glyph_ix, glyph)| (glyph.position.x, run_ix, glyph_ix))
-        })
-        .collect();
-    placed.sort_by(|a, b| a.0.0.total_cmp(&b.0.0));
-    let placed: Vec<Placed> = placed
-        .iter()
-        .enumerate()
-        .map(|(ix, &(x, run_ix, glyph_ix))| {
-            let next_x = placed.get(ix + 1).map_or(layout.width, |next| next.0);
-            Placed {
+            run.glyphs.iter().map(move |glyph| Placed {
                 run_ix,
-                glyph_ix,
-                advance: (next_x - x).max(px(0.)),
-            }
+                glyph,
+                advance: px(0.),
+            })
         })
         .collect();
-    let index_of = |glyph: &Placed| layout.runs[glyph.run_ix].glyphs[glyph.glyph_ix].index;
+    placed.sort_by(|a, b| a.glyph.position.x.0.total_cmp(&b.glyph.position.x.0));
+
+    // Walk right to left so the next visual position is available without a
+    // second list of all the glyphs. In particular, keep the stable order of
+    // equal-position glyphs (e.g. combining marks and base glyphs).
+    let mut next_x = layout.width;
+    for placed in placed.iter_mut().rev() {
+        let x = placed.glyph.position.x;
+        placed.advance = (next_x - x).max(px(0.));
+        next_x = x;
+    }
 
     // The clusters in reading order: the text index each starts at and the
     // width of its glyphs.
     let mut clusters: Vec<(usize, Pixels)> = placed
         .iter()
-        .map(|glyph| (index_of(glyph), glyph.advance))
+        .map(|glyph| (glyph.glyph.index, glyph.advance))
         .collect();
     clusters.sort_by_key(|(index, _)| *index);
     clusters.dedup_by(|cluster, previous| {
@@ -152,9 +150,9 @@ fn rewrap(
     let row_text_starts: Vec<usize> = row_starts.iter().map(|ix| clusters[*ix].0).collect();
 
     // Each row's glyphs, in display order, rows laid end to end.
-    let mut rows: Vec<Vec<&Placed>> = vec![Vec::new(); row_starts.len()];
+    let mut rows: Vec<Vec<&Placed<'_>>> = vec![Vec::new(); row_starts.len()];
     for glyph in &placed {
-        let row = row_text_starts.partition_point(|start| *start <= index_of(glyph)) - 1;
+        let row = row_text_starts.partition_point(|start| *start <= glyph.glyph.index) - 1;
         rows[row].push(glyph);
     }
     let mut runs: Vec<ShapedRun> = Vec::new();
@@ -176,7 +174,7 @@ fn rewrap(
                     glyphs: Default::default(),
                 });
             }
-            let mut shaped = layout.runs[glyph.run_ix].glyphs[glyph.glyph_ix].clone();
+            let mut shaped = glyph.glyph.clone();
             shaped.position.x = x;
             x += glyph.advance;
             runs.last_mut().unwrap().glyphs.push(shaped);
@@ -326,6 +324,34 @@ mod tests {
         let (layout, boundaries) =
             wrap_in_reading_order(Arc::new(layout), upstream, text, Some(px(45.)), Some(2));
         assert_eq!(rows(text, &layout, &boundaries), [" גבא", ".def ghi"]);
+    }
+
+    #[test]
+    fn equal_visual_positions_keep_stable_glyph_order_across_font_runs() {
+        let text = "אבג";
+        let mut layout = shaped(text, &[4, 2, 0], 10.);
+        layout.width = px(35.);
+        let mut equal_x = layout.runs[0].glyphs[1].clone();
+        equal_x.id = GlyphId(1);
+        equal_x.position.y = px(-3.);
+        layout.runs.push(ShapedRun {
+            font_id: FontId(1),
+            glyphs: crate::ShapedGlyphs::from_vec(vec![equal_x]),
+        });
+        let (layout, boundaries) = wrap_in_reading_order(
+            Arc::new(layout),
+            smallvec::smallvec![WrapBoundary {
+                run_ix: 0,
+                glyph_ix: 1,
+            }],
+            text,
+            Some(px(20.)),
+            None,
+        );
+        assert_eq!(rows(text, &layout, &boundaries), ["א", "גבב"]);
+        assert_eq!(layout.runs.last().unwrap().font_id, FontId(1));
+        assert_eq!(layout.runs.last().unwrap().glyphs[0].id, GlyphId(1));
+        assert_eq!(layout.runs.last().unwrap().glyphs[0].position.y, px(-3.));
     }
 
     #[test]

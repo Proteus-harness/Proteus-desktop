@@ -59,13 +59,7 @@ fn display_with_paused_consumer() -> (Display, mpsc::Receiver<Command>) {
     let display = Display {
         shared: Arc::new(Shared {
             view: Mutex::new(View {
-                screen: Arc::new(Screen {
-                    columns: grid.columns,
-                    rows: vec![vec![]; grid.rows],
-                    cursor: None,
-                    scrolled: 0,
-                    history: 0,
-                }),
+                screen: Arc::new(Screen::empty(grid)),
                 base: Base::DEFAULT,
                 grid,
                 scroll: 0,
@@ -81,6 +75,20 @@ fn display_with_paused_consumer() -> (Display, mpsc::Receiver<Command>) {
         signals,
     };
     (display, incoming)
+}
+
+#[cfg(all(feature = "ghostty-vt", unix))]
+#[test]
+fn remote_ghostty_redraw_reuses_the_previous_unchanged_row() {
+    let spawned = Display::with_engine(Grid::new(50, 5), Base::DEFAULT, "ghostty").unwrap();
+    let display = &spawned.display;
+    assert!(display.feed(b"older line\r\ninput".to_vec()));
+    let previous = screen(display, |screen| screen.text().contains("input"));
+    assert!(display.feed(b"!".to_vec()));
+    let updated = screen(display, |screen| screen.text().contains("input!"));
+    assert!(Arc::ptr_eq(&previous.rows[0], &updated.rows[0]));
+    assert!(!Arc::ptr_eq(&previous.rows[1], &updated.rows[1]));
+    assert_eq!(previous.rows[1][0].text, "input");
 }
 
 #[test]
@@ -165,10 +173,12 @@ fn empty_terminal_input_preserves_display_scrollback_but_real_typing_resumes_it(
         // A later feed is FIFO with both input events and forces a redraw
         // even when the empty input itself did not dirty the display.
         assert!(display.feed(b"\x1b]0;input queue drained\x07".to_vec()));
-        wait(|| matches!(
-            spawned.signals.try_recv(),
-            Ok(Signal::Title(Some(title))) if title == "input queue drained"
-        ));
+        wait(|| {
+            matches!(
+                spawned.signals.try_recv(),
+                Ok(Signal::Title(Some(title))) if title == "input queue drained"
+            )
+        });
         wait(|| {
             display.snapshot(Base::DEFAULT);
             spawned.redraw.try_recv().is_ok()
@@ -201,10 +211,12 @@ fn rejected_terminal_input_keeps_scrollback_until_a_key_is_accepted() {
         assert!(display.key(key("b", Some("b"))));
         wait(|| matches!(spawned.signals.try_recv(), Ok(Signal::InputRejected(_))));
         assert!(display.feed(b"\x1b]0;rejected input settled\x07".to_vec()));
-        wait(|| matches!(
-            spawned.signals.try_recv(),
-            Ok(Signal::Title(Some(title))) if title == "rejected input settled"
-        ));
+        wait(|| {
+            matches!(
+                spawned.signals.try_recv(),
+                Ok(Signal::Title(Some(title))) if title == "rejected input settled"
+            )
+        });
         let redraw = screen(display, |view| !std::ptr::eq(view, previous.as_ref()));
         assert_eq!(redraw.scrolled, 8, "{engine}");
         assert_eq!(spawned.input.len(), COMMANDS, "{engine}");
@@ -233,10 +245,12 @@ fn clipboard_empty_text_is_not_a_bracketed_paste_event() {
 
         display.paste("");
         assert!(display.feed(b"\x1b]0;empty paste settled\x07".to_vec()));
-        wait(|| matches!(
-            spawned.signals.try_recv(),
-            Ok(Signal::Title(Some(title))) if title == "empty paste settled"
-        ));
+        wait(|| {
+            matches!(
+                spawned.signals.try_recv(),
+                Ok(Signal::Title(Some(title))) if title == "empty paste settled"
+            )
+        });
         assert!(spawned.input.try_recv().is_err(), "{engine}");
         assert_eq!(display.snapshot(Base::DEFAULT).scrolled, 8, "{engine}");
 
@@ -465,9 +479,15 @@ fn queued_keys_preserve_utf8_optional_text_and_input_credit() {
 
     // A known terminal key is still consumed by the focus handler when its
     // bounded queue cannot accept the input; it must not reach unrelated UI.
-    display.shared.input_bytes.store(QUEUE_BYTES, Ordering::Relaxed);
+    display
+        .shared
+        .input_bytes
+        .store(QUEUE_BYTES, Ordering::Relaxed);
     assert!(display.key(typed));
-    assert_eq!(display.shared.input_bytes.load(Ordering::Relaxed), QUEUE_BYTES);
+    assert_eq!(
+        display.shared.input_bytes.load(Ordering::Relaxed),
+        QUEUE_BYTES
+    );
     assert!(incoming.try_recv().is_err());
 }
 

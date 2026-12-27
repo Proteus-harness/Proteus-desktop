@@ -51,10 +51,7 @@ impl Transcript {
                 if missing.is_empty() {
                     return Change::None;
                 }
-                let mut value = String::with_capacity(entry.text.len() + missing.len());
-                value.push_str(&entry.text);
-                value.push_str(missing);
-                entry.text = value.into();
+                entry.text = super::join_text(&entry.text, missing);
                 true
             } else if *entry.text == *text {
                 false
@@ -66,7 +63,7 @@ impl Transcript {
             if !updated && entry.streaming == streaming {
                 return Change::None;
             }
-            entry.streaming = streaming;
+            self.set_streaming(index, streaming);
             return Change::Updated(index);
         }
         if blank_completion || offset.is_some_and(|offset| offset != 0) {
@@ -78,10 +75,13 @@ impl Transcript {
         let tail = index == self.entries.len();
         let mut row = self.begin_live_row(Role::Reasoning, Some(message_id), text);
         row.streaming = offset.is_some();
+        // begin_live_row has just cleared every previous streaming flag.
+        self.streaming.update(index, row.streaming);
         self.entries.insert(index, row);
         if tail {
             Change::Pushed
         } else {
+            self.invalidate_running_tool();
             Change::Spliced {
                 start: index,
                 removed: 0,

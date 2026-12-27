@@ -376,6 +376,16 @@ impl<'a> PreparedTextSegments<'a> {
     }
 }
 
+/// A complete segment can share the item's backing string. A clipped segment
+/// owns only the selected bytes, even if its layout outlives the larger item.
+fn segment_text(text: &SharedString, range: Range<usize>) -> SharedString {
+    if range.start == 0 && range.end == text.len() {
+        text.clone()
+    } else {
+        SharedString::new(&text[range])
+    }
+}
+
 struct LineFragmentLayout {
     item_ix: usize,
     kind: LineFragmentKind,
@@ -1409,7 +1419,7 @@ fn layout_measured_flow(
                     {
                         let start = segment.start;
                         let end = segment.end;
-                        let subtext = SharedString::from(text[start..end].to_string());
+                        let subtext = segment_text(text, start..end);
                         let mut highlights = marks
                             .highlights
                             .slice(start, end, |range, style| (range, style.clone()));
@@ -2030,7 +2040,7 @@ fn shaped_spans(
                     );
                     let runs = text_runs(end - start, text_style, &highlights);
                     let line = Box::new(shape_line(
-                        SharedString::from(text[start..end].to_string()),
+                        segment_text(text, start..end),
                         font_size * scale,
                         &runs,
                         window,
@@ -2286,6 +2296,22 @@ mod carried_tests;
 mod tests {
     use super::*;
     use gpui::SharedUri;
+
+    #[test]
+    fn complete_segments_share_text_but_clipped_segments_own_only_the_slice() {
+        let text = SharedString::new("é界🦀abc".repeat(1024));
+        let full = segment_text(&text, 0..text.len());
+        assert_eq!(full, text);
+        assert_eq!(full.as_ptr(), text.as_ptr());
+
+        let clipped = segment_text(&text, 2..text.len() - 1);
+        assert_eq!(clipped.as_ref(), &text[2..text.len() - 1]);
+        assert_ne!(clipped.as_ptr(), text[2..].as_ptr());
+        drop(text);
+        drop(full);
+        assert!(clipped.starts_with("界🦀"));
+        assert!(clipped.ends_with("🦀ab"));
+    }
 
     #[test]
     fn prepared_range_queries_preserve_order_clipping_and_item_boundaries() {

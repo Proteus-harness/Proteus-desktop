@@ -66,6 +66,7 @@ struct RenderPass {
     chain: Option<ChainRender>,
     reply_routes: Option<ReplyRoutes>,
     progress: crate::transcript::subagent::ProgressRows,
+    parents: nesting::ParentRows,
 }
 
 /// The list still measures folded members at zero height. Within this
@@ -229,6 +230,7 @@ impl Chat {
             chain: last_chain,
             reply_routes,
             progress,
+            parents,
         } = pass;
         let Some(entry) = entries.get(ix) else {
             return Empty.into_any_element();
@@ -270,7 +272,7 @@ impl Chat {
             if progress.hides(entries, entry) || stamp::compact_receipt(entries, row) {
                 return None;
             }
-            self.nested_tool_depth(entries, row)
+            parents.depth(entries, row, &self.expanded)
         };
         let depth = visible_depth(ix, entry);
         if head_chain.is_none() && depth.is_none() {
@@ -510,11 +512,13 @@ impl Chat {
     ) -> AnyElement {
         let entries = self.display_transcript().entries();
         let mut block = v_flex().pl_4();
+        let mut parents = nesting::ParentRows::default();
         let visible = run.filter_map(|row| {
             if progress.hides(entries, &entries[row]) {
                 return None;
             }
-            self.nested_tool_depth(entries, row)
+            parents
+                .depth(entries, row, &self.expanded)
                 .map(|depth| (row, depth))
         });
         for ((row, depth), first, last) in run_member_edges(visible) {
@@ -538,7 +542,10 @@ impl Chat {
 
     pub(super) fn last_visible_row(&self) -> Option<usize> {
         let entries = self.display_transcript().entries();
-        stamp::last_visible_except(entries, |row| self.nested_tool_hidden(entries, row))
+        let mut parents = nesting::ParentRows::default();
+        stamp::last_visible_except(entries, |row| {
+            parents.depth(entries, row, &self.expanded).is_none()
+        })
     }
 }
 

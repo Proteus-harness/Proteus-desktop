@@ -16,7 +16,7 @@ use super::extensions::{HostEvent, OpenDocument};
 use super::format;
 use super::workspace::Workspace;
 use crate::api::Api;
-use crate::conversations::AgentKind;
+use crate::conversations::{AgentKind, ConversationSummary};
 use crate::preferences::BadgePlace;
 use crate::tabs::{self, ChatKey, PaneId, TabLayout};
 mod codex;
@@ -203,12 +203,21 @@ impl Workspace {
 
     /// The name the user gave it, else what the session list knows.
     pub(super) fn session_title_text<'a>(&'a self, dir: &ChatKey, cx: &'a App) -> &'a str {
+        self.session_title_from(dir, cx, || {
+            self.sessions.iter().find(|summary| &summary.key == dir)
+        })
+    }
+
+    pub(super) fn session_title_from<'a>(
+        &self,
+        dir: &ChatKey,
+        cx: &'a App,
+        lookup: impl FnOnce() -> Option<&'a ConversationSummary>,
+    ) -> &'a str {
         if let Some(title) = super::prefs::current(cx).sessions.title(dir) {
             return title;
         }
-        self.sessions
-            .iter()
-            .find(|summary| &summary.key == dir)
+        lookup()
             .map(format::session_title_text)
             .unwrap_or(crate::sessions::UNTITLED_SESSION)
     }
@@ -827,10 +836,13 @@ impl Workspace {
                 }
                 match self
                     .sessions
-                    .iter_mut()
-                    .find(|summary| summary.key.proteus_dir() == Some(session_dir.as_path()))
+                    .iter()
+                    .position(|summary| summary.key.proteus_dir() == Some(session_dir.as_path()))
                 {
-                    Some(summary) => summary.activity = Some(activity.clone()),
+                    Some(index) if self.sessions[index].activity.as_ref() != Some(activity) => {
+                        self.sessions.make_mut()[index].activity = Some(activity.clone());
+                    }
+                    Some(_) => {}
                     None => self.refresh_sessions(cx),
                 }
             }
@@ -848,7 +860,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         forget_catalogued_projects(&mut self.session_projects, &sessions);
-        crate::conversations::refresh_proteus(&mut self.sessions, sessions);
+        self.sessions.refresh_core(sessions);
         cx.emit(HostEvent::ContextChanged);
     }
 

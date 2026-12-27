@@ -2,7 +2,9 @@
 //! A Codex thread is never represented as a fabricated Core directory or UUID.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use proteus_contracts::app_protocol::{AppSessionActivity, AppSessionSummary};
 use proteus_tabs::ChatKey;
@@ -91,6 +93,82 @@ pub struct ConversationSummary {
     pub updated_at_ms: Option<u64>,
     pub preview: Option<String>,
     pub activity: Option<AppSessionActivity>,
+}
+
+/// A detached window initially sees the same immutable catalog. A later
+/// update to either window must not change the other window's snapshot.
+#[derive(Clone, Default)]
+pub(crate) struct CatalogRows(Arc<Vec<ConversationSummary>>);
+
+impl Deref for CatalogRows {
+    type Target = [ConversationSummary];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<Vec<ConversationSummary>> for CatalogRows {
+    fn from(rows: Vec<ConversationSummary>) -> Self {
+        Self(Arc::new(rows))
+    }
+}
+
+impl CatalogRows {
+    pub(crate) fn make_mut(&mut self) -> &mut Vec<ConversationSummary> {
+        Arc::make_mut(&mut self.0)
+    }
+
+    pub(crate) fn upsert(&mut self, summary: ConversationSummary) {
+        if let Some(rows) = Arc::get_mut(&mut self.0) {
+            upsert_summary(rows, summary);
+        } else if let Some(index) = self.iter().position(|row| row.key == summary.key) {
+            // Merely resuming a known chat may report the same metadata.
+            if self[index] != summary {
+                self.make_mut()[index] = summary;
+            }
+        } else {
+            self.make_mut().push(summary);
+        }
+    }
+
+    pub(crate) fn forget(&mut self, keys: &HashSet<ChatKey>) {
+        if let Some(rows) = Arc::get_mut(&mut self.0) {
+            rows.retain(|row| !keys.contains(&row.key));
+        } else if self.iter().any(|row| keys.contains(&row.key)) {
+            // Delete notices go to every window, even those without the row.
+            self.0 = Arc::new(
+                self.iter()
+                    .filter(|row| !keys.contains(&row.key))
+                    .cloned()
+                    .collect(),
+            );
+        }
+    }
+
+    pub(crate) fn refresh_core(&mut self, incoming: Vec<AppSessionSummary>) {
+        if let Some(rows) = Arc::get_mut(&mut self.0) {
+            refresh_proteus(rows, incoming);
+        } else {
+            // The native rows will be replaced, not edited. Only copy the
+            // existing Codex rows that must survive this window's refresh.
+            let codex = self
+                .iter()
+                .filter(|row| matches!(row.key, ChatKey::Codex(_)));
+            let codex_count = codex.clone().count();
+            if codex_count == self.len() && incoming.is_empty() {
+                return;
+            }
+            let mut retained = if codex_count == 0 {
+                Vec::new()
+            } else {
+                Vec::with_capacity(codex_count.saturating_add(incoming.len()))
+            };
+            retained.extend(codex.cloned());
+            refresh_proteus(&mut retained, incoming);
+            *self = Self::from(retained);
+        }
+    }
 }
 
 /// Refresh metadata in place. Merely opening an existing conversation must
@@ -454,6 +532,50 @@ mod tests {
         assert_eq!(rows[2].parent.as_ref(), Some(&rows[150].key));
         assert_eq!(rows[3].parent, None);
         assert_eq!(rows[150].message_count, 150);
+    }
+
+    #[test]
+    fn detached_catalog_rows_share_until_private_changes() {
+        let record = |number, title: &str| {
+            AppSessionSummary::new(
+                format!("/sessions/{number}").into(),
+                SessionId::from_u128(number),
+                "/workspace".into(),
+                1,
+                None,
+                Some(title.into()),
+            )
+        };
+        let mut source = CatalogRows::from(from_proteus(vec![record(1, "old")]));
+        let codex = from_codex(&crate::agents::codex::Summary {
+            id: "opaque".into(),
+            title: "unchanged Codex".into(),
+            ..Default::default()
+        });
+        source.upsert(codex.clone());
+        let mut destination = source.clone();
+        assert_eq!(source.as_ptr(), destination.as_ptr());
+        assert_eq!(
+            source[0].preview.as_ref().unwrap().as_ptr(),
+            destination[0].preview.as_ref().unwrap().as_ptr()
+        );
+
+        destination.upsert(codex.clone());
+        destination.forget(&[ChatKey::Codex("missing".into())].into());
+        assert_eq!(source.as_ptr(), destination.as_ptr());
+
+        let mut child = record(3, "child");
+        child.parent_session_id = Some(SessionId::from_u128(2));
+        source.refresh_core(vec![record(2, "new"), child]);
+        assert_eq!(&source[0], &codex);
+        assert_eq!(source[2].parent.as_ref(), Some(&source[1].key));
+        assert_eq!(destination[0].preview.as_deref(), Some("old"));
+        assert_eq!(&destination[1], &codex);
+        assert_ne!(source.as_ptr(), destination.as_ptr());
+
+        destination.forget(&[codex.key.clone()].into());
+        assert_eq!(destination.len(), 1);
+        assert_eq!(&source[0], &codex);
     }
 
     fn models() -> Vec<crate::agents::codex::Model> {

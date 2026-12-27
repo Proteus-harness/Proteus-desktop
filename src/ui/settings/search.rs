@@ -5,7 +5,7 @@
 mod names;
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::settings::addons::LiveAddons;
 use gpui_kit::*;
@@ -121,10 +121,19 @@ impl Finder {
     }
 
     fn rank(&mut self, title: &str, place: &str, names: &[&str], texts: &[&str]) -> Option<u8> {
-        let title = folded_label(title);
-        let in_title = |term: &str| contains(&title, term);
+        self.rank_folded(&folded_label(title), place, &mut None, names, texts)
+    }
+
+    fn rank_folded<'a>(
+        &mut self,
+        title: &str,
+        place: &'a str,
+        folded_place: &mut Option<Cow<'a, str>>,
+        names: &[&str],
+        texts: &[&str],
+    ) -> Option<u8> {
+        let in_title = |term: &str| contains(title, term);
         let in_name = |term: &str| in_title(term) || names.iter().any(|name| contains(name, term));
-        let mut folded_place = None;
         let mut in_place = |term: &str| {
             self.terms.len() > 1
                 && contains(
@@ -132,7 +141,7 @@ impl Finder {
                     term,
                 )
         };
-        let rank = if self.exact(&title) || names.iter().any(|name| self.exact(name)) {
+        let rank = if self.exact(title) || names.iter().any(|name| self.exact(name)) {
             0
         } else if title.starts_with(self.terms.first()?.as_str())
             && self.terms.iter().all(|term| in_title(term))
@@ -188,6 +197,19 @@ impl Finder {
             return self.hits.last_mut().map(|(_, hit)| &mut hit.target);
         }
         None
+    }
+
+    fn add_named_lazy(
+        &mut self,
+        title: &str,
+        place: &str,
+        names: &[&str],
+        texts: &[&str],
+        make_hit: impl FnOnce() -> Hit,
+    ) {
+        if let Some(rank) = self.rank(title, place, names, texts) {
+            self.accept(rank, make_hit);
+        }
     }
 
     /// A role card or JSON editor has one anchor for all its fields. Keep
@@ -286,25 +308,35 @@ fn search_models(draft: &Draft, snapshot: &ConfigBuilderSnapshot, finder: &mut F
     }));
     let models = page_title(None, &PageId::Models);
     for (target, description, model) in model_targets {
-        let key = spot::model_target(&target);
         let title = match &target {
             ModelTarget::Root => "Основной агент",
             ModelTarget::Role(name) => name,
         };
         let first = finder.hits.len();
         let place = format!("{models} · {title}");
+        let place_for = |label: &str| {
+            if label == title {
+                models.as_str()
+            } else {
+                place.as_str()
+            }
+        };
+        // Most rows are not admitted. Build their focus paths and disclose
+        // keys only when ranking actually needs to keep a destination.
+        let key = std::cell::LazyCell::new(|| spot::model_target(&target));
         let hit = |label: &str, anchor: String| {
-            let place = if label == title { &models } else { &place };
-            let hit = Hit::new(label, place, PageId::Models).spot(anchor);
+            let hit = Hit::new(label, place_for(label), PageId::Models).spot(anchor);
             if target == ModelTarget::Root {
                 hit
             } else {
-                hit.open(vec![key.clone()])
+                hit.open(vec![(*key).clone()])
             }
         };
-        finder.add(
-            hit(title, key.clone()),
+        finder.add_lazy(
+            title,
+            place_for(title),
             &[description, model.map_or("", |model| &model.model)],
+            || hit(title, (*key).clone()),
         );
         let access = target.access(snapshot);
         if access.has_selector(model.is_some()) {
@@ -313,19 +345,20 @@ fn search_models(draft: &Draft, snapshot: &ConfigBuilderSnapshot, finder: &mut F
                 ModelAccess::AliasOnly => names::model_field(ModelText::Model),
                 _ => &["подключение"],
             };
-            finder.add_named(
-                hit(access.selector_title(), key.clone()),
-                names,
-                &[provider],
-            );
+            let label = access.selector_title();
+            finder.add_named_lazy(label, place_for(label), names, &[provider], || {
+                hit(label, (*key).clone())
+            });
         }
         if let Some(model) = model {
-            let mut add = |title: &str, advanced: bool, names: &[&str]| {
-                let mut entry = hit(title, spot::model_row(&target, title));
-                if advanced {
-                    entry.target.open.push(spot::model_advanced(&target));
-                }
-                finder.add_named(entry, names, &[&model.model]);
+            let mut add = |label: &str, advanced: bool, names: &[&str]| {
+                finder.add_named_lazy(label, place_for(label), names, &[&model.model], || {
+                    let mut entry = hit(label, spot::model_row(&target, label));
+                    if advanced {
+                        entry.target.open.push(spot::model_advanced(&target));
+                    }
+                    entry
+                });
             };
             for &field in access.basic_fields().iter().chain(&ADVANCED_FIELDS) {
                 add(
@@ -564,16 +597,32 @@ fn search_addons(
         );
     }
     let mcp = page_title(None, &PageId::Mcp);
+    let servers = &draft.addons.mcp_servers;
+    // Most profiles are short. A larger search indexes borrowed names once;
+    // duplicated draft names still point at their original row IDs.
+    let repeated = (servers.len() > 16).then(|| {
+        let mut names = HashMap::with_capacity(servers.len());
+        for server in servers {
+            names
+                .entry(server.name.as_str())
+                .and_modify(|duplicate| *duplicate = true)
+                .or_insert(false);
+        }
+        names
+    });
+    let mut fields = None;
+    let mut field_place = String::new();
     for server in addons::mcp_servers(draft, addons) {
         let (name, package) = server.label();
         let (row, place) = match server {
             addons::McpServer::Profile(ix, _) => {
-                let duplicate = draft
-                    .addons
-                    .mcp_servers
-                    .iter()
-                    .enumerate()
-                    .any(|(other, server)| other != ix && server.name == name);
+                let duplicate = match &repeated {
+                    Some(names) => names.get(name) == Some(&true),
+                    None => servers
+                        .iter()
+                        .enumerate()
+                        .any(|(other, server)| other != ix && server.name == name),
+                };
                 let place = if duplicate {
                     Cow::Owned(format!("{mcp} · строка {}", ix + 1))
                 } else {
@@ -583,17 +632,21 @@ fn search_addons(
             }
             addons::McpServer::Package(..) => (None, Cow::Borrowed(mcp.as_str())),
         };
-        if let Some(target) = finder.add(
-            Hit::new(name, place.as_ref(), PageId::Mcp),
-            &[package.unwrap_or_default()],
-        ) {
-            *target = row.map_or_else(
+        finder.add_lazy(name, &place, &[package.unwrap_or_default()], || {
+            let mut hit = Hit::new(name, place.as_ref(), PageId::Mcp);
+            hit.target = row.map_or_else(
                 || spot::Destination::package_mcp(name),
                 spot::Destination::profile_mcp,
             );
-        }
+            hit
+        });
         if let Some(row) = row {
-            search_mcp_fields(finder, row, &format!("{place} · {name}"));
+            let fields = fields.get_or_insert_with(|| mcp_fields(finder));
+            field_place.clear();
+            field_place.push_str(&place);
+            field_place.push_str(" · ");
+            field_place.push_str(name);
+            search_mcp_fields(finder, row, &field_place, fields);
         }
     }
     let packages = page_title(None, &PageId::Packages);
@@ -611,34 +664,73 @@ fn search_addons(
     }
 }
 
-fn search_mcp_fields(finder: &mut Finder, row: super::mcp_rows::Id, place: &str) {
+struct McpField {
+    title: &'static str,
+    folded: Cow<'static, str>,
+    key: &'static str,
+    alias: &'static str,
+    full_key: Option<String>,
+    advanced: bool,
+}
+
+/// The displayed controls are identical across profile servers. Prepare the
+/// query's common names once; the server label still narrows each row.
+fn mcp_fields(finder: &Finder) -> Vec<McpField> {
     let full_key = finder
         .terms
         .iter()
         .any(|word| word.starts_with("tools.mcp_servers."));
-    let mut add = |(title, key): (&str, &str), advanced: bool| {
-        let hit = Hit::new(title, place, PageId::Mcp);
-        let alias = if key == "timeout_ms" {
-            "таймаут"
-        } else {
-            ""
+    McpText::grouped()
+        .map(|(field, advanced)| {
+            let (title, _, key) = mcp_form::describe_field(field);
+            ((title, key), advanced)
+        })
+        .chain([(mcp_form::SAFETY, false), (mcp_form::PARALLEL, true)])
+        .map(|((title, key), advanced)| McpField {
+            title,
+            folded: folded_label(title),
+            key,
+            alias: if key == "timeout_ms" {
+                "таймаут"
+            } else {
+                ""
+            },
+            full_key: full_key.then(|| format!("tools.mcp_servers.{key}")),
+            advanced,
+        })
+        .collect()
+}
+
+fn search_mcp_fields(
+    finder: &mut Finder,
+    row: super::mcp_rows::Id,
+    place: &str,
+    fields: &[McpField],
+) {
+    let mut folded_place = None;
+    for field in fields {
+        let Some(rank) = finder.rank_folded(
+            &field.folded,
+            place,
+            &mut folded_place,
+            &[
+                field.key,
+                field.alias,
+                field.full_key.as_deref().unwrap_or_default(),
+            ],
+            &[],
+        ) else {
+            continue;
         };
-        let path = full_key.then(|| format!("tools.mcp_servers.{key}"));
-        if let Some(target) =
-            finder.add_named(hit, &[key, alias, path.as_deref().unwrap_or_default()], &[])
-        {
-            *target = spot::Destination::profile_mcp(row).spot(row.field(key));
-            if advanced {
-                target.open.push(row.advanced());
+        finder.accept(rank, || {
+            let mut hit = Hit::new(field.title, place, PageId::Mcp);
+            hit.target = spot::Destination::profile_mcp(row).spot(row.field(field.key));
+            if field.advanced {
+                hit.target.open.push(row.advanced());
             }
-        }
-    };
-    for (field, advanced) in McpText::grouped() {
-        let (title, _, key) = mcp_form::describe_field(field);
-        add((title, key), advanced);
+            hit
+        });
     }
-    add(mcp_form::SAFETY, false);
-    add(mcp_form::PARALLEL, true);
 }
 
 fn search_client_rows(finder: &mut Finder) {

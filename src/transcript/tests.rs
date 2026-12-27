@@ -345,6 +345,41 @@ fn deltas_follow_offsets_and_completion_settles_text() {
 }
 
 #[test]
+fn utf8_text_edit_keeps_the_frozen_row_and_the_new_shared_owner() {
+    let thread = Uuid::from_u128(1);
+    let id = Uuid::from_u128(2);
+    let mut transcript = Transcript::default();
+    let prefix = "Ё🌿\0\r\n".repeat(42_001);
+    transcript.apply_runtime_owned(thread, delta(id, 0, &prefix));
+    let previous = transcript.entries()[0].text.clone();
+    let previous_key = transcript.entries()[0].key;
+    // This starts inside the last UTF-8 scalar, so the ordinary rule appends
+    // instead of cutting an invalid prefix. A later valid splice replaces it.
+    let cut = prefix.len() - "\0\r\n".len() - 1;
+    assert_eq!(
+        transcript.apply_runtime_owned(thread, delta(id, cut, "ж 🧪")),
+        Change::Updated(0)
+    );
+    assert_eq!(
+        transcript.entries()[0].text.as_ref(),
+        format!("{prefix}ж 🧪")
+    );
+    assert_eq!(
+        transcript.apply_runtime_owned(thread, delta(id, prefix.len(), "✅")),
+        Change::Updated(0)
+    );
+    assert_eq!(transcript.entries()[0].key, previous_key);
+    assert_eq!(previous.as_ref(), prefix);
+    let current = transcript.entries()[0].text.clone();
+    let weak = Arc::downgrade(&current);
+    drop(transcript);
+    assert_eq!(current.as_ref(), format!("{prefix}✅"));
+    assert!(Arc::ptr_eq(&current, &weak.upgrade().unwrap()));
+    drop(current);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
 fn foreign_thread_text_stays_out_of_the_turn() {
     let mut transcript = Transcript::default();
     let turn = Uuid::new_v4();
@@ -701,6 +736,37 @@ fn many_untimed_snapshot_rows_keep_only_matching_provisional_clocks() {
     assert!(rows[..20].iter().all(|row| row.time.is_none()));
     assert_eq!(rows[20].time, Some(42), "newest matching optimistic clock");
     assert_eq!(rows[21].time, Some(71), "server timestamp wins");
+}
+
+#[test]
+fn interleaved_provisional_clocks_survive_sparse_and_dense_imports() {
+    for count in [0, 2, 16, 17, 40] {
+        let mut transcript = Transcript::default();
+        let mut old: Vec<_> = (1..=2_048)
+            .map(|i| {
+                let mut row = message("user", Some(Uuid::from_u128(i)), "draft");
+                row.timestamp_ms = Some(99_000); // Not a provisional clock.
+                row
+            })
+            .collect();
+        for i in 0..count {
+            let mut row = message("user", None, "draft");
+            row.timestamp_ms = Some(i as i64 + 1);
+            old[i * 50 + usize::from(i != 0) * 20] = row;
+        }
+        transcript.reset(old);
+        let mut incoming: Vec<_> = (3_000..3_032)
+            .map(|i| message("assistant", Some(Uuid::from_u128(i)), "draft"))
+            .collect();
+        incoming.push(message("user", Some(Uuid::from_u128(4_000)), "draft"));
+        incoming.push(message("user", Some(Uuid::from_u128(4_001)), "draft"));
+        transcript.reset(incoming);
+        let rows = transcript.entries();
+        assert!(rows[..32].iter().all(|entry| entry.time.is_none()));
+        let latest = (count != 0).then_some(count as i64);
+        assert_eq!(rows[32].time, latest);
+        assert_eq!(rows[33].time, latest);
+    }
 }
 
 #[test]

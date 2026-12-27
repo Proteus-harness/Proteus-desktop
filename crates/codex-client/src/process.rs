@@ -384,20 +384,38 @@ fn read_frames(
             .expect("reading a slice cannot fail");
         let complete = available[..consumed].ends_with(b"\n");
         let content = consumed - usize::from(complete);
-        if partial.len().saturating_add(content) > limit {
+        let Some(length) = partial
+            .len()
+            .checked_add(content)
+            .filter(|&length| length <= limit)
+        else {
             return Err(Error::Protocol("incoming frame exceeds byte limit".into()));
-        }
-        if complete {
-            if partial.is_empty() {
-                receive(&available[..content])?;
-            } else {
-                partial.extend_from_slice(&available[..content]);
+        };
+        if complete && partial.is_empty() {
+            receive(&available[..content])?;
+        } else {
+            if length > partial.capacity() {
+                // The first fragment can end at any offset in the read buffer.
+                // Unchecked geometric growth can reserve nearly twice the limit.
+                // Once the delimiter is visible there will be no next fragment.
+                let capacity = if complete {
+                    length
+                } else {
+                    partial
+                        .capacity()
+                        .saturating_mul(2)
+                        .max(8)
+                        .max(length)
+                        .min(limit)
+                };
+                partial.reserve_exact(capacity - partial.len());
+            }
+            partial.extend_from_slice(&available[..content]);
+            if complete {
                 receive(&partial)?;
                 // Do not retain a large previous line while the peer is idle.
                 partial = Vec::new();
             }
-        } else {
-            partial.extend_from_slice(available);
         }
         reader.consume(consumed);
     }
@@ -472,23 +490,30 @@ mod tests {
     #[test]
     fn large_frames_at_buffer_boundaries_preserve_the_following_frame() {
         let limit = 16 * 1024;
-        for length in [limit - 1, limit, limit + 1] {
-            let input = format!("{}\nnext\n", "x".repeat(length));
-            let mut reader = BufReader::with_capacity(8192, input.as_bytes());
-            let mut lengths = Vec::new();
-            let result = read_frames(&mut reader, limit, |line| {
-                lengths.push(line.len());
-                Ok(())
-            });
-            if length <= limit {
-                assert_eq!(result, Ok(()));
-                assert_eq!(lengths, [length, 4]);
-            } else {
-                assert_eq!(
-                    result,
-                    Err(Error::Protocol("incoming frame exceeds byte limit".into()))
-                );
-                assert!(lengths.is_empty());
+        for prefix in ["", "first\n"] {
+            for length in [limit - 1, limit, limit + 1] {
+                let payload = "x".repeat(length);
+                let input = format!("{prefix}{payload}\nnext\n");
+                let mut reader = BufReader::with_capacity(8192, input.as_bytes());
+                let mut lines = Vec::new();
+                let result = read_frames(&mut reader, limit, |line| {
+                    lines.push(line.to_vec());
+                    Ok(())
+                });
+                let mut expected = Vec::new();
+                if !prefix.is_empty() {
+                    expected.push(b"first".as_slice());
+                }
+                if length <= limit {
+                    assert_eq!(result, Ok(()));
+                    expected.extend([payload.as_bytes(), b"next"]);
+                } else {
+                    assert_eq!(
+                        result,
+                        Err(Error::Protocol("incoming frame exceeds byte limit".into()))
+                    );
+                }
+                assert_eq!(lines, expected);
             }
         }
     }
@@ -551,7 +576,10 @@ mod tests {
         );
         assert_eq!(
             delivered,
-            [serde_json::json!({"text":"Привет"}), serde_json::json!({"text":"日本語"})]
+            [
+                serde_json::json!({"text":"Привет"}),
+                serde_json::json!({"text":"日本語"})
+            ]
         );
     }
 

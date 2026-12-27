@@ -212,7 +212,9 @@ fn decode(bytes: Vec<u8>, edge: u32) -> Result<Preview> {
             }
         }
         _ => {
-            let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
+            // PNG and JPEG decoders can release their encoded input as
+            // soon as they produce pixels, before resizing allocates scratch.
+            let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
             reader.limits(limits());
             still(reader.into_decoder()?, edge)?
         }

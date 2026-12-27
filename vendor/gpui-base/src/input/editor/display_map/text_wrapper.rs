@@ -107,6 +107,91 @@ fn measured_wrap_boundaries(
     result
 }
 
+/// Random access to the same wrap boundaries, without allocating a word
+/// for every ASCII character of a long logical line.
+#[derive(Clone, Copy)]
+enum WrapOffsets<'a> {
+    Bytes { first: usize, len: usize },
+    Indexed(&'a [usize]),
+}
+
+impl<'a> WrapOffsets<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Bytes { len, .. } => len,
+            Self::Indexed(offsets) => offsets.len(),
+        }
+    }
+
+    fn at(self, index: usize) -> usize {
+        match self {
+            Self::Bytes { first, len } => {
+                debug_assert!(index < len);
+                first + index
+            }
+            Self::Indexed(offsets) => offsets[index],
+        }
+    }
+
+    fn suffix(self, index: usize) -> Self {
+        match self {
+            Self::Bytes { first, len } => Self::Bytes {
+                first: first + index,
+                len: len - index,
+            },
+            Self::Indexed(offsets) => Self::Indexed(&offsets[index..]),
+        }
+    }
+
+    fn contains(self, offset: usize) -> bool {
+        match self {
+            Self::Bytes { first, len } => offset.checked_sub(first).is_some_and(|ix| ix < len),
+            Self::Indexed(offsets) => offsets.binary_search(&offset).is_ok(),
+        }
+    }
+
+    fn through(self, offset: usize) -> usize {
+        match self {
+            Self::Bytes { first, len } => offset.saturating_sub(first - 1).min(len),
+            Self::Indexed(offsets) => offsets.partition_point(|&ix| ix <= offset),
+        }
+    }
+}
+
+fn grapheme_offsets<'a>(text: &str, storage: &'a mut Vec<usize>) -> WrapOffsets<'a> {
+    // CRLF is the only two-byte ASCII grapheme. Leave CR and short lines on
+    // the ordinary Unicode path; don't pay the scan for common short lines.
+    if text.len() >= 64 && text.is_ascii() && !text.as_bytes().contains(&b'\r') {
+        WrapOffsets::Bytes {
+            first: 1,
+            len: text.len(),
+        }
+    } else {
+        *storage = text
+            .grapheme_indices(true)
+            .map(|(ix, grapheme)| ix + grapheme.len())
+            .collect();
+        WrapOffsets::Indexed(storage)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn long_ascii_wrap_does_not_store_consecutive_indices() {
+    let text = "    alpha beta\tz gamma\n".repeat(128);
+    let mut offsets = Vec::new();
+    let ascii = grapheme_offsets(&text, &mut offsets);
+    assert!(matches!(ascii, WrapOffsets::Bytes { .. }));
+    assert_eq!(ascii.len(), text.len());
+    assert_eq!(ascii.at(text.len() - 1), text.len());
+    assert!(offsets.is_empty());
+
+    let text = text.replace('\n', "\r\n");
+    let ends = grapheme_offsets(&text, &mut offsets);
+    assert!(matches!(ends, WrapOffsets::Indexed(_)));
+    assert_eq!(ends.len(), text.len() - 128);
+}
+
 /// Preserve the measured comparisons that make these breaks valid at nearby widths.
 fn measured_wrap(
     text: &str,
@@ -126,13 +211,11 @@ fn measured_wrap(
         0
     };
     let indent_width = measure(&text[..indent]);
-    let ends: Vec<usize> = text
-        .grapheme_indices(true)
-        .map(|(ix, grapheme)| ix + grapheme.len())
-        .collect();
+    let mut stored_ends = Vec::new();
+    let ends = grapheme_offsets(text, &mut stored_ends);
     let opportunities: Vec<usize> = unicode_linebreak::linebreaks(text)
         .map(|(ix, _)| ix)
-        .filter(|ix| ends.binary_search(ix).is_ok())
+        .filter(|&ix| ends.contains(ix))
         .collect();
     let mut result = Vec::new();
     let mut first = 0;
@@ -148,11 +231,13 @@ fn measured_wrap(
         // Bound word probes before shaping: a single word can span the entire remaining line.
         // Beyond this local window, use the original exponential grapheme search instead.
         const MAX_WORD_PROBE_GRAPHEMES: usize = 256;
-        let word_probe_end = ends[first..]
-            .get(MAX_WORD_PROBE_GRAPHEMES - 1)
-            .copied()
-            .unwrap_or(text.len());
-        let mut fitting = |candidates: &[usize], limit: Option<usize>| {
+        let remaining = ends.suffix(first);
+        let word_probe_end = if remaining.len() >= MAX_WORD_PROBE_GRAPHEMES {
+            remaining.at(MAX_WORD_PROBE_GRAPHEMES - 1)
+        } else {
+            text.len()
+        };
+        let mut fitting = |candidates: WrapOffsets<'_>, limit: Option<usize>| {
             let mut fits = |end| {
                 if limit.is_some_and(|limit| end > limit) {
                     return None;
@@ -165,7 +250,7 @@ fn measured_wrap(
             };
             let mut low = 0;
             let mut high = 1;
-            while high <= candidates.len() && fits(candidates[high - 1])? {
+            while high <= candidates.len() && fits(candidates.at(high - 1))? {
                 low = high;
                 if high == candidates.len() {
                     break;
@@ -174,7 +259,7 @@ fn measured_wrap(
             }
             while low + 1 < high {
                 let mid = (low + high) / 2;
-                if fits(candidates[mid - 1])? {
+                if fits(candidates.at(mid - 1))? {
                     low = mid;
                 } else {
                     high = mid;
@@ -185,15 +270,16 @@ fn measured_wrap(
         let first_word =
             opportunities.partition_point(|&ix| ix <= start || (start == 0 && ix <= indent));
         let words = &opportunities[first_word..];
-        let end = if let Some(word_count) = fitting(words, Some(word_probe_end))
+        let end = if let Some(word_count) =
+            fitting(WrapOffsets::Indexed(words), Some(word_probe_end))
             && word_count > 0
         {
             words[word_count - 1]
         } else {
             // An oversized word retains the original complete-grapheme fallback. At least one
             // grapheme is consumed even when it is wider than the available viewport.
-            let count = fitting(&ends[first..], None).unwrap();
-            let fitting_end = ends[first + count.max(1) - 1];
+            let count = fitting(remaining, None).unwrap();
+            let fitting_end = remaining.at(count.max(1) - 1);
             if fitting_end == text.len() {
                 break;
             }
@@ -210,7 +296,7 @@ fn measured_wrap(
             ix: end,
             next_indent: indent as u32,
         });
-        first = ends.partition_point(|&ix| ix <= end);
+        first = ends.through(end);
         start = end;
     }
     MeasuredWrap {

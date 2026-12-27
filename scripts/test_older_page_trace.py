@@ -43,6 +43,36 @@ class OlderPageTraceTests(unittest.TestCase):
             'PROTEUS_HISTORY {"start":100,"rows":200}',
         ]), [])
 
+    def test_a_reused_startup_reply_has_no_wheel_dispatch_or_worker_phases(self):
+        self.assertEqual(summarize([
+            record(0, "core", "startup_applied", 50),
+            record(1, "core", "dispatch", 4),
+            record(0, "core", "viewport", 60),
+            record(1, "core", "worker", 7),
+        ])[0], {
+            "attempt": 0, "source": "core", "origin": "startup_prefetch",
+            "wheel_to_dispatch_ms": None, "dispatch_to_worker_ms": None,
+            "worker_to_reply_ms": None, "reply_to_applied_ms": None,
+            "wheel_to_applied_ms": 50, "applied_to_viewport_ms": 10,
+            "wheel_to_viewport_ms": 60,
+        })
+        self.assertIsNone(summarize([
+            record(0, "core", "startup_applied", 50),
+        ])[0]["wheel_to_viewport_ms"])
+
+    def test_a_reused_startup_trace_cannot_be_mixed_with_an_ordinary_request(self):
+        for extra in [
+            record(0, "core", "dispatch", 55),
+            record(0, "core", "applied", 55),
+            record(0, "core", "startup_applied", 55),
+            record(0, "codex", "viewport", 55),
+            record(0, "core", "viewport", 45),
+        ]:
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "line 2"):
+                summarize([record(0, "core", "startup_applied", 50), extra])
+        with self.assertRaisesRegex(ValueError, "line 1"):
+            summarize([record(0, "codex", "startup_applied", 50)])
+
     def test_invalid_clocks_and_stage_reuse_are_rejected(self):
         for extra in [
             record(0, "core", "worker", 1),

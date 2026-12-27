@@ -16,29 +16,32 @@ pub(super) struct Change {
 impl Change {
     pub(super) fn new(
         old_range: impl Into<Selection>,
-        old_text: &str,
+        old_text: impl Into<String>,
         new_range: impl Into<Selection>,
         new_text: &str,
     ) -> Self {
         Self {
             token_delta: None,
             old_range: old_range.into(),
-            old_text: old_text.to_string(),
+            old_text: old_text.into(),
             new_range: new_range.into(),
             new_text: new_text.to_string(),
         }
     }
+}
 
-    /// The same change as it would read after `delta` bytes were inserted
-    /// (positive) or removed (negative) ahead of it.
-    pub(super) fn shifted(&self, delta: isize) -> Self {
-        let shift = |offset: usize| (offset as isize + delta).max(0) as usize;
-        Self {
-            token_delta: self.token_delta.clone(),
-            old_range: (shift(self.old_range.start)..shift(self.old_range.end)).into(),
-            old_text: self.old_text.clone(),
-            new_range: (shift(self.new_range.start)..shift(self.new_range.end)).into(),
-            new_text: self.new_text.clone(),
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_the_existing_removed_text_allocation() {
+        let removed = "Строка с данными 🦀\r\n".repeat(4096);
+        let bytes = removed.as_ptr();
+        let end = removed.len();
+        let change = Change::new(0..end, removed, 0..0, "");
+        assert_eq!(change.old_text.as_ptr(), bytes);
+        assert_eq!(change.old_range.end, end);
+        assert!(change.new_text.is_empty());
     }
 }

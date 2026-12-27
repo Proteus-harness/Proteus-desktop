@@ -65,6 +65,91 @@ fn key(conversation: &ChatKey) -> String {
     conversation.tab_id()
 }
 
+static UNMARKED: std::sync::LazyLock<SessionMark> = std::sync::LazyLock::new(SessionMark::default);
+
+enum LayoutMarks<'a> {
+    Unmarked,
+    Compact {
+        slots: Vec<u8>,
+        dictionary: Vec<&'a SessionMark>,
+    },
+    Dense(Vec<&'a SessionMark>),
+}
+
+impl<'a> LayoutMarks<'a> {
+    fn for_catalog(
+        stored: &'a BTreeMap<String, SessionMark>,
+        sessions: &[ConversationSummary],
+    ) -> (Self, bool) {
+        if stored.is_empty() {
+            return (Self::Unmarked, false);
+        }
+        let mut manually_ordered = false;
+        let unmarked = &*UNMARKED;
+        let mut id = String::new();
+        let mut lookup = |summary: &ConversationSummary| {
+            summary.key.with_tab_id_parts(|prefix, value| {
+                id.clear();
+                id.reserve(prefix.len() + value.len());
+                id.push_str(prefix);
+                id.push_str(value);
+            });
+            let mark = stored.get(id.as_str());
+            manually_ordered |= mark.is_some_and(|mark| mark.order.is_some());
+            mark
+        };
+        // Keep one small ordinal per row when there are few distinct marks.
+        // A duplicate catalog row takes the same ordinal, not another pointer.
+        if stored.len() <= 8 && sessions.len() >= 256 {
+            let dictionary = std::iter::once(unmarked)
+                .chain(stored.values())
+                .collect::<Vec<_>>();
+            let slots =
+                if let Some((key, mark)) = stored.first_key_value().filter(|_| stored.len() == 1) {
+                    // A single saved title, archive or pin needs no joined ID.
+                    sessions
+                        .iter()
+                        .map(|summary| {
+                            let same = summary.key.with_tab_id_parts(|prefix, payload| {
+                                key.strip_prefix(prefix) == Some(payload)
+                            });
+                            manually_ordered |= same && mark.order.is_some();
+                            u8::from(same)
+                        })
+                        .collect()
+                } else {
+                    sessions
+                        .iter()
+                        .map(|summary| {
+                            lookup(summary).map_or(0, |mark| {
+                                1 + dictionary[1..]
+                                    .iter()
+                                    .position(|&entry| std::ptr::eq(entry, mark))
+                                    .expect("the layout dictionary contains all stored marks")
+                                    as u8
+                            })
+                        })
+                        .collect()
+                };
+            (Self::Compact { slots, dictionary }, manually_ordered)
+        } else {
+            let marks = sessions
+                .iter()
+                .map(|summary| lookup(summary).unwrap_or(unmarked))
+                .collect();
+            (Self::Dense(marks), manually_ordered)
+        }
+    }
+
+    fn at(&self, row: usize, unmarked: &'a SessionMark) -> &'a SessionMark {
+        match self {
+            Self::Unmarked => unmarked,
+            Self::Compact { slots, dictionary } => dictionary[usize::from(slots[row])],
+            Self::Dense(marks) => marks[row],
+        }
+    }
+}
+
 impl SessionMarks {
     pub fn get_ref(&self, dir: &ChatKey) -> Option<&SessionMark> {
         self.0.get(&key(dir))
@@ -205,39 +290,20 @@ impl SessionMarks {
         self.arrange_with_limits(sessions, view, |_| usize::MAX)
     }
 
-    /// A folded project needs only a prefix and the active branch. Still count
-    /// every root and include hidden descendants in the project's latest date.
-    pub fn arrange_with_limits<'a>(
+    /// An open project may need only a prefix and the active branch; a
+    /// closed one (None) needs only its heading. Still count every root
+    /// and include hidden descendants in the project's latest date.
+    pub fn arrange_with_limits<'a, Limit: Into<Option<usize>>>(
         &'a self,
         sessions: &'a [ConversationSummary],
         view: &View,
-        root_limit: impl Fn(&Path) -> usize,
+        root_limit: impl Fn(&Path) -> Limit,
     ) -> Listing<'a> {
         let search = view.search.trim().to_lowercase();
-        let mut manually_ordered = false;
         let searching = !search.is_empty();
-        static UNMARKED: std::sync::LazyLock<SessionMark> =
-            std::sync::LazyLock::new(SessionMark::default);
+        let (marks, manually_ordered) = LayoutMarks::for_catalog(&self.0, sessions);
         let unmarked = &*UNMARKED;
-        // An unmarked catalog needs no per-session mark index.
-        let marks: Option<Vec<_>> = (!self.0.is_empty()).then(|| {
-            let mut id = String::new();
-            sessions
-                .iter()
-                .map(|summary| {
-                    summary.key.with_tab_id_parts(|prefix, value| {
-                        id.clear();
-                        id.reserve(prefix.len() + value.len());
-                        id.push_str(prefix);
-                        id.push_str(value);
-                    });
-                    let mark = self.0.get(id.as_str()).unwrap_or(unmarked);
-                    manually_ordered |= mark.order.is_some();
-                    mark
-                })
-                .collect()
-        });
-        let mark_at = |index: usize| marks.as_ref().map_or(unmarked, |marks| marks[index]);
+        let mark_at = |row| marks.at(row, unmarked);
         let mut archived_count = 0;
         let mut folded = String::new();
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -264,30 +330,7 @@ impl SessionMarks {
         if searching && !included.contains(&Inclusion::Direct) {
             return Listing::default();
         }
-        // A flat catalog never consults parent IDs or child adjacency.
-        let parents = if sessions.iter().any(|summary| summary.parent.is_some()) {
-            let by_id: HashMap<_, _> = sessions
-                .iter()
-                .enumerate()
-                .map(|(i, summary)| (&summary.key, i))
-                .collect();
-            let mut parents: Vec<_> = sessions
-                .iter()
-                .enumerate()
-                .map(|(i, summary)| {
-                    let parent = *by_id.get(summary.parent.as_ref()?)?;
-                    // An explicit pin is its own root; archive never drags other
-                    // sessions with it. Cross-folder children stay with their parent.
-                    let mark = mark_at(i);
-                    (parent != i && !mark.pinned && mark.archived == mark_at(parent).archived)
-                        .then_some(parent)
-                })
-                .collect();
-            break_cycles(&mut parents);
-            parents
-        } else {
-            Vec::new()
-        };
+        let (parents, sparse) = resolve_parents(sessions, mark_at);
         let parent_at = |row: usize| parents.get(row).copied().flatten();
         // Searching a child reveals its ancestry without loading transcripts
         // or including unrelated siblings.
@@ -327,10 +370,10 @@ impl SessionMarks {
         // Search ancestry is settled. Reuse the parent slots as sibling
         // links, writing only indices whose parent was already consumed.
         let mut next_sibling = parents;
-        let mut children = vec![(0, 0, 0); next_sibling.len()];
-        // Only trees need to remember roots while linking children. For
-        // flat catalogs walk the visible indices directly in discovery order.
-        let mut roots = Vec::new();
+        let mut children = Children::new(next_sibling.len(), sparse);
+        // Record roots in the reused slot instead of keeping another vector
+        // that is almost as large as a mostly flat catalog.
+        const ROOT: usize = usize::MAX;
         for i in 0..next_sibling.len() {
             if included[i] == Inclusion::Hidden {
                 continue;
@@ -338,7 +381,7 @@ impl SessionMarks {
             let parent = next_sibling[i];
             match parent.filter(|parent| included[*parent] != Inclusion::Hidden) {
                 Some(parent) => {
-                    let (first, last, len) = &mut children[parent];
+                    let (first, last, len) = children.entry(parent);
                     if *len == 0 {
                         *first = i;
                     } else {
@@ -348,7 +391,7 @@ impl SessionMarks {
                     *len += 1;
                     next_sibling[i] = None;
                 }
-                None => roots.push(i),
+                None => next_sibling[i] = Some(ROOT),
             }
         }
         let make_row = |index: usize| Row {
@@ -357,7 +400,7 @@ impl SessionMarks {
             mark: mark_at(index),
             direct_match: included[index] == Inclusion::Direct,
             on_active_path: view.active == Some(&sessions[index].key),
-            children: Vec::with_capacity(children.get(index).map_or(0, |&(_, _, len)| len)),
+            children: Vec::with_capacity(children.get(index).map_or(0, |(_, _, len)| len)),
         };
         let mut listing = Listing {
             archived_count,
@@ -366,14 +409,12 @@ impl SessionMarks {
         // Keep the Vec in first-seen order: equal activity dates must stay stable.
         let mut project_indices = HashMap::new();
         let mut pending = Vec::new();
-        let flat_len = if next_sibling.is_empty() {
-            sessions.len()
-        } else {
-            0
-        };
-        let flat = (0..flat_len).filter(|&i| included[i] != Inclusion::Hidden);
+        let roots = (0..sessions.len()).filter(|&i| {
+            included[i] != Inclusion::Hidden
+                && (next_sibling.is_empty() || next_sibling[i] == Some(ROOT))
+        });
         let mut scan = Vec::new();
-        for root in roots.into_iter().chain(flat) {
+        for root in roots {
             let mark = mark_at(root);
             let project = if mark.archived || mark.pinned {
                 None
@@ -391,18 +432,23 @@ impl SessionMarks {
                             latest: 0,
                             root_count: 0,
                             // A later row may sort ahead of the current prefix.
-                            limit: if manually_ordered || searching {
-                                usize::MAX
-                            } else {
-                                root_limit(path)
-                            },
+                            limit: root_limit(path).into().map(|limit| {
+                                if manually_ordered || searching {
+                                    usize::MAX
+                                } else {
+                                    limit
+                                }
+                            }),
                         });
                         index
                     })
                 };
                 let project = &mut listing.projects[index];
                 project.root_count += 1;
-                if project.root_count > project.limit && active_root != Some(root) {
+                if project
+                    .limit
+                    .is_none_or(|limit| project.root_count > limit && active_root != Some(root))
+                {
                     // An omitted family still contributes to project recency,
                     // but cannot change row order or the current selection.
                     project.latest = project.latest.max(subtree_latest(
@@ -421,12 +467,12 @@ impl SessionMarks {
             let mut row = make_row(root);
             let mut latest = 0;
             loop {
-                let child = children.get(row.index).and_then(|&(first, _, len)| {
-                    match row.children.last() {
-                        Some(previous) => next_sibling[previous.index],
-                        None => (len != 0).then_some(first),
-                    }
-                });
+                let child = match row.children.last() {
+                    Some(previous) => next_sibling[previous.index],
+                    None => children
+                        .get(row.index)
+                        .and_then(|(first, _, len)| (len != 0).then_some(first)),
+                };
                 if let Some(child) = child {
                     pending.push(row);
                     row = make_row(child);
@@ -462,11 +508,114 @@ impl SessionMarks {
     }
 }
 
+/// Resolve the last matching row for each exact driver key. Most chats have
+/// no parent; a few stored branches don't need an index of every root.
+fn resolve_parents<'a>(
+    sessions: &[ConversationSummary],
+    mark_at: impl Fn(usize) -> &'a SessionMark,
+) -> (Vec<Option<usize>>, bool) {
+    let missing = sessions.len();
+    let with_parents = || {
+        sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| Some((index, row.parent.as_ref()?)))
+    };
+    // Inspect only a bounded number of references before deciding to use
+    // the dense path; long all-child catalogs keep one full index.
+    let limit = 32.min(sessions.len() / 8);
+    let requested: Vec<_> = with_parents().take(limit + 1).collect();
+    if requested.is_empty() {
+        return (Vec::new(), true);
+    }
+    let sparse = requested.len() <= limit;
+    let mut parents = Vec::new();
+    let mut set_parent = |i, parent| {
+        let mark = mark_at(i);
+        // An explicit pin is its own root; archive never drags other
+        // sessions with it. Cross-folder children stay with their parent.
+        if parent != missing
+            && parent != i
+            && !mark.pinned
+            && mark.archived == mark_at(parent).archived
+        {
+            if parents.is_empty() {
+                parents.resize(sessions.len(), None);
+            }
+            parents[i] = Some(parent);
+        }
+    };
+    if sparse {
+        let mut by_id: HashMap<_, _> = requested.iter().map(|&(_, key)| (key, missing)).collect();
+        let mut unresolved = by_id.len();
+        for (index, row) in sessions.iter().enumerate().rev() {
+            if let Some(position) = by_id.get_mut(&row.key)
+                && *position == missing
+            {
+                *position = index;
+                unresolved -= 1;
+                if unresolved == 0 {
+                    break;
+                }
+            }
+        }
+        for (i, key) in requested {
+            set_parent(i, by_id[key]);
+        }
+    } else {
+        let by_id: HashMap<_, _> = sessions
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (&row.key, i))
+            .collect();
+        for (i, key) in with_parents() {
+            if let Some(&parent) = by_id.get(key) {
+                set_parent(i, parent);
+            }
+        }
+    }
+    if !parents.is_empty() {
+        break_cycles(&mut parents);
+    }
+    (parents, sparse)
+}
+
+type Siblings = (usize, usize, usize);
+
+enum Children {
+    Dense(Vec<Siblings>),
+    Sparse(HashMap<usize, Siblings>),
+}
+
+impl Children {
+    fn new(rows: usize, sparse: bool) -> Self {
+        if rows != 0 && sparse {
+            Self::Sparse(HashMap::new())
+        } else {
+            Self::Dense(vec![(0, 0, 0); rows])
+        }
+    }
+
+    fn entry(&mut self, parent: usize) -> &mut Siblings {
+        match self {
+            Self::Dense(children) => &mut children[parent],
+            Self::Sparse(children) => children.entry(parent).or_default(),
+        }
+    }
+
+    fn get(&self, parent: usize) -> Option<Siblings> {
+        match self {
+            Self::Dense(children) => children.get(parent).copied(),
+            Self::Sparse(children) => children.get(&parent).copied(),
+        }
+    }
+}
+
 /// Read recency without allocating rows. Only deferred siblings use the stack.
 fn subtree_latest(
     root: usize,
     sessions: &[ConversationSummary],
-    children: &[(usize, usize, usize)],
+    children: &Children,
     siblings: &[Option<usize>],
     pending: &mut Vec<usize>,
 ) -> u64 {
@@ -474,9 +623,10 @@ fn subtree_latest(
     let mut row = root;
     loop {
         latest = latest.max(sessions[row].updated_at_ms.unwrap_or(0));
-        // A root whose parent is hidden can still have its old parent slot.
+        // Only descendant slots hold sibling indices; the root sentinel
+        // cannot escape this subtree.
         let sibling = (row != root).then(|| siblings[row]).flatten();
-        if let Some(&(first, _, len)) = children.get(row)
+        if let Some((first, _, len)) = children.get(row)
             && len != 0
         {
             pending.extend(sibling);
@@ -641,7 +791,7 @@ pub struct Project<'a> {
     pub rows: Vec<Row<'a>>,
     /// Includes roots left out of a folded project's rows.
     pub root_count: usize,
-    limit: usize,
+    limit: Option<usize>,
     /// Latest activity among this project's included roots and descendants.
     latest: u64,
 }
@@ -769,6 +919,83 @@ mod tests {
     }
 
     #[test]
+    fn compact_catalog_marks_keep_exact_persisted_identity_and_pins() {
+        let mut catalog: Vec<_> = (0..300)
+            .map(|row| summary(&format!("/unknown/{row}")))
+            .collect();
+        let plain = key("/s/one");
+        let spelling = key("/s//one");
+        let driver = ChatKey::Codex("/s/one".into());
+        catalog[2].key = plain.clone();
+        catalog[14].key = spelling.clone();
+        catalog[32].key = driver.clone();
+        catalog[299].key = spelling.clone();
+        let mut marks = SessionMarks::default();
+        marks.rename(&plain, "Native");
+        marks.rename(&spelling, "Spelling");
+        marks.set_archived(&spelling, true);
+        marks.rename(&driver, "External");
+        marks.set_pinned(&driver, true);
+        marks.change(&key("/unavailable"), |mark| mark.order = Some(0));
+        let (index, ordered) = super::LayoutMarks::for_catalog(&marks.0, &catalog);
+        assert!(matches!(index, super::LayoutMarks::Compact { .. }));
+        assert!(
+            !ordered,
+            "a missing saved rank must not disable the folded limit"
+        );
+        for (row, session) in catalog.iter().enumerate() {
+            assert_eq!(index.at(row, &super::UNMARKED), &marks.get(&session.key));
+        }
+        let visible = marks.arrange_with_limits(&catalog, &view(false, ""), |_| 5);
+        assert_eq!(dirs(&visible.pinned), [driver.clone()]);
+        assert_eq!(visible.archived_count, 2);
+        assert_eq!(visible.projects[0].root_count, 297);
+        assert_eq!(visible.projects[0].rows.len(), 5);
+        let search = marks.arrange_with_limits(&catalog, &view(false, "spelling"), |_| 5);
+        assert_eq!(search.archived_count, 2);
+        assert_eq!(
+            search
+                .archived
+                .iter()
+                .map(|row| row.index)
+                .collect::<Vec<_>>(),
+            [14, 299]
+        );
+        assert!(search.pinned.is_empty() && search.projects.is_empty());
+        assert!(
+            marks
+                .arrange_with_limits(&catalog, &view(false, "external"), |_| 5)
+                .pinned[0]
+                .mark
+                .pinned
+        );
+    }
+
+    #[test]
+    fn duplicate_rows_share_mark_ordinals_without_losing_any_marks() {
+        let mut catalog: Vec<_> = (0..300)
+            .map(|row| summary(&format!("/other/{row}")))
+            .collect();
+        let first = key("/duplicate");
+        let last = ChatKey::Codex("opaque:id".into());
+        let mut marks = SessionMarks::default();
+        marks.rename(&first, "First");
+        marks.set_pinned(&first, true);
+        marks.rename(&last, "Last");
+        marks.change(&last, |mark| mark.order = Some(2));
+        for row in [2, 11, 43].into_iter().chain(111..192) {
+            catalog[row].key = first.clone();
+        }
+        catalog[299].key = last;
+        let (index, ordered) = super::LayoutMarks::for_catalog(&marks.0, &catalog);
+        assert!(matches!(index, super::LayoutMarks::Compact { .. }));
+        assert!(ordered);
+        for (row, session) in catalog.iter().enumerate() {
+            assert_eq!(index.at(row, &super::UNMARKED), &marks.get(&session.key));
+        }
+    }
+
+    #[test]
     fn pinned_first_and_archive_hidden() {
         let sessions = [
             summary("/s/a"),
@@ -837,6 +1064,60 @@ mod tests {
         let manual = marks.arrange_with_limits(&sessions, &v, limit);
         assert_eq!(manual.projects[0].rows[0].summary.key, key("/3"));
         assert_eq!(shown(&manual), shown(&marks.arrange(&sessions, &v)));
+    }
+
+    #[test]
+    fn closed_project_keeps_its_heading_without_building_even_the_active_branch() {
+        let mut rows = [
+            changed("/parent", "/closed", Some(1), Some("earlier")),
+            changed("/child", "/child-workspace", Some(40), Some("MATCH")),
+            changed("/sibling", "/closed", Some(2), Some("match again")),
+            changed("/show", "/open", Some(20), Some("match in open")),
+            changed("/pinned", "/closed", Some(8), Some("match pinned")),
+            changed("/archived", "/closed", Some(80), Some("match archived")),
+        ];
+        rows[1].parent = Some(rows[0].key.clone());
+        let mut marks = SessionMarks::default();
+        marks.set_pinned(&rows[4].key, true);
+        marks.set_archived(&rows[5].key, true);
+        marks.reorder(&rows, &rows[2].key, &rows[0].key, false);
+
+        for search in ["", "mAtCh"] {
+            let v = View {
+                archived: true,
+                search,
+                active: Some(&rows[1].key),
+            };
+            let complete = marks.arrange(&rows, &v);
+            let closed = marks.arrange_with_limits(&rows, &v, |path| {
+                (path != Path::new("/closed")).then_some(5)
+            });
+            let heads = |list: &super::Listing<'_>| {
+                list.projects
+                    .iter()
+                    .map(|p| (p.path.to_path_buf(), p.latest, p.root_count))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(heads(&closed), heads(&complete));
+            assert_eq!(closed.projects[0].path, Path::new("/closed"));
+            assert_eq!(closed.projects[0].latest, 40);
+            assert_eq!(closed.projects[0].root_count, 2);
+            assert!(closed.projects[0].rows.is_empty());
+            assert_eq!(
+                dirs(&closed.projects[1].rows),
+                dirs(&complete.projects[1].rows)
+            );
+            assert_eq!(dirs(&closed.pinned), dirs(&complete.pinned));
+            assert_eq!(dirs(&closed.archived), dirs(&complete.archived));
+            assert_eq!(closed.archived_count, complete.archived_count);
+            assert!(
+                complete.projects[0]
+                    .rows
+                    .iter()
+                    .any(|row| row.on_active_path),
+                "reopening exposes the active branch again"
+            );
+        }
     }
 
     #[test]
@@ -1281,6 +1562,129 @@ mod tests {
         let json = serde_json::to_value(&marks).unwrap();
         assert!(json.get("chat:/s/shared").is_some());
         assert!(json.get("codex:/s/shared").is_some());
+    }
+
+    #[test]
+    fn sparse_catalog_branches_choose_last_matching_driver_and_keep_ancestry() {
+        let mut rows: Vec<_> = (0..128)
+            .map(|i| changed(&format!("/s/{i}"), "/w", Some(i as u64), None))
+            .collect();
+        let same = rows[0].key.clone();
+        rows[120].key = same.clone();
+        rows[121].key = ChatKey::Codex("/s/0".into());
+        rows[1].parent = Some(same.clone());
+        rows[2].parent = Some(rows[1].key.clone());
+        rows[2].preview = Some("needle".into());
+        rows[3].parent = Some(same.clone());
+        rows[4].parent = Some(same.clone());
+        rows[5].parent = Some(ChatKey::Codex("/s/0".into()));
+        rows[6].parent = Some(key("/missing"));
+        rows[7].parent = Some(rows[8].key.clone());
+        rows[8].parent = Some(rows[7].key.clone());
+        let mut marks = SessionMarks::default();
+        marks.set_archived(&rows[3].key, true);
+        marks.set_pinned(&rows[4].key, true);
+        let blank = super::SessionMark::default();
+        let (parents, sparse) =
+            super::resolve_parents(&rows, |i| marks.get_ref(&rows[i].key).unwrap_or(&blank));
+        assert!(sparse);
+        assert_eq!(
+            &parents[..9],
+            &[
+                None,
+                Some(120),
+                Some(1),
+                None,
+                None,
+                Some(121),
+                None,
+                None,
+                Some(7)
+            ]
+        );
+        let found = marks.arrange(&rows, &view(false, "needle"));
+        let root = &found.projects[0].rows[0];
+        assert_eq!((root.index, root.direct_match), (120, false));
+        assert_eq!(
+            (root.children[0].index, root.children[0].direct_match),
+            (1, false)
+        );
+        assert_eq!(
+            (
+                root.children[0].children[0].index,
+                root.children[0].children[0].direct_match
+            ),
+            (2, true)
+        );
+        let active = View {
+            active: Some(&rows[2].key),
+            ..view(false, "")
+        };
+        let folded = marks.arrange_with_limits(&rows, &active, |_| 1);
+        assert_eq!(folded.pinned[0].index, 4);
+        assert_eq!(folded.archived_count, 1);
+        assert_eq!(
+            folded.projects[0]
+                .rows
+                .iter()
+                .map(|row| row.index)
+                .collect::<Vec<_>>(),
+            [0, 120]
+        );
+        assert!(folded.projects[0].rows[1].on_active_path);
+
+        // Extra unresolved references can switch the strategy without
+        // changing the row order, ancestry or archive/pin decisions.
+        for row in &mut rows[9..40] {
+            row.parent = Some(key("/also-missing"));
+        }
+        let (dense, sparse) =
+            super::resolve_parents(&rows, |i| marks.get_ref(&rows[i].key).unwrap_or(&blank));
+        assert!(!sparse);
+        assert_eq!(dense, parents);
+        let after = marks.arrange_with_limits(
+            &rows,
+            &View {
+                active: Some(&rows[2].key),
+                ..view(false, "")
+            },
+            |_| 1,
+        );
+        assert_eq!(
+            after.projects[0]
+                .rows
+                .iter()
+                .map(|row| row.index)
+                .collect::<Vec<_>>(),
+            [0, 120]
+        );
+        assert!(after.projects[0].rows[1].on_active_path);
+    }
+
+    #[test]
+    fn unresolved_and_policy_excluded_edges_need_no_adjacency() {
+        let mut rows: Vec<_> = (0..64)
+            .map(|index| summary(&format!("/s/{index}")))
+            .collect();
+        rows[1].parent = Some(rows[0].key.clone());
+        rows[2].parent = Some(key("/missing"));
+        rows[3].parent = Some(rows[3].key.clone());
+        let mut marks = SessionMarks::default();
+        marks.set_pinned(&rows[1].key, true);
+        let blank = super::SessionMark::default();
+        let (parents, sparse) =
+            super::resolve_parents(&rows, |i| marks.get_ref(&rows[i].key).unwrap_or(&blank));
+        assert!(sparse);
+        assert!(parents.is_empty());
+        let shown = marks.arrange(&rows, &view(false, ""));
+        assert_eq!(shown.pinned[0].index, 1);
+        assert_eq!(shown.projects[0].root_count, 63);
+        assert!(
+            shown.projects[0]
+                .rows
+                .iter()
+                .all(|row| row.children.is_empty())
+        );
     }
 
     #[test]

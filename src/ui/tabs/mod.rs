@@ -5,6 +5,7 @@
 
 mod arrange;
 mod bar;
+mod catalog;
 mod controls;
 mod document;
 mod drop;

@@ -306,12 +306,7 @@ impl Session {
             || self.pending.as_ref().is_some_and(|pending| {
                 !pending.approvals.is_empty() || !pending.user_inputs.is_empty()
             });
-        let tools_running = self.transcript.entries().iter().any(|entry| {
-            entry
-                .tool
-                .as_ref()
-                .is_some_and(|tool| super::tool_row::is_running(&tool.status))
-        });
+        let tools_running = self.transcript.latest_running_tool().is_some();
         !tools_running && self.feedback.thinking(&self.execution, waiting)
     }
 
@@ -344,10 +339,7 @@ impl Session {
             return None;
         }
         let entries = self.transcript.entries();
-        let tool = entries.iter().rev().find_map(|entry| {
-            let tool = entry.tool.as_ref()?;
-            super::tool_row::is_running(&tool.status).then_some((entry.key, tool))
-        });
+        let tool = self.transcript.latest_running_tool();
         let streaming = entries
             .last()
             .filter(|row| row.streaming && !row.text.is_empty());

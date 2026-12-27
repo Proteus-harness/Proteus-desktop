@@ -61,6 +61,7 @@ impl<F: Fn(&mut App) -> Option<String> + 'static> RenderOnce for CopyButton<F> {
             button
                 .quiet(cx)
                 .xsmall()
+                .accessibility_label(self.hint)
                 .icon(if copied {
                     IconName::Check
                 } else {

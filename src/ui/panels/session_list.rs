@@ -680,7 +680,8 @@ mod tests {
                     preview: Some(name.into()),
                     activity: None,
                 })
-                .collect();
+                .collect::<Vec<_>>()
+                .into();
                 let filter = workspace.session_list.filter.focus_handle(cx);
                 filter.focus(window, cx);
                 workspace.session_list.search = "needle".into();

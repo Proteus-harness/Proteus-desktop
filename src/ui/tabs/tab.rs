@@ -8,6 +8,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::catalog::CatalogLabels;
 use super::document::Target as DocumentTarget;
 use super::menu::TabMenu;
 use super::strip_tab::{MAX_WIDTH, SURFACE_HEIGHT, StripTab, TabState};
@@ -89,14 +90,21 @@ struct TabLabel {
 impl Workspace {
     #[cfg(test)]
     pub(in crate::ui) fn test_tab_title(&self, id: &str, cx: &App) -> SharedString {
-        self.tab_label(id, None, cx).title
+        self.tab_label(id, None, &CatalogLabels::direct(&self.sessions), cx)
+            .title
     }
 
     fn chat_state(&self, id: &str, cx: &App) -> Option<ChatState> {
         Some(self.chats.get(id)?.view.read(cx).session.state())
     }
 
-    fn tab_label(&self, id: &str, chat_state: Option<ChatState>, cx: &App) -> TabLabel {
+    fn tab_label(
+        &self,
+        id: &str,
+        chat_state: Option<ChatState>,
+        labels: &CatalogLabels<'_>,
+        cx: &App,
+    ) -> TabLabel {
         if let Some(key) = tabs::chat_key(id) {
             let tooltip = match chat_state {
                 Some(ChatState::Busy(text) | ChatState::Trouble(text)) => Some(text.into()),
@@ -104,7 +112,9 @@ impl Workspace {
             };
             return TabLabel {
                 icon: Icon::new(Lucide::MessageSquare),
-                title: self.session_title(&key, cx).into(),
+                title: self
+                    .session_title_from(&key, cx, || labels.summary(&key))
+                    .into(),
                 tooltip,
             };
         }
@@ -162,12 +172,13 @@ impl Workspace {
         &self,
         state: TabState,
         menu: TabMenu,
+        labels: &CatalogLabels<'_>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let pane = menu.pane;
         let id = menu.id.as_str();
         let chat_state = self.chat_state(id, cx);
-        let label = self.tab_label(id, chat_state, cx);
+        let label = self.tab_label(id, chat_state, labels, cx);
         let lifted = drag::is_source(&format!("tab:{id}"), cx);
         let icon = match chat_state {
             Some(ChatState::Busy(_)) => Spinner::new().xsmall().into_any_element(),

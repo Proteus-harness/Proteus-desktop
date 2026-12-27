@@ -22,11 +22,11 @@ pub(super) enum ClipboardReject {
 }
 
 impl Budget {
-    /// Stage an image from borrowed clipboard data, without copying rejected bytes.
-    pub(super) fn copy_clipboard(
+    /// Take the owned clipboard snapshot buffer only after budget/type checks.
+    pub(super) fn take_clipboard(
         &mut self,
         name: String,
-        bytes: &[u8],
+        bytes: &mut Vec<u8>,
     ) -> Result<Source, ClipboardReject> {
         if self.slots == 0 || bytes.len() > self.bytes {
             return Err(ClipboardReject::Budget);
@@ -36,7 +36,11 @@ impl Budget {
         }
         self.slots -= 1;
         self.bytes -= bytes.len();
-        Ok(Source::Bytes(name, bytes.to_vec()))
+        let mut admitted = std::mem::take(bytes);
+        // An oversized platform allocation must not stay in the draft after
+        // only its bounded logical length has been admitted.
+        admitted.shrink_to_fit();
+        Ok(Source::Bytes(name, admitted))
     }
 }
 
@@ -203,31 +207,69 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn unsupported_clipboard_image_does_not_copy_or_preempt_the_valid_image() {
+    fn clipboard_only_moves_a_valid_image_within_budget() {
         let mut budget = Budget {
             slots: 1,
             bytes: 4 * 1024 * 1024,
         };
         let mut bmp = vec![0; budget.bytes];
         bmp[..2].copy_from_slice(b"BM");
+        let before = bmp.as_ptr();
         assert!(matches!(
-            budget.copy_clipboard("clipboard.bmp".into(), &bmp),
+            budget.take_clipboard("clipboard.bmp".into(), &mut bmp),
             Err(ClipboardReject::Unsupported(name)) if name == "clipboard.bmp"
         ));
+        assert_eq!(&bmp[..2], b"BM");
+        assert_eq!(bmp.as_ptr(), before);
         assert_eq!(budget.slots, 1);
         assert_eq!(budget.bytes, bmp.len());
 
-        let png = png(16);
+        let mut png = png(16);
+        png.shrink_to_fit();
+        let start = png.as_ptr();
+        let len = png.len();
         assert!(matches!(
-            budget.copy_clipboard("clipboard.png".into(), &png),
-            Ok(Source::Bytes(name, bytes)) if name == "clipboard.png" && bytes == png
+            budget.take_clipboard("clipboard.png".into(), &mut png),
+            Ok(Source::Bytes(name, bytes)) if name == "clipboard.png"
+                && bytes.as_ptr() == start && bytes.len() == len
+                && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         ));
+        assert_eq!(png.capacity(), 0);
         assert_eq!(budget.slots, 0);
-        assert_eq!(budget.bytes, bmp.len() - png.len());
+        assert_eq!(budget.bytes, bmp.len() - len);
         assert!(matches!(
-            budget.copy_clipboard("clipboard.png".into(), &png),
+            budget.take_clipboard("clipboard.png".into(), &mut png),
             Err(ClipboardReject::Budget)
         ));
+    }
+
+    #[test]
+    fn oversized_or_overallocated_clipboard_buffers_preserve_the_draft_bound() {
+        let mut budget = Budget {
+            slots: 2,
+            bytes: 64,
+        };
+        let mut oversized = png(65);
+        assert!(matches!(
+            budget.take_clipboard("large.png".into(), &mut oversized),
+            Err(ClipboardReject::Budget)
+        ));
+        assert_eq!(oversized.len(), 65);
+        assert_eq!(budget.bytes, 64);
+        assert_eq!(budget.slots, 2);
+
+        let mut image = Vec::with_capacity(4 * 1024 * 1024);
+        image.extend(png(64));
+        let Ok(Source::Bytes(name, new)) = budget.take_clipboard("valid.png".into(), &mut image)
+        else {
+            panic!("an admitted logical size should not be rejected");
+        };
+        assert_eq!(name, "valid.png");
+        assert_eq!(new, png(64));
+        assert_eq!(new.capacity(), 64);
+        assert_eq!(budget.bytes, 0);
+        assert_eq!(budget.slots, 1);
+        assert_eq!(image.capacity(), 0);
     }
 
     #[test]

@@ -31,6 +31,92 @@ fn check(map: &HeightMap, oracle: &[Option<(f64, bool)>]) {
 }
 
 #[test]
+fn cold_zero_batch_matches_individual_height_facts_and_inverse() {
+    for (rows, prior, excluded) in [
+        (0..64, 100., false),
+        (32..96, 41.375, false),
+        (450..512, 100.125, false),
+        (30..80, 56., true),
+    ] {
+        let base = || {
+            let mut map = HeightMap::new(512, prior);
+            map.set(170, 38.375);
+            map.set(405, 119.25);
+            if excluded {
+                map.exclude_disk(12..90);
+            }
+            if rows.start != 0 && !excluded {
+                map.set(rows.start - 1, 0.);
+            }
+            if rows.end < 512 && !excluded {
+                map.set(rows.end, 0.);
+            }
+            map
+        };
+        let mut expected = base();
+        for row in rows.clone().rev() {
+            assert!(expected.set_limited(row, 0., DEFAULT_MAX_SPANS, rows.clone()));
+        }
+        let mut candidate = base();
+        assert!(candidate.set_zero_run(rows.clone(), DEFAULT_MAX_SPANS));
+        assert_eq!(candidate.revision(), expected.revision());
+        assert!(candidate.tree.iter().eq(expected.tree.iter()));
+        assert_eq!(candidate.cold_spans(512), expected.cold_spans(512));
+        for row in 0..=512 {
+            assert_eq!(candidate.lookup(row), expected.lookup(row));
+            let pixel = expected.prefix(row);
+            assert_eq!(candidate.prefix(row).to_bits(), pixel.to_bits());
+            assert_eq!(candidate.target(pixel), expected.target(pixel));
+            assert_eq!(
+                candidate.target(pixel + 0.125),
+                expected.target(pixel + 0.125)
+            );
+        }
+        // Later measurements need not share the fast path's fixed grid.
+        // Exercise both sides of the old zero span after subsequent splits.
+        for index in 0..24 {
+            let row = (index * 89 + rows.start * 13) % 512;
+            let height = [0.1, 99.3, 32.25, 0.][index % 4];
+            assert_eq!(candidate.set(row, height), expected.set(row, height));
+            assert_eq!(candidate.revision(), expected.revision());
+            for at in 0..=512 {
+                assert_eq!(
+                    candidate.prefix(at).to_bits(),
+                    expected.prefix(at).to_bits()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cold_zero_batch_does_not_modify_partial_or_unproven_ranges() {
+    let mut map = HeightMap::new(120, 100.);
+    map.exclude_disk(40..70);
+    assert!(!map.set_zero_run(35..50, DEFAULT_MAX_SPANS));
+    assert!(!map.set_zero_run(0..20, 3));
+    map.set(60, 0.1);
+    let revision = map.revision();
+    let before = map.cold_spans(120);
+    assert!(!map.set_zero_run(0..20, DEFAULT_MAX_SPANS));
+    assert_eq!(map.revision(), revision);
+    assert_eq!(map.cold_spans(120), before);
+
+    let mut map = HeightMap::new(120, 100.);
+    map.merge_cold(
+        &[ColdSpan {
+            rows: 120,
+            pixels: 11_100.,
+            kind: 2,
+        }],
+        120,
+        4096,
+    );
+    assert!(!map.set_zero_run(30..45, DEFAULT_MAX_SPANS));
+    assert_eq!(map.estimate(30), Some(92.5));
+}
+
+#[test]
 fn sparse_updates_match_a_dense_layout_through_rebases_and_invalidations() {
     let mut map = HeightMap::with_limit(64, 100., 4096);
     let mut oracle = vec![None; 64];
@@ -660,4 +746,48 @@ fn cold_export_prefix_matches_persistent_non_unknown_wire_spans() {
     coarse.set(30, 65.);
     coarse.compact(0..0, 1);
     assert!(coarse.has_cold_export(100));
+}
+
+#[test]
+fn observation_runs_match_scalar_lookup_across_zero_and_stale_spans() {
+    let mut map = HeightMap::new(0, 44.);
+    map.tree = SumTree::from_iter(
+        (0..1400).map(|i| {
+            let rows = 1 + (i % 7);
+            let height = [0., 24.5, 262.25, 41.][i % 4];
+            let kind = [
+                Kind::Unknown,
+                Kind::Measured,
+                Kind::Measured,
+                Kind::Stale,
+                Kind::Approx,
+            ][i % 5];
+            Span {
+                rows,
+                pixels: height * rows as f64,
+                kind,
+                persistent: i % 3 != 0,
+            }
+        }),
+        (),
+    );
+    let total = map.total_rows();
+    let mut matches = map.fresh_matches();
+    let mut random = 0x99e21198_u64;
+    let shuffled = (0..20_000).map(|_| {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (random >> 16) as usize % (total + 9)
+    });
+    for row in (0..total)
+        .chain((0..total).rev())
+        .chain(shuffled)
+        .chain([usize::MAX, 0])
+    {
+        for height in [0., 24.5, 262.25, 41., f64::NAN] {
+            assert_eq!(
+                matches(row, height),
+                map.lookup(row) == Some((height, true))
+            );
+        }
+    }
 }

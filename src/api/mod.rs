@@ -16,8 +16,8 @@ use proteus_contracts::app_protocol::http::{
 };
 use proteus_contracts::app_protocol::settings::SessionSettingUpdate;
 use proteus_contracts::app_protocol::{
-    AppBootstrap, AppContextUsageSnapshot, AppServerEvent, AppSessionSummary, AppTranscriptTurns,
-    StdioOutput,
+    AppBootstrap, AppContextUsageSnapshot, AppServerEvent, AppSessionSnapshot, AppSessionSummary,
+    AppTranscriptTurns, StdioOutput,
 };
 use proteus_contracts::contracts::{ApprovalCacheScope, UserInputResponse};
 use proteus_contracts::domain::MessageId;
@@ -880,7 +880,36 @@ impl EventStream {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotOutput<'a> {
+    #[serde(rename = "type")]
+    _kind: &'a str,
+    event: SnapshotEvent<'a>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotEvent<'a> {
+    #[serde(rename = "type")]
+    _kind: &'a str,
+    snapshot: Box<AppSessionSnapshot>,
+}
+
 fn parse_output(data: &str) -> Result<Box<AppServerEvent>> {
+    // Core's minified snapshot has these two tags first. Decode its typed
+    // body directly rather than stage the entire history in Serde's tagged
+    // enum buffers. Other ordering, extra fields, and diagnostics use the
+    // original decoder. The complete object still goes through Serde.
+    if data
+        .trim_ascii_start()
+        .starts_with(r#"{"type":"event","event":{"type":"session_snapshot","#)
+        && let Ok(output) = serde_json::from_str::<SnapshotOutput<'_>>(data)
+    {
+        return Ok(Box::new(AppServerEvent::SessionSnapshot {
+            snapshot: output.event.snapshot,
+        }));
+    }
     match serde_json::from_str::<StdioOutput>(data)? {
         StdioOutput::Event { event } => Ok(event),
         StdioOutput::Response {

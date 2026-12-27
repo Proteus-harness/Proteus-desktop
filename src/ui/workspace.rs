@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
-use crate::conversations::ConversationSummary;
+use crate::conversations::CatalogRows;
 use anyhow::Result;
 use gpui_kit::*;
 
@@ -107,7 +107,7 @@ pub struct Workspace {
     pub(super) spaces: ChatSpaces,
     parked_spaces: HashMap<Option<String>, spaces::SpaceViews>,
     pub(super) windows: WindowGroup,
-    pub(super) sessions: Vec<ConversationSummary>,
+    pub(super) sessions: CatalogRows,
     /// Prevent duplicate deletes and cancel opens until the driver acknowledges them.
     pub(super) deleting_sessions: super::chats::PendingDeletes,
     /// Catalog responses from before a delete may not resurrect its row.
@@ -347,7 +347,7 @@ impl Workspace {
             spaces,
             parked_spaces: HashMap::new(),
             windows,
-            sessions: Vec::new(),
+            sessions: CatalogRows::default(),
             deleting_sessions: Default::default(),
             session_catalog_epoch: 0,
             session_projects: HashMap::new(),
@@ -411,7 +411,7 @@ impl Workspace {
                     self.windows.set_codex(service, cx);
                 }
                 self.startup_streams = boot.streams;
-                self.sessions = Vec::new();
+                self.sessions = CatalogRows::default();
                 self.session_projects = boot.projects;
                 self.sessions_arrived = None;
                 self.status = Status::Ready;

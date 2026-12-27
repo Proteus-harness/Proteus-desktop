@@ -80,7 +80,7 @@ impl ParsedDocument {
     pub(super) fn text(&self) -> String {
         let mut text = String::new();
         for block in self.blocks.iter() {
-            text.push_str(&block.text());
+            block.append_text(&mut text);
         }
         text
     }
@@ -147,19 +147,21 @@ impl ParsedDocument {
         if format == SelectionFormat::Plain {
             let mut text = String::new();
             for (ix, block) in self.blocks.iter().enumerate().take(last + 1).skip(first) {
-                let selected = block.selected_text(format);
                 let is_virtual_endpoint = requested_blocks
                     .as_ref()
                     .is_some_and(|blocks| ix == *blocks.start() || ix == *blocks.end());
                 if requested_blocks.is_some() && !is_virtual_endpoint {
-                    text.push_str(&block.text());
-                } else if !selected.is_empty() {
+                    block.append_text(&mut text);
+                    continue;
+                }
+                let selected = block.selected_text(format);
+                if !selected.is_empty() {
                     text.push_str(&selected);
                 } else if !painted[ix] {
                     // Never painted, so it cannot report a selection of its own
                     // even though the span covers it. A painted block that came
                     // up empty really has nothing selected, and stays empty.
-                    text.push_str(&block.text());
+                    block.append_text(&mut text);
                 }
             }
             return text;

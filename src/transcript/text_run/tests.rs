@@ -32,7 +32,7 @@ fn fixture(base: Option<&str>) -> Transcript {
     transcript.reset(rows);
     transcript.entries[0].time = Some(7);
     if base.is_some() {
-        transcript.entries[1].streaming = false;
+        transcript.set_streaming(1, false);
     }
     transcript.set_root_thread(Some(id(10)));
     transcript
@@ -498,7 +498,7 @@ fn unchanged_streaming_batch_keeps_events_but_does_not_invalidate_the_row() {
         [event(1, "other", 11), event(1, "é", 12)],
     ] {
         let mut transcript = fixture(Some("aé"));
-        transcript.entries[1].streaming = true;
+        transcript.set_streaming(1, true);
         let text = transcript.entries[1].text.clone();
         let outcome = transcript.apply_text_run(&run(&events));
         assert_eq!(
@@ -515,7 +515,7 @@ fn unchanged_streaming_batch_keeps_events_but_does_not_invalidate_the_row() {
 #[test]
 fn singleton_repeated_suffix_keeps_the_frozen_source_and_update() {
     let mut live = fixture(Some("prefix🦀"));
-    live.entries[1].streaming = true;
+    live.set_streaming(1, true);
     let frozen = live.clone();
     let applied = live.apply_text_run(&run(&[event(6, "🦀", 42)]));
     assert_eq!(applied.all_changes(), [Change::Updated(1)]);

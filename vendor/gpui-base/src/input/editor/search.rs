@@ -2,7 +2,11 @@ use crate::input::InputModeKind;
 use aho_corasick::AhoCorasick;
 use gpui::{Context, Window};
 use ropey::Rope;
-use std::{ops::Range, rc::Rc};
+use std::{
+    io::{self, Read},
+    ops::Range,
+    rc::Rc,
+};
 
 use super::{
     InputBaseState, Replace, RopeExt as _, Search, movement::MoveDirection, state::ScrollPadding,
@@ -16,6 +20,39 @@ pub struct SearchMatcher {
     matched_ranges: Rc<Vec<Range<usize>>>,
     current_match_ix: usize,
     replacing: bool,
+}
+
+/// Read the source in leaf order. The matcher buffers its own input and keeps
+/// the byte offsets and overlap needed to find matches across leaf boundaries.
+struct RopeReader<'a> {
+    chunks: ropey::iter::Chunks<'a>,
+    pending: &'a [u8],
+}
+
+impl Read for RopeReader<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let mut written = 0;
+        while written < output.len() {
+            if self.pending.is_empty() {
+                let Some(chunk) = self.chunks.next() else {
+                    break;
+                };
+                self.pending = chunk.as_bytes();
+            }
+            let n = self.pending.len().min(output.len() - written);
+            output[written..written + n].copy_from_slice(&self.pending[..n]);
+            self.pending = &self.pending[n..];
+            written += n;
+        }
+        Ok(written)
+    }
+}
+
+fn read_matches(query: &AhoCorasick, source: impl Read) -> Vec<Range<usize>> {
+    query
+        .stream_find_iter(source)
+        .map(|result| result.expect("input search match").range())
+        .collect()
 }
 
 /// One search over an input: the query, how the built-in panel shows it, and
@@ -426,15 +463,19 @@ impl SearchMatcher {
     }
 
     fn update_matches(&mut self) {
-        let mut ranges = Vec::new();
-        if let Some(query) = &self.query {
-            let text = self.text.to_string();
-            ranges.extend(
-                query
-                    .stream_find_iter(text.as_bytes())
-                    .map(|result| result.expect("input search match").range()),
-            );
-        }
+        let ranges = self.query.as_ref().map_or_else(Vec::new, |query| {
+            if let Some(text) = self.text.as_str() {
+                read_matches(query, text.as_bytes())
+            } else {
+                read_matches(
+                    query,
+                    RopeReader {
+                        chunks: self.text.chunks(),
+                        pending: &[],
+                    },
+                )
+            }
+        });
         self.matched_ranges = Rc::new(ranges);
         if !self.replacing || self.is_empty() {
             self.current_match_ix = 0;
@@ -485,6 +526,43 @@ mod tests {
         matcher.begin_replacement();
         matcher.update(&Rope::from("foo FOO bar"));
         assert_eq!(matcher.current_match_index(), 1);
+    }
+
+    #[test]
+    fn searches_utf8_patterns_across_rope_leaves_and_buffer_refills() {
+        let text = (0..6_000)
+            .map(|i| format!("{i:04} Report 🦀 café\r\n"))
+            .collect::<String>();
+        let rope = Rope::from(text.as_str());
+        let boundary = rope.chunks().next().unwrap().len();
+        let start = text[..boundary].char_indices().rev().nth(11).unwrap().0;
+        let short_end = boundary + text[boundary..].char_indices().nth(13).unwrap().0;
+        // This longer match also straddles the matcher's first buffer read.
+        let long_start = text
+            .char_indices()
+            .find(|(i, _)| *i >= 90 * 1024)
+            .unwrap()
+            .0;
+        let long_end = text
+            .char_indices()
+            .find(|(i, _)| *i >= long_start + 12_000)
+            .unwrap()
+            .0;
+
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&rope);
+        for (start, end) in [(start, short_end), (long_start, long_end)] {
+            for case_insensitive in [false, true] {
+                let pattern = &text[start..end];
+                let query = if case_insensitive {
+                    pattern.to_ascii_uppercase()
+                } else {
+                    pattern.to_owned()
+                };
+                matcher.update_query(&query, case_insensitive);
+                assert_eq!(&*matcher.matched_ranges(), &[start..end]);
+            }
+        }
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! Bounded JSONL framing, adapted from crates/codex-client/src/process.rs.
 
-use std::{io::BufRead, sync::Arc};
+use std::{
+    io::{self, BufRead, BufWriter, Write},
+    sync::Arc,
+};
 
 use anyhow::{Context as _, Result, bail};
 
@@ -21,6 +24,44 @@ fn line_chunk(bytes: &[u8]) -> (usize, bool) {
         .expect("reading a slice cannot fail");
     let complete = bytes[..consumed].ends_with(b"\n");
     (consumed - usize::from(complete), complete)
+}
+
+// BufReader has no usable next-frame length, but it need not double a
+// multi-megabyte buffer just past a power of two. Use a midpoint on large
+// steps; small lines keep the same geometric behavior.
+fn frame_capacity(capacity: usize, needed: usize) -> usize {
+    let geometric = (capacity.max(8192) * 2).min(MAX_FRAME).max(needed);
+    if needed <= 1024 * 1024 {
+        return geometric;
+    }
+    let ceiling = needed.next_power_of_two();
+    let midpoint = ceiling - ceiling / 4;
+    geometric.min(if needed <= midpoint {
+        midpoint
+    } else {
+        ceiling
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_growth_stays_at_the_midpoint_until_bytes_cross_it() {
+        let mib = 1024 * 1024;
+        for (capacity, needed, expected) in [
+            (0, 8192, 16384),
+            (mib / 2, mib, mib),
+            (mib, mib + 1, 3 * mib / 2),
+            (3 * mib / 2, 3 * mib / 2 + 1, 2 * mib),
+            (8 * mib, 8 * mib + 1, 12 * mib),
+            (12 * mib, 12 * mib + 1, MAX_FRAME),
+            (12 * mib, MAX_FRAME, MAX_FRAME),
+        ] {
+            assert_eq!(frame_capacity(capacity, needed), expected);
+        }
+    }
 }
 
 /// Decode while the bytes are borrowed or locally owned. The parsed result
@@ -57,10 +98,9 @@ pub(super) fn read_frame<T>(
             reader.consume(content + 1);
             return Ok(Some((result, permit)));
         }
-        // `Vec`'s geometric growth would reserve up to twice the frame budget.
-        if output.capacity() < output.len() + content {
-            let desired = (output.capacity().max(8192) * 2).min(MAX_FRAME);
-            let desired = desired.max(output.len() + content);
+        let needed = output.len() + content;
+        if output.capacity() < needed {
+            let desired = frame_capacity(output.capacity(), needed);
             output.reserve_exact(desired - output.len());
         }
         output.extend_from_slice(&available[..content]);
@@ -129,4 +169,23 @@ pub(super) fn encode(message: &super::Outgoing<'_>, size: usize) -> Result<Vec<u
     bytes.push(b'\n');
     debug_assert_eq!(bytes.len(), size);
     Ok(bytes)
+}
+
+/// Stream a premeasured render into the child pipe without retaining a second
+/// copy of the source as a whole JSON frame. Small JSON fragments share one
+/// buffer; the output remains a single ordered, newline-delimited frame.
+pub(super) fn write_render(
+    writer: &mut impl Write,
+    message: &super::Outgoing<'_>,
+    size: usize,
+) -> io::Result<()> {
+    let mut buffer = BufWriter::with_capacity(size.min(64 * 1024), writer);
+    let result = serde_json::to_writer(&mut buffer, message)
+        .map_err(io::Error::from)
+        .and_then(|()| buffer.write_all(b"\n"))
+        .and_then(|()| buffer.flush());
+    // On failure the transport closes. Do not let Drop retry an incomplete
+    // frame (or implicitly block while writing it a second time).
+    let _ = buffer.into_parts();
+    result
 }

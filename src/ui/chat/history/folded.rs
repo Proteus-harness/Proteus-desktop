@@ -4,12 +4,13 @@ use super::{
     AppTranscriptCursor, AppTranscriptPage, BROWSE_ROWS, CACHE_BYTES, CACHE_ROWS, Direction,
     PAGE_ROWS,
 };
-use crate::transcript::{Entry, incoming_bytes};
+use crate::transcript::{Entry, Role, incoming_bytes, tool_run};
 
 pub(super) struct Limit {
     rows: usize,
     bytes: usize,
     moving_at_edge: bool,
+    separate_older_run: bool,
 }
 
 impl Limit {
@@ -31,7 +32,19 @@ impl Limit {
             rows,
             bytes,
             moving_at_edge,
+            separate_older_run: false,
         }
+    }
+
+    pub(super) fn with_older_boundary(mut self, entries: &[Entry], archived: bool) -> Self {
+        // The archived window is frozen for this request generation. In a
+        // live tail, only the user seam is guaranteed not to acquire a late
+        // reasoning row before it. A replaced snapshot retires the request.
+        self.separate_older_run = entries.first().is_some_and(|edge| {
+            edge.role == Role::User
+                || (archived && tool_run(std::slice::from_ref(edge), 0).is_none())
+        });
+        self
     }
 }
 
@@ -108,6 +121,25 @@ pub(super) fn browse(
     let Some(limit) = limit.filter(|limit| limit.bytes > 0 && one_run(&page)) else {
         return (cursor, Ok(page));
     };
+    // This full page already has its own display header. Publish it like
+    // any ordinary page, without waiting for speculative history beyond it.
+    // A later viewport edge requests that neighbor normally, using the
+    // accepted window's seam and current visit rather than this old plan.
+    if direction == Direction::Older
+        && limit.separate_older_run
+        // Keep lookahead for a run whose projected head might be hidden by
+        // tool nesting or an unusual reasoning row carrying a tool binding.
+        && page.messages.first().is_some_and(|head| match head.tool.as_ref() {
+            None => head.role == "reasoning",
+            Some(tool) => head.role == "system" && tool.parent_call_id.is_none(),
+        })
+        && page
+            .messages
+            .iter()
+            .any(|row| row.role == "system" && (row.tool.is_some() || row.subagent.is_some()))
+    {
+        return (cursor, Ok(page));
+    }
     let (before, extra) = match direction {
         Direction::Older if page.start > 0 => (page.start, page.start.min(BROWSE_ROWS)),
         Direction::Newer if cursor.before < live_start => {
@@ -119,7 +151,11 @@ pub(super) fn browse(
     // Only a visible, moving folded run can outgrow the ordinary row count.
     // Its hidden members already belong to the protected viewport. Plain
     // reasoning pages are not collapsed in the absence of a tool.
-    let clipped = limit.moving_at_edge && page.messages.iter().any(|r| r.tool.is_some());
+    let clipped = limit.moving_at_edge
+        && page
+            .messages
+            .iter()
+            .any(|r| r.tool.is_some() || r.subagent.is_some());
     if page.messages.len() + extra > limit.rows && !clipped {
         return (cursor, Ok(page));
     }

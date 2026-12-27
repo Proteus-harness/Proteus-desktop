@@ -4,10 +4,10 @@
 //! The layout itself changes at once; this module only remembers where
 //! things were and for how long they may still be animated.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::tabs::{PaneId, Rect, TabLayout};
+use crate::tabs::{Pane, PaneId, Rect, TabLayout};
 use crate::ui::motion::{self, BASE, FAST, Tween};
 
 /// A closed tab still drawn while it shrinks away.
@@ -40,6 +40,49 @@ fn changed_strip(tabs: &[String], other: &[String]) -> std::ops::Range<usize> {
     start..tabs.len() - unchanged_end
 }
 
+/// An ordinary tab edit asks only a few questions. A large reordered strip
+/// can ask once for every tab on both sides; index that side only on demand.
+struct Membership<'a> {
+    panes: &'a [&'a Pane],
+    probes: usize,
+    ids: Option<HashSet<&'a str>>,
+}
+
+impl<'a> Membership<'a> {
+    fn new(panes: &'a [&'a Pane]) -> Self {
+        Self {
+            panes,
+            probes: 0,
+            ids: None,
+        }
+    }
+
+    fn contains(&mut self, id: &str) -> bool {
+        const INDEX_AFTER: usize = 16;
+        if let Some(ids) = &self.ids {
+            return ids.contains(id);
+        }
+        if self.probes < INDEX_AFTER {
+            self.probes += 1;
+            if self.probes == INDEX_AFTER {
+                let count = self.panes.iter().map(|pane| pane.tabs.len()).sum();
+                if count >= 64 {
+                    let mut ids = HashSet::with_capacity(count);
+                    ids.extend(
+                        self.panes
+                            .iter()
+                            .flat_map(|pane| pane.tabs.iter().map(String::as_str)),
+                    );
+                    let found = ids.contains(id);
+                    self.ids = Some(ids);
+                    return found;
+                }
+            }
+        }
+        self.panes.iter().any(|pane| pane.has(id))
+    }
+}
+
 impl TabMotion {
     /// Notes the tabs that `new` opened or closed compared with `old`. A
     /// tab that took the place of a closed one, as the next preview does,
@@ -57,30 +100,34 @@ impl TabMotion {
         {
             return;
         }
-        let swapped = |pane: PaneId, index: usize| {
-            let was = old.pane(pane).and_then(|pane| pane.tabs.get(index));
-            let is = new.pane(pane).and_then(|pane| pane.tabs.get(index));
-            matches!((was, is), (Some(was), Some(is)) if !new.contains(was) && !old.contains(is))
-        };
-        for pane in after {
+        let mut old_ids = Membership::new(&before);
+        let mut new_ids = Membership::new(&after);
+        for pane in &after {
             let old_tabs = old.pane(pane.id).map_or(&[][..], |p| p.tabs.as_slice());
             for index in changed_strip(&pane.tabs, old_tabs) {
                 let tab = &pane.tabs[index];
-                if !old.contains(tab) {
+                if !old_ids.contains(tab) {
                     self.leaving.retain(|leaving| leaving.id != *tab);
-                    if !swapped(pane.id, index) {
+                    // A new tab replacing a now-closed one in the same
+                    // slot is an in-place swap; it does not grow in.
+                    if old_tabs.get(index).is_none_or(|was| new_ids.contains(was)) {
                         self.entering.insert(tab.clone(), Tween::start(FAST));
                     }
                 }
             }
         }
-        for pane in before {
+        for pane in &before {
             let Some(new_pane) = new.pane(pane.id) else {
                 continue;
             };
             for index in changed_strip(&pane.tabs, &new_pane.tabs) {
                 let tab = &pane.tabs[index];
-                if !new.contains(tab) && !swapped(pane.id, index) {
+                if !new_ids.contains(tab)
+                    && new_pane
+                        .tabs
+                        .get(index)
+                        .is_none_or(|is| old_ids.contains(is))
+                {
                     self.entering.remove(tab);
                     self.leaving.push(Leaving {
                         pane: pane.id,
@@ -333,6 +380,32 @@ mod tests {
         next.open_preview("files:c.rs", |_| false);
         motion.record(&new, &next);
         assert!(motion.entering("files:c.rs", Instant::now()).is_some());
+    }
+
+    #[test]
+    fn mass_reordering_keeps_the_pending_entrance_and_never_marks_moves_closed() {
+        let mut old = TabLayout::default();
+        for index in 0..80 {
+            old.open(&format!("files:ordinary-{index}"), |_| false);
+        }
+        let mut motion = TabMotion::default();
+        let mut pending = old.clone();
+        pending.open("files:pending", |_| false);
+        motion.record(&old, &pending);
+        let now = Instant::now();
+        let age = motion.entering["files:pending"].age(now);
+        let mut reordered = pending.clone();
+        for index in 1..80 {
+            reordered.move_tab(
+                &format!("files:ordinary-{index}"),
+                PaneId(0),
+                Some("files:ordinary-0"),
+            );
+        }
+        motion.record(&pending, &reordered);
+        assert!(motion.leaving.is_empty());
+        assert_eq!(motion.entering.len(), 1);
+        assert_eq!(motion.entering["files:pending"].age(now), age);
     }
 
     #[test]

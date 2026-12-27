@@ -34,7 +34,10 @@ impl Transcript {
                 // A large archive can have newer keys at the front. A
                 // replay only needs membership in the already-resident rows.
                 let resident = page.resident.get_or_insert_with(|| {
-                    self.entries[..page.start].iter().map(|row| row.key).collect()
+                    self.entries[..page.start]
+                        .iter()
+                        .map(|row| row.key)
+                        .collect()
                 });
                 if resident.contains(&key) {
                     return Change::None;
@@ -118,14 +121,15 @@ impl Transcript {
             }
             row.role = role;
             row.tool = tool.map(Arc::new);
-            row.streaming = streaming;
             row.time = item.timestamp_ms.or(row.time);
+            self.set_streaming(index, streaming);
+            self.changed_tool_row(index);
             return Change::Updated(index);
         }
         let key = self.allocate_key();
         self.external_ids
             .insert((identity.0.into(), identity.1.into()), key);
-        self.entries.push(Entry {
+        self.push_entry(Entry {
             key,
             message_id: None,
             role,
@@ -137,6 +141,7 @@ impl Transcript {
             streaming,
             time: item.timestamp_ms,
         });
+        self.changed_tool_row(self.entries.len() - 1);
         Change::Pushed
     }
 
@@ -325,16 +330,47 @@ impl Transcript {
     }
 
     /// Keep one scalar lower bound on unused bytes in the live Codex binding.
-    /// Only an in-place delta can have a bounded growth; inserts and replacements
-    /// require a recount, including row overhead, nested JSON and evictions.
+    /// Call after one fold; an out-of-band append must clear the bound.
     pub(crate) fn external_trim_after_change(
         &mut self,
         limit: usize,
         bytes: usize,
         headroom: &mut usize,
+        change: Change,
         growth: Option<usize>,
     ) -> Change {
-        if let Some(growth) = growth
+        let excess = self.entries.len().saturating_sub(limit);
+        let mut newest_bytes = None;
+        if change == Change::Pushed
+            && *headroom > 0
+            && limit > 0
+            && excess <= 1
+            && let Some(newest) = self.entries.last()
+        {
+            // Only the two edges changed. At the row limit the oldest row
+            // must go anyway, so count its refund rather than recounting all
+            // retained tool JSON. Zero may mean an unknown optimistic tail.
+            let needed = newest.retained_bytes();
+            newest_bytes = Some(needed);
+            let available = if excess == 0 || needed > bytes {
+                *headroom
+            } else {
+                headroom
+                    .saturating_add(self.entries[0].retained_bytes())
+                    .min(bytes)
+            };
+            if let Some(left) = available.checked_sub(needed) {
+                *headroom = left;
+                if excess == 0 {
+                    return Change::None;
+                }
+                let removed = self.remove(0..1);
+                self.external_prune();
+                return removed;
+            }
+        }
+        if matches!(change, Change::Updated(_))
+            && let Some(growth) = growth
             && growth > 0
             && self.entries.len() <= limit
             && let Some(left) = headroom.checked_sub(growth)
@@ -342,19 +378,29 @@ impl Transcript {
             *headroom = left;
             return Change::None;
         }
-        let (change, left) = self.external_trim_budget(limit, bytes);
+        let (change, left) = self.trim_live_tail(limit, bytes, newest_bytes);
         *headroom = left;
         change
     }
 
     pub(crate) fn external_trim_budget(&mut self, limit: usize, bytes: usize) -> (Change, usize) {
+        self.trim_live_tail(limit, bytes, None)
+    }
+
+    fn trim_live_tail(
+        &mut self,
+        limit: usize,
+        bytes: usize,
+        newest_bytes: Option<usize>,
+    ) -> (Change, usize) {
         let mut count = self.entries.len();
         let mut left = bytes;
         let mut rows = self.entries.iter().rev().take(limit);
         // Keep the newest row even when it exceeds the byte budget.
         if let Some(newest) = rows.next() {
             count -= 1;
-            let remaining = left.checked_sub(newest.retained_bytes());
+            let cost = newest_bytes.unwrap_or_else(|| newest.retained_bytes());
+            let remaining = left.checked_sub(cost);
             left = remaining.unwrap_or(0);
             if remaining.is_some() {
                 for row in rows {
@@ -445,6 +491,14 @@ impl Transcript {
         // the far edge next, and a short page must not undo the reservation
         // that normally serves the next full page.
         self.entries.rotate_right(inserted);
+        self.invalidate_running_tool();
+        if let super::Streaming::One(index) = &mut self.streaming {
+            *index = if *index < old_count {
+                *index + inserted
+            } else {
+                *index - old_count
+            };
+        }
         self.entries
             .shrink_to(self.entries.len().saturating_add(count));
         Change::Spliced {
@@ -814,6 +868,87 @@ mod tests {
                 <= 200 * 1024
         );
     }
+    #[test]
+    fn live_append_refunds_only_mandatory_eviction_and_keeps_exact_budget_edges() {
+        const LIMIT: usize = 50;
+        const BUDGET: usize = 8 * 1024 * 1024;
+        let mut live = Transcript::default();
+        for n in 0..LIMIT - 1 {
+            live.external_upsert(Item {
+                id: format!("tool-{n}"),
+                turn_id: "turn".into(),
+                status: "completed".into(),
+                timestamp_ms: Some(n as i64),
+                kind: ItemKind::Tool {
+                    name: "fixture".into(),
+                    input: serde_json::json!({"args": vec![vec!["é"; 8]; 128]}),
+                    output: "done".into(),
+                },
+            });
+        }
+        let (_, mut headroom) = live.external_trim_budget(LIMIT, BUDGET);
+        assert!(headroom > 0);
+        let paused = live.clone();
+        for i in 0..LIMIT + 3 {
+            let name = format!("new-{i}");
+            let change = live.external_upsert(item(&name, "turn", "追加", true));
+            assert_eq!(change, Change::Pushed);
+            let mut exact = live.clone();
+            let (expected, remaining) = exact.external_trim_budget(LIMIT, BUDGET);
+            let actual =
+                live.external_trim_after_change(LIMIT, BUDGET, &mut headroom, change, None);
+            assert_eq!(actual, expected);
+            assert_eq!(headroom, remaining);
+            assert_eq!(live.external_ids, exact.external_ids);
+            assert_eq!(
+                live.entries().iter().map(|row| row.key).collect::<Vec<_>>(),
+                exact
+                    .entries()
+                    .iter()
+                    .map(|row| row.key)
+                    .collect::<Vec<_>>()
+            );
+            assert!(live.external_contains("turn", &name));
+        }
+        assert_eq!(paused.entries().len(), LIMIT - 1);
+        assert!(paused.external_contains("turn", "tool-0"));
+
+        // An optimistic send resets the bound. Its unaccounted bytes cannot
+        // be offset by crediting the front row without a full recount.
+        live.external_upsert(item("optimistic", "", &"x".repeat(BUDGET), false));
+        headroom = 0;
+        let change = live.external_upsert(item("accepted", "turn", "reply", true));
+        let mut exact = live.clone();
+        let (expected, remaining) = exact.external_trim_budget(LIMIT, BUDGET);
+        assert_eq!(
+            live.external_trim_after_change(LIMIT, BUDGET, &mut headroom, change, None),
+            expected
+        );
+        assert_eq!(headroom, remaining);
+        assert_eq!(live.external_ids, exact.external_ids);
+        assert!(!live.external_contains("", "optimistic"));
+        assert_eq!(live.entries().len(), 1);
+
+        let row_bytes = live.entries()[0].retained_bytes();
+        let mut headroom = row_bytes;
+        let change = live.external_upsert(item("equal", "turn", "reply", true));
+        assert_eq!(
+            live.external_trim_after_change(LIMIT, row_bytes * 2, &mut headroom, change, None),
+            Change::None
+        );
+        assert_eq!(headroom, 0);
+        let change = live.external_upsert(item("next", "turn", "reply", true));
+        assert_eq!(
+            live.external_trim_after_change(LIMIT, row_bytes * 2, &mut headroom, change, None),
+            Change::Spliced {
+                start: 0,
+                removed: 1,
+                inserted: 0
+            }
+        );
+        assert!(!live.external_contains("turn", "accepted"));
+    }
+
     #[::core::prelude::v1::test]
     fn bounded_appends_evict_the_same_rows_as_a_full_recount() {
         const LIMIT: usize = 5;
@@ -859,10 +994,8 @@ mod tests {
                 // Clone after the fold. No later keys are allocated in either copy.
                 let mut checked = live.clone();
                 let (expected, exact_left) = checked.external_trim_budget(LIMIT, budget);
-                let growth = matches!(change, Change::Updated(_))
-                    .then_some(bound)
-                    .flatten();
-                let actual = live.external_trim_after_change(LIMIT, budget, &mut left, growth);
+                let actual =
+                    live.external_trim_after_change(LIMIT, budget, &mut left, change, bound);
                 assert_eq!(actual, expected);
                 assert_eq!(live.external_ids, checked.external_ids);
                 assert_eq!(

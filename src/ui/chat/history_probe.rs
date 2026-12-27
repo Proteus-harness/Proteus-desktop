@@ -74,21 +74,35 @@ impl Probe {
         self.waiting.set(None);
     }
 
-    pub(super) fn begin(&self, source: Source) -> Option<Attempt> {
+    fn claim_gesture(&self, source: Source) -> Option<Attempt> {
         let gesture = self.gesture.take()?;
         let id = ATTEMPTS
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < MAX_ATTEMPTS).then_some(n + 1)
             })
             .ok()?;
-        let attempt = Attempt {
+        Some(Attempt {
             id,
             source,
             gesture,
             generation: self.generation.get(),
-        };
+        })
+    }
+
+    pub(super) fn begin(&self, source: Source) -> Option<Attempt> {
+        let attempt = self.claim_gesture(source)?;
         attempt.record("dispatch", Instant::now());
         Some(attempt)
+    }
+
+    /// A valid startup reply was applied as a user-requested older page.
+    /// The worker may have started before the wheel, so emit no dispatch.
+    pub(super) fn adopted_startup_rows(&self, inserted: usize) {
+        if inserted != 0
+            && let Some(attempt) = self.claim_gesture(Source::Core)
+        {
+            self.arm_rows(Reply(attempt), inserted, "startup_applied");
+        }
     }
 
     pub(super) fn await_rows(&self, reply: Option<Reply>, inserted: usize) {
@@ -96,9 +110,13 @@ impl Probe {
             && let Some(reply) = reply
             && reply.0.generation == self.generation.get()
         {
-            reply.0.record("applied", Instant::now());
-            self.waiting.set(Some((reply, inserted)));
+            self.arm_rows(reply, inserted, "applied");
         }
+    }
+
+    fn arm_rows(&self, reply: Reply, inserted: usize, stage: &str) {
+        reply.0.record(stage, Instant::now());
+        self.waiting.set(Some((reply, inserted)));
     }
 
     /// Called after native prepaint; geometry in the viewport, not a compositor present.
@@ -181,6 +199,30 @@ mod tests {
         let next = first + Duration::from_secs(5);
         probe.begin_gesture(|| next);
         assert_eq!(probe.begin(Source::Core).unwrap().gesture, next);
+    }
+
+    #[test]
+    fn accepted_startup_rows_claim_the_gesture_without_an_ordinary_dispatch() {
+        let probe = Probe::default();
+        probe.adopted_startup_rows(50);
+        assert!(probe.waiting.get().is_none(), "no wheel input");
+
+        let first = Instant::now();
+        probe.begin_gesture(|| first);
+        probe.adopted_startup_rows(0);
+        assert_eq!(probe.gesture.get(), Some(first));
+        probe.adopted_startup_rows(50);
+        let (Reply(attempt), count) = probe.waiting.get().unwrap();
+        assert_eq!(count, 50);
+        assert_eq!(attempt.gesture, first);
+        assert!(probe.begin(Source::Core).is_none());
+
+        probe.after_layout(|_| false);
+        assert!(probe.waiting.get().is_some());
+        probe.reset();
+        probe.after_layout(|_| panic!("a reset must not credit old rows"));
+        probe.adopted_startup_rows(50);
+        assert!(probe.waiting.get().is_none());
     }
 
     #[test]

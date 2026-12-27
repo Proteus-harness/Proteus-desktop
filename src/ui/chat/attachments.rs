@@ -208,7 +208,7 @@ impl Chat {
     /// image, stays for the input.
     pub(super) fn attach_clipboard(
         &mut self,
-        item: &ClipboardItem,
+        item: &mut ClipboardItem,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.supports_core() {
@@ -223,15 +223,15 @@ impl Chat {
         }
         let mut sources = Vec::new();
         let mut errors = Vec::new();
-        // Bound clipboard byte clones too. File paths themselves are cheap;
+        // Bound admitted clipboard buffers too. File paths themselves are cheap;
         // the background reader charges them against the same final budget.
-        let mut copied = self.attachments.budget();
+        let mut remaining = self.attachments.budget();
         let mut reported_budget = false;
-        for entry in item.entries() {
+        for entry in &mut item.entries {
             match entry {
                 ClipboardEntry::Image(image) => {
                     let name = format!("clipboard.{}", image.format.extension());
-                    match copied.copy_clipboard(name, &image.bytes) {
+                    match remaining.take_clipboard(name, &mut image.bytes) {
                         Ok(source) => sources.push(source),
                         Err(ClipboardReject::Unsupported(name)) if errors.len() < 4 => {
                             errors.push(format!("{name}: unsupported image format"));

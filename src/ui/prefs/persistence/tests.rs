@@ -145,7 +145,7 @@ fn dropping_writer_drains_pending_value_and_exits() {
 }
 
 #[test]
-fn atomic_preference_save_preserves_old_file_on_failure_and_retries() {
+fn preference_writer_preserves_a_newer_schema_and_retries_after_it_is_resolved() {
     use crate::preferences::{self, Preferences};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("build/verification/preferences-writer-tests")
@@ -155,8 +155,8 @@ fn atomic_preference_save_preserves_old_file_on_failure_and_retries() {
     let before = Preferences::default();
     preferences::save_at(&before, &path).unwrap();
     let old_file = std::fs::read(&path).unwrap();
-    let draft = path.with_extension("json.tmp");
-    std::fs::create_dir(&draft).unwrap();
+    let newer = br#"{"schema_version":2,"future":{"setting":"keep"}}"#;
+    std::fs::write(&path, newer).unwrap();
     let target = path.clone();
     let (writer, notices) = Writer::new(move |value| {
         preferences::save_at(value, &target).map_err(|error| format!("{error:#}"))
@@ -167,13 +167,13 @@ fn atomic_preference_save_preserves_old_file_on_failure_and_retries() {
     writer.submit(Arc::new(after.clone())).unwrap();
     notices.recv_blocking().unwrap();
     assert!(writer.completion().unwrap().result.is_err());
-    assert_eq!(std::fs::read(&path).unwrap(), old_file);
-    std::fs::remove_dir(&draft).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), newer);
+    std::fs::write(&path, old_file).unwrap();
     writer.submit(Arc::new(after.clone())).unwrap();
     assert!(writer.shutdown().wait(TIMEOUT));
     assert!(writer.completion().unwrap().result.is_ok());
     let saved: Preferences = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved, after);
-    assert!(!draft.exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }

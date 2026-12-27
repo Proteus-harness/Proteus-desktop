@@ -191,6 +191,14 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
                 let identity = subject.entity_id();
                 let sibling_identity = sibling_view.entity_id();
                 let group = source.update(cx, |workspace, cx| {
+                    workspace.sessions = vec![crate::conversations::from_codex(
+                        &crate::agents::codex::Summary {
+                            id: "synthetic-detached-catalog-row".into(),
+                            title: "Catalog title at detach".into(),
+                            ..Default::default()
+                        },
+                    )]
+                    .into();
                     workspace.layout = original_layout.clone();
                     workspace
                         .spaces
@@ -339,6 +347,12 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
             [closed.as_str()]
         );
 
+        assert_eq!(source.sessions.len(), 1);
+        assert_eq!(source.sessions.as_ptr(), destination.sessions.as_ptr());
+        assert_eq!(
+            destination.sessions[0].preview.as_deref(),
+            Some("Catalog title at detach")
+        );
         assert!(Rc::ptr_eq(&destination.windows.0, &group.0));
         assert_eq!(destination.spaces.active_root(), Some(owner.as_str()));
         assert_eq!(
@@ -362,6 +376,20 @@ fn retained_readonly_detach_is_atomic_when_the_window_opens_or_fails() {
         let destination_window = destination.window_handle.window_id();
         assert_ne!(destination_window, source_window);
         assert_eq!(&*rehosts.borrow(), &[(destination_id, destination_window)]);
+    });
+    app.update(|cx| {
+        let destination = group.0.borrow().windows[1].0.upgrade().unwrap();
+        destination.update(cx, |workspace, _| {
+            workspace.sessions.make_mut()[0].preview = Some("Destination title".into());
+        });
+        assert_eq!(
+            source.read(cx).sessions[0].preview.as_deref(),
+            Some("Catalog title at detach")
+        );
+        assert_eq!(
+            destination.read(cx).sessions[0].preview.as_deref(),
+            Some("Destination title")
+        );
     });
 }
 

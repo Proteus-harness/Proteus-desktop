@@ -74,14 +74,7 @@ fn apply(
         work.prior_prefix_bytes += before.len();
     }
     if change != Change::None {
-        transcript.external_trim_after_change(
-            50,
-            bytes,
-            headroom,
-            matches!(change, Change::Updated(_))
-                .then_some(growth)
-                .flatten(),
-        );
+        transcript.external_trim_after_change(50, bytes, headroom, change, growth);
     }
 }
 

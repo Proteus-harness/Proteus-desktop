@@ -3,7 +3,7 @@
 //! the sources or run a command while the user only downloads them.
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{BufRead, BufReader, Read},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Component, Path},
@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    Item, Source, check_files, fetch_files, file_oids, list, lock, repo_path, run, run_to_file,
+    Item, Source, check_files, fetch_files, file_oids, list, lock, read_git, repo_path, run,
     schema, valid_revision,
 };
 
@@ -168,57 +168,65 @@ fn export_bounded(
     let staging = parent.join(format!(".source-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&staging)?;
     let result = (|| {
-        let payload = staging.join("objects");
-        run_to_file(
-            &["--git-dir", repo, "cat-file", "--batch"],
-            cache,
-            Some(input.as_bytes()),
-            &payload,
-        )?;
         let snapshot = staging.join("snapshot");
         fs::create_dir(&snapshot)?;
-        let mut input = BufReader::new(File::open(&payload)?);
-        for (item, size) in items.iter().zip(sizes) {
-            let mut header = String::new();
-            input.by_ref().take(256).read_line(&mut header)?;
-            ensure!(
-                header == format!("{} blob {size}\n", item.oid),
-                "Неожиданный Git-объект исходников"
-            );
-            let target = snapshot.join(Path::new(&item.path).strip_prefix(&root)?);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            if item.mode == "120000" {
-                let mut value = Vec::new();
-                input.by_ref().take(size).read_to_end(&mut value)?;
-                ensure!(value.len() as u64 == size, "Git оборвал содержимое ссылки");
-                use std::os::unix::ffi::OsStringExt;
-                symlink(std::ffi::OsString::from_vec(value), target)?;
-            } else {
-                let mut output = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&target)?;
-                ensure!(
-                    std::io::copy(&mut input.by_ref().take(size), &mut output)? == size,
-                    "Git оборвал содержимое файла"
-                );
-                let mode = if item.mode == "100755" { 0o755 } else { 0o644 };
-                fs::set_permissions(target, fs::Permissions::from_mode(mode))?;
-            }
-            let mut separator = [0];
-            input.read_exact(&mut separator)?;
-            ensure!(separator == [b'\n'], "Неверная граница Git-объекта");
-        }
-        ensure!(
-            input.fill_buf()?.is_empty(),
-            "Лишние Git-объекты исходников"
-        );
+        read_git(
+            &["--git-dir", repo, "cat-file", "--batch"],
+            cache,
+            input.as_bytes(),
+            |stdout| write_batch(BufReader::new(stdout), &items, sizes, &root, &snapshot),
+        )?;
         crate::packages::publish(&snapshot, destination, false)
     })();
     let _ = fs::remove_dir_all(staging);
     result
+}
+
+fn write_batch(
+    mut input: impl BufRead,
+    items: &[Item],
+    sizes: Vec<u64>,
+    root: &Path,
+    snapshot: &Path,
+) -> Result<()> {
+    for (item, size) in items.iter().zip(sizes) {
+        let mut header = String::new();
+        input.by_ref().take(256).read_line(&mut header)?;
+        ensure!(
+            header == format!("{} blob {size}\n", item.oid),
+            "Неожиданный Git-объект исходников"
+        );
+        let target = snapshot.join(Path::new(&item.path).strip_prefix(&root)?);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if item.mode == "120000" {
+            let mut value = Vec::new();
+            input.by_ref().take(size).read_to_end(&mut value)?;
+            ensure!(value.len() as u64 == size, "Git оборвал содержимое ссылки");
+            use std::os::unix::ffi::OsStringExt;
+            symlink(std::ffi::OsString::from_vec(value), target)?;
+        } else {
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)?;
+            ensure!(
+                std::io::copy(&mut input.by_ref().take(size), &mut output)? == size,
+                "Git оборвал содержимое файла"
+            );
+            let mode = if item.mode == "100755" { 0o755 } else { 0o644 };
+            fs::set_permissions(target, fs::Permissions::from_mode(mode))?;
+        }
+        let mut separator = [0];
+        input.read_exact(&mut separator)?;
+        ensure!(separator == [b'\n'], "Неверная граница Git-объекта");
+    }
+    ensure!(
+        input.fill_buf()?.is_empty(),
+        "Лишние Git-объекты исходников"
+    );
+    Ok(())
 }
 
 fn sizes(metadata: &str, files: &[Item], max_bytes: u64) -> Result<Vec<u64>> {

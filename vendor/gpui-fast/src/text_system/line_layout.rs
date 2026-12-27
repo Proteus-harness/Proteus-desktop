@@ -385,21 +385,8 @@ impl LineLayout {
         max_lines: Option<usize>,
         scratch: &mut WrapScratch,
     ) -> SmallVec<[WrapBoundary; 1]> {
-        let mut boundaries = SmallVec::new();
-        let mut current_segment: Option<Range<usize>> = None;
-        let mut last_candidate_ix = None;
-        let mut last_candidate_x = px(0.);
-        let mut last_boundary = WrapBoundary {
-            run_ix: 0,
-            glyph_ix: 0,
-        };
-        let mut last_boundary_x = px(0.);
         // Shaping can combine characters across a line break opportunity, so we ignore those
         // break opportunities that would separate them.
-        let WrapScratch {
-            glyph_indices,
-            break_indices,
-        } = scratch;
         let mut previous_end = 0;
         let in_source_order = self.runs.iter().all(|run| {
             let (Some(first), Some(last)) = (run.glyphs.first(), run.glyphs.last()) else {
@@ -418,21 +405,62 @@ impl LineLayout {
             .iter()
             .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index));
         let candidates = LineWrapper::break_indices(text);
-        break_indices.clear();
         if in_source_order {
-            // Both sequences are in source byte order. A merge skips breaks inside shaped
-            // clusters without keeping a hash table for the largest line seen by the window.
+            // Advance the sorted break and cluster positions alongside the
+            // glyphs. A clamped line need not index the rest of its text.
             let mut indices = indices.peekable();
-            break_indices.extend(candidates.filter(|candidate| {
-                while indices.next_if(|index| index < candidate).is_some() {}
-                indices.peek() == Some(candidate)
-            }));
+            let mut breaks = candidates
+                .filter(|candidate| {
+                    while indices.next_if(|index| index < candidate).is_some() {}
+                    indices.peek() == Some(candidate)
+                })
+                .peekable();
+            let mut start = 0;
+            self.wrap_at_segments(text, wrap_width, max_lines, |index| {
+                while let Some(boundary) = breaks.next_if(|boundary| *boundary <= index) {
+                    start = boundary;
+                }
+                start..breaks.peek().copied().unwrap_or(text.len())
+            })
         } else {
             // Paint-order glyphs can go backwards within or between runs.
+            let WrapScratch {
+                glyph_indices,
+                break_indices,
+            } = scratch;
             glyph_indices.clear();
             glyph_indices.extend(indices);
+            break_indices.clear();
             break_indices.extend(candidates.filter(|index| glyph_indices.contains(index)));
+            self.wrap_at_segments(text, wrap_width, max_lines, |index| {
+                let segment = break_indices.partition_point(|break_index| *break_index <= index);
+                let start = segment
+                    .checked_sub(1)
+                    .and_then(|previous| break_indices.get(previous))
+                    .copied()
+                    .unwrap_or(0);
+                let end = break_indices.get(segment).copied().unwrap_or(text.len());
+                start..end
+            })
         }
+    }
+
+    fn wrap_at_segments(
+        &self,
+        text: &str,
+        wrap_width: Pixels,
+        max_lines: Option<usize>,
+        mut segment_at: impl FnMut(usize) -> Range<usize>,
+    ) -> SmallVec<[WrapBoundary; 1]> {
+        let mut boundaries = SmallVec::new();
+        let mut current_segment: Option<Range<usize>> = None;
+        let mut last_candidate_ix = None;
+        let mut last_candidate_x = px(0.);
+        let mut last_boundary = WrapBoundary {
+            run_ix: 0,
+            glyph_ix: 0,
+        };
+        let mut last_boundary_x = px(0.);
         let mut glyphs = self
             .runs
             .iter()
@@ -463,18 +491,11 @@ impl LineLayout {
                 // Detect transitions between line-break segments rather than matching glyph
                 // indices directly, to accommodate RTL text. Workaround for the lack of complete
                 // UAX #9 support.
-                let segment = break_indices.partition_point(|break_index| *break_index <= index);
                 if current_segment.is_some() {
                     last_candidate_ix = Some(boundary);
                     last_candidate_x = x;
                 }
-                let start = segment
-                    .checked_sub(1)
-                    .and_then(|previous| break_indices.get(previous))
-                    .copied()
-                    .unwrap_or(0);
-                let end = break_indices.get(segment).copied().unwrap_or(text.len());
-                current_segment = Some(start..end);
+                current_segment = Some(segment_at(index));
             }
 
             let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
@@ -1297,6 +1318,25 @@ mod tests {
         layout.runs.swap(0, 2);
         layout.compute_wrap_boundaries(text, px(5.), None, &mut scratch);
         assert!(scratch.glyph_indices.capacity() > 0);
+    }
+
+    #[test]
+    fn source_order_wrap_leaves_the_unordered_scratch_empty_even_for_a_long_clamped_line() {
+        let text = "one two café 你好 three ".repeat(4096);
+        let mut layout = make_layout(
+            text.char_indices()
+                .enumerate()
+                .map(|(column, (byte, _))| glyph_at(column as f32, byte))
+                .collect(),
+        );
+        layout.width = px(text.chars().count() as f32);
+        layout.len = text.len();
+        let mut scratch = WrapScratch::default();
+        let wrapped = layout.compute_wrap_boundaries(&text, px(30.), None, &mut scratch);
+        assert!(wrapped.len() > 4);
+        let clamped = layout.compute_wrap_boundaries(&text, px(30.), Some(5), &mut scratch);
+        assert_eq!(clamped.as_slice(), &wrapped[..4]);
+        assert_eq!(scratch.break_indices.capacity(), 0);
     }
 
     #[test]

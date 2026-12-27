@@ -34,9 +34,7 @@ impl ContextSeek {
         // value above the limit when it does not, without counting its tail.
         let bytes = entries
             .iter()
-            .try_fold(CACHE_BYTES, |left, entry| {
-                left.checked_sub(entry.retained_bytes())
-            })
+            .try_fold(CACHE_BYTES, |left, entry| entry.budget_after(left))
             .map_or(CACHE_BYTES + 1, |left| CACHE_BYTES - left);
         self.rows += count;
         self.remaining_bytes = self.remaining_bytes.saturating_sub(bytes);

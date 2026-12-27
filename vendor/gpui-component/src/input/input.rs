@@ -23,6 +23,8 @@ use super::state::{TextInputState, sync_focused_input_registry};
 use super::{InputContentType, InputState, sync_native_content_type};
 use crate::ThemeStyled as _;
 
+pub(super) type PasteHandler = dyn Fn(&mut gpui::ClipboardItem, &mut Window, &mut App) -> bool;
+
 /// Set when the platform draws the touch selection UI of a focused input.
 #[derive(Default)]
 struct NativeTouchSelection(bool);
@@ -161,7 +163,7 @@ pub struct Input {
 
     /// An optional paste handler. If set, it is invoked with the clipboard item
     /// before the default text insertion. Return `true` if handled.
-    paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
+    paste_handler: Option<Rc<PasteHandler>>,
 }
 
 impl Sizable for Input {
@@ -417,8 +419,15 @@ impl Input {
     /// paste through the asynchronous clipboard read); image paste there
     /// needs `read_from_clipboard_async` and permission, out of scope here.
     pub fn on_paste(
-        mut self,
+        self,
         handler: impl Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.on_paste_mut(move |item, window, cx| handler(item, window, cx))
+    }
+
+    pub(super) fn on_paste_mut(
+        mut self,
+        handler: impl Fn(&mut gpui::ClipboardItem, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.paste_handler = Some(Rc::new(handler));
         self
@@ -875,8 +884,8 @@ impl RenderOnce for Input {
             .children(overlays.floating)
             .when_some(paste_handler, |this, handler| {
                 this.capture_action(move |_: &gpui_base::input::Paste, window, cx| {
-                    if let Some(clipboard) = cx.read_from_clipboard() {
-                        if handler(&clipboard, window, cx) {
+                    if let Some(mut clipboard) = cx.read_from_clipboard() {
+                        if handler(&mut clipboard, window, cx) {
                             cx.stop_propagation();
                         }
                     }

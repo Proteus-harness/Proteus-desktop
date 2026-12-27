@@ -12,7 +12,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui::{Autocapitalize, TextInputAction, TextInputConfiguration};
-use ropey::{Rope, RopeSlice};
+use ropey::{LineType, Rope, RopeSlice};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -45,6 +45,109 @@ use crate::input::{
 use crate::overscroll::Overscroll;
 use crate::text_selection::{TextSelectionCoverage, TextSelectionEvent, TextSelectionHandle};
 use crate::{AutoScroll, StepAction, TestSupportExt as _};
+
+/// Word motion/deletion needs one segment of the prefix or suffix, not the
+/// complete draft. LF is a hard word boundary; keep the entire relevant
+/// partial line for the segmenter (including whitespace/combining context).
+fn word_boundary(text: &Rope, offset: usize, direction: Bias) -> usize {
+    let (slice, base, limit) = match direction {
+        Bias::Left => (text.slice(..offset), 0, 0),
+        Bias::Right => (text.slice(offset..), offset, text.len()),
+    };
+    let boundary = |text: &str, base: usize| {
+        let mut words = text.split_word_bound_indices();
+        match direction {
+            Bias::Left => words
+                .rfind(|(_, word)| !word.trim_start().is_empty())
+                .map(|(i, _)| base + i),
+            Bias::Right => words
+                .find(|(_, word)| !word.trim_start().is_empty())
+                .map(|(i, word)| base + i + word.len()),
+        }
+    };
+    if let Some(text) = slice.as_str() {
+        return boundary(text, base).unwrap_or(limit);
+    }
+    if text.len_lines(LineType::LF) == 1 {
+        // There is no LF boundary to narrow this unbroken line.
+        return boundary(&slice.to_string(), base).unwrap_or(limit);
+    }
+
+    // Find the line containing the closest nonblank scalar without copying
+    // anything. Its word can still include blanks or ignored characters, so
+    // don't start or end the Unicode query at this scalar itself.
+    let near = match direction {
+        Bias::Left => {
+            let mut end = offset;
+            slice.chunks_at(slice.len()).0.reversed().find_map(|chunk| {
+                end -= chunk.len();
+                let trimmed = chunk.trim_end();
+                let (i, _) = trimmed.char_indices().next_back()?;
+                Some(end + i)
+            })
+        }
+        Bias::Right => {
+            let mut start = offset;
+            slice.chunks().find_map(|chunk| {
+                let first = start;
+                start += chunk.len();
+                let trimmed = chunk.trim_start();
+                (!trimmed.is_empty()).then_some(first + chunk.len() - trimmed.len())
+            })
+        }
+    };
+    let Some(near) = near else { return limit };
+    let line = text.byte_to_line_idx(near, LineType::LF);
+    let start = base.max(text.line_to_byte_idx(line, LineType::LF));
+    let end = text.line_to_byte_idx(line + 1, LineType::LF);
+    let end = match direction {
+        Bias::Left => end.min(offset),
+        Bias::Right => end,
+    };
+    let line = text.slice(start..end);
+    match line.as_str() {
+        Some(text) => boundary(text, start),
+        None => boundary(&line.to_string(), start),
+    }
+    .unwrap_or(limit)
+}
+
+#[cfg(test)]
+mod word_boundary_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn long_multi_line_word_motion_matches_full_prefix_and_suffix() {
+        for middle in [
+            "  термины 👩‍💻  中文  ",
+            " \u{301}\r\n\t\u{200d}🚀 \u{a0}\n\n 🇷🇺🇺🇿\n",
+            "   \n\n    \r\n\u{2003}\n \u{2028}\n",
+        ] {
+            let before = "long draft paragraph\n".repeat(300);
+            let after = "\nnext paragraph after a word".repeat(300);
+            let start = before.len();
+            let raw = before + middle + &after;
+            let text = Rope::from(raw.as_str());
+            assert!(text.as_str().is_none());
+            for index in middle.char_indices().map(|(i, _)| start + i).chain([
+                0,
+                start + middle.len(),
+                raw.len(),
+            ]) {
+                let previous = raw[..index]
+                    .split_word_bound_indices()
+                    .rfind(|(_, word)| !word.trim_start().is_empty())
+                    .map_or(0, |(i, _)| i);
+                let next = raw[index..]
+                    .split_word_bound_indices()
+                    .find(|(_, word)| !word.trim_start().is_empty())
+                    .map_or(raw.len(), |(i, word)| index + i + word.len());
+                assert_eq!(word_boundary(&text, index, Bias::Left), previous);
+                assert_eq!(word_boundary(&text, index, Bias::Right), next);
+            }
+        }
+    }
+}
 
 pub(super) const EDITOR_ELEMENT_ID: &str = "input-state";
 
@@ -359,6 +462,44 @@ impl ColumnarPoint {
             columns_past_line_end,
         }
     }
+}
+
+/// A single nonempty clipboard text already has an immutable buffer for
+/// the duration of paste. Keep aggregation and path fallback in GPUI.
+fn clipboard_text_for_paste(clipboard: &ClipboardItem) -> Option<Cow<'_, str>> {
+    let mut text = clipboard.entries().iter().filter_map(|entry| match entry {
+        gpui::ClipboardEntry::String(text) if !text.text.is_empty() => Some(text.text.as_str()),
+        _ => None,
+    });
+    if let Some(first) = text.next()
+        && text.next().is_none()
+    {
+        Some(Cow::Borrowed(first))
+    } else {
+        clipboard.text().map(Cow::Owned)
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn paste_text_borrows_only_the_single_nonempty_part() {
+    let mut clipboard =
+        ClipboardItem::new_string_with_metadata("слово\n".repeat(1024), "note".into());
+    clipboard.entries.insert(0, String::new().into());
+    let gpui::ClipboardEntry::String(item) = &clipboard.entries[1] else {
+        panic!("fixture must contain text");
+    };
+    let source = item.text.as_ptr();
+    let text = clipboard_text_for_paste(&clipboard).expect("text");
+    assert!(matches!(&text, Cow::Borrowed(_)));
+    assert_eq!(text.as_ptr(), source);
+    assert_eq!(text.as_ref(), clipboard.text().unwrap());
+
+    clipboard.entries.push("end".to_owned().into());
+    let text = clipboard_text_for_paste(&clipboard).expect("joined text");
+    assert!(matches!(&text, Cow::Owned(_)));
+    assert_eq!(text.as_ref(), clipboard.text().unwrap());
+    assert!(clipboard_text_for_paste(&ClipboardItem::new_string(String::new())).is_none());
 }
 
 /// The document and selections a paste was asked to replace, taken when the
@@ -2069,14 +2210,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-        // FIXME: Avoid to_string
-        let left_part = self.text.slice(0..offset).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
-            .rfind(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        self.token_boundary(target, Bias::Left)
+        self.token_boundary(word_boundary(&self.text, offset, Bias::Left), Bias::Left)
     }
 
     /// Return the next end offset of the word after `offset`.
@@ -2087,13 +2221,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-        let right_part = self.text.slice(offset..self.text.len()).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(right_part.as_str())
-            .find(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, s)| offset + i + s.len())
-            .unwrap_or(self.text.len());
-        self.token_boundary(target, Bias::Right)
+        self.token_boundary(word_boundary(&self.text, offset, Bias::Right), Bias::Right)
     }
 
     /// Get start of line byte offset for the given `offset`.
@@ -3382,9 +3510,11 @@ impl<M: InputModeKind> InputBaseState<M> {
             .collect();
         selections.sort_by_key(|sel| sel.start);
 
-        let bytes = selections.iter().fold(selections.len().saturating_sub(1), |n, sel| {
-            n.checked_add(sel.len()).expect("clipboard text too large")
-        });
+        let bytes = selections
+            .iter()
+            .fold(selections.len().saturating_sub(1), |n, sel| {
+                n.checked_add(sel.len()).expect("clipboard text too large")
+            });
         let mut text = String::with_capacity(bytes);
         for (i, sel) in selections.into_iter().enumerate() {
             if i != 0 {
@@ -3499,15 +3629,21 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut new_text) = clipboard.text().filter(|text| !text.is_empty()) else {
+        let Some(new_text) = clipboard_text_for_paste(&clipboard) else {
             return;
         };
         // A paste is one atomic edit, never part of a typing run.
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
 
         if !self.is_multi_line() {
-            new_text = new_text.replace('\n', "");
-            self.replace_text_in_range_silent(None, &new_text, window, cx);
+            let stripped;
+            let text = if new_text.contains('\n') {
+                stripped = new_text.replace('\n', "");
+                stripped.as_str()
+            } else {
+                new_text.as_ref()
+            };
+            self.replace_text_in_range_silent(None, text, window, cx);
             self.scroll_to(self.cursor(), None, cx);
             return;
         }
@@ -3526,12 +3662,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         if count > 1 && lines.clone().take(count.saturating_add(1)).count() == count {
             let mut selections: Vec<CursorSelection> = self.selections.iter().copied().collect();
             selections.sort_by_key(|sel| sel.start);
-            let edits: Vec<(Range<usize>, String)> = selections
-                .iter()
-                .zip(lines)
-                .map(|(sel, line)| (sel.start..sel.end, line.to_owned()))
-                .collect();
-            self.replace_text_in_ranges(&edits, window, cx);
+            // The paired lines live as long as this synchronous edit.
+            self.replace_text_edits(
+                selections
+                    .into_iter()
+                    .zip(lines)
+                    .map(|(sel, line)| (sel.start..sel.end, line)),
+                window,
+                cx,
+            );
         } else {
             self.replace_text_in_range_silent(None, &new_text, window, cx);
         }
@@ -3540,7 +3679,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// The intent of a batch the caller did not label: inserting text at
     /// collapsed cursors is typing, anything else stands on its own.
-    fn typing_intent(&self, edits: &[(Range<usize>, String)], new_text: &str) -> EditIntent {
+    fn typing_intent(&self, edits: &[(Range<usize>, &str)], new_text: &str) -> EditIntent {
         if !new_text.is_empty()
             && !new_text.contains(['\n', '\r'])
             && edits.iter().all(|(range, _)| range.is_empty())
@@ -3603,7 +3742,9 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let range =
             text.clip_offset(range.start, Bias::Left)..text.clip_offset(range.end, Bias::Right);
-        let old_text = text.slice(range.clone()).to_string();
+        // RopeSlice's owned conversion allocates the exact byte length.
+        // Move it into history instead of copying the removed text.
+        let old_text = String::from(text.slice(range.clone()));
         let new_range = range.start..range.start + new_text.len();
 
         let intent = requested_intent.unwrap_or_else(|| {
@@ -3624,7 +3765,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             selection_after.unwrap_or_else(|| (new_range.end..new_range.end).into());
 
         let open_transaction = self.undo_manager.has_open_transaction();
-        let mut change = Change::new(range, &old_text, new_range, new_text);
+        let mut change = Change::new(range, old_text, new_range, new_text);
         change.token_delta = token_delta;
         let recorded = self.undo_manager.record_transaction(change, intent);
         // A batch records its own cursor sets. This covers a change that is a
@@ -4540,7 +4681,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_editable() || edits.is_empty() {
+        self.replace_text_edits(
+            edits
+                .iter()
+                .map(|(range, text)| (range.clone(), text.as_str())),
+            window,
+            cx,
+        );
+    }
+
+    /// Borrow typed/pasted text through the synchronous commit. History still
+    /// snapshots the inserted text before the caller drops its buffer.
+    fn replace_text_edits<'a>(
+        &mut self,
+        edits: impl Iterator<Item = (Range<usize>, &'a str)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut edits = edits.peekable();
+        if !self.is_editable() || edits.peek().is_none() {
             return;
         }
 
@@ -4549,12 +4708,20 @@ impl<M: InputModeKind> InputBaseState<M> {
         M::hide_context_menu(self, cx);
         M::clear_inline_completion(self, cx);
 
+        let normalized = edits
+            .map(|(range, text)| (self.normalize_token_range(range), text))
+            .collect();
+        self.apply_text_edits(normalized, window, cx);
+    }
+
+    fn apply_text_edits(
+        &mut self,
+        mut sorted: Vec<(Range<usize>, &str)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Sort descending by start so applying front-of-vec first edits the
         // highest offsets first, leaving lower offsets unchanged.
-        let mut sorted: Vec<(Range<usize>, &str)> = edits
-            .iter()
-            .map(|(range, text)| (self.normalize_token_range(range.clone()), text.as_str()))
-            .collect();
         sorted.sort_by_key(|edit| std::cmp::Reverse(edit.0.start));
         if !self.token_spans().is_empty() {
             let mut merged: Vec<(Range<usize>, &str)> = Vec::with_capacity(sorted.len());
@@ -4940,10 +5107,10 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 && !self.selections.is_single();
             if multi_cursor {
                 self.selections.merge_overlapping();
-                let mut edits: Vec<(Range<usize>, String)> = self
+                let mut edits: Vec<(Range<usize>, &str)> = self
                     .selections
                     .iter()
-                    .map(|sel| (sel.start..sel.end, new_text.to_string()))
+                    .map(|sel| (sel.start..sel.end, new_text))
                     .collect();
                 edits.sort_by_key(|(range, _)| range.start);
                 // One keystroke across several cursors is one batch, committed
@@ -4953,7 +5120,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                     requested_intent.unwrap_or_else(|| self.typing_intent(&edits, new_text));
                 self.undo_manager.begin_transaction_with(intent);
                 self.undo_manager.set_pending_intent(intent);
-                self.replace_text_in_ranges(&edits, window, cx);
+                self.replace_text_edits(edits.into_iter(), window, cx);
                 self.undo_manager.commit_transaction();
             } else {
                 if range_utf16.is_some() {
@@ -4965,7 +5132,11 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 if let Some((open_len, closer)) = self.auto_close_target(&range, new_text) {
                     // One edit keeps the pair atomic even at undo coalescing limits.
                     let replacement = format!("{new_text}{closer}");
-                    self.replace_text_in_ranges(&[(range.clone(), replacement)], window, cx);
+                    self.replace_text_edits(
+                        std::iter::once((range.clone(), replacement.as_str())),
+                        window,
+                        cx,
+                    );
                     let cursor = range.start + new_text.len();
                     self.mode.track_auto_closed_pair(
                         cursor - open_len..cursor,
@@ -4980,11 +5151,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                         self.selections.iter().copied().collect(),
                     );
                 } else {
-                    self.replace_text_in_ranges(
-                        &[(range.clone(), new_text.to_string())],
-                        window,
-                        cx,
-                    );
+                    self.replace_text_edits(std::iter::once((range.clone(), new_text)), window, cx);
                 }
             }
             if ends_composition {
@@ -9498,7 +9665,6 @@ mod tests {
         replay_input_edits(&mut text, &events[0]);
         assert_eq!(text, "9,999");
     }
-
 
     #[gpui::test]
     fn full_replacements_keep_the_newly_updated_highlighter(cx: &mut TestAppContext) {

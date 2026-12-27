@@ -1,7 +1,7 @@
 //! Parse only the source sides painted by the unified diff, once per file.
 //! Colors use the same tree-sitter registry and theme as native code editors.
 use crate::diff::{File, Kind};
-use gpui_kit::base::input::Rope;
+use gpui_kit::base::input::RopeBuilder;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
 use gpui_kit::{App, EntityId, HighlightStyle, SharedString, Task};
@@ -10,21 +10,89 @@ use std::{cell::OnceCell, rc::Rc, sync::Arc};
 
 type Span = (Range<usize>, HighlightStyle);
 
+/// Diff offsets are ordinary UTF-8 byte positions, not native pointers.
+enum PaintSpans {
+    Compact(Vec<(Range<u32>, u32)>),
+    Wide(Vec<(Range<usize>, usize)>),
+}
+
+impl PaintSpans {
+    fn new(ranges: &[Option<Range<usize>>], palette_limit: usize) -> Self {
+        // Direction-independent byte ranges and palette IDs fit in most diffs.
+        // Leave enormous files on native-width indices rather than truncating.
+        if palette_limit <= u32::MAX as usize
+            && ranges
+                .iter()
+                .flatten()
+                .all(|row| row.len() <= u32::MAX as usize)
+        {
+            Self::Compact(Vec::new())
+        } else {
+            Self::Wide(Vec::new())
+        }
+    }
+
+    fn push(&mut self, range: Range<usize>, style: usize) {
+        match self {
+            Self::Compact(spans) => {
+                spans.push((range.start as u32..range.end as u32, style as u32))
+            }
+            Self::Wide(spans) => spans.push((range, style)),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Compact(spans) => spans.len(),
+            Self::Wide(spans) => spans.len(),
+        }
+    }
+
+    fn finish(mut self) -> Self {
+        match &mut self {
+            Self::Compact(spans) => spans.shrink_to_fit(),
+            Self::Wide(spans) => spans.shrink_to_fit(),
+        }
+        self
+    }
+
+    fn row(&self, indices: Range<usize>) -> impl Iterator<Item = (Range<usize>, usize)> + '_ {
+        let (compact, wide) = match self {
+            Self::Compact(spans) => (&spans[indices], &[][..]),
+            Self::Wide(spans) => (&[][..], &spans[indices]),
+        };
+        compact
+            .iter()
+            .map(|(range, style)| (range.start as usize..range.end as usize, *style as usize))
+            .chain(wide.iter().map(|(range, style)| (range.clone(), *style)))
+    }
+}
+
 /// A file side owns one span buffer; line endings index borrowed slices for paint.
 struct Side {
     ends: Vec<usize>,
+    // A sparse old side indexes only deletion rows. Both arrays use the
+    // same order; absent unified rows draw from the new side or have no color.
+    rows: Option<Vec<usize>>,
     // The same handful of colors is used for thousands of tokens. Keep one
     // copy of each full style and resolve only rows being painted.
     palette: Vec<HighlightStyle>,
-    spans: Box<[(Range<usize>, usize)]>,
+    spans: PaintSpans,
 }
 
 impl Side {
     fn line(&self, index: usize) -> impl Iterator<Item = Span> + '_ {
-        let start = if index == 0 { 0 } else { self.ends[index - 1] };
-        self.spans[start..self.ends[index]]
-            .iter()
-            .map(|(range, style)| (range.clone(), self.palette[*style]))
+        let index = match &self.rows {
+            Some(rows) => rows.binary_search(&index).ok(),
+            None => Some(index),
+        };
+        let indices = index.map_or(0..0, |index| {
+            let start = if index == 0 { 0 } else { self.ends[index - 1] };
+            start..self.ends[index]
+        });
+        self.spans
+            .row(indices)
+            .map(|(range, style)| (range, self.palette[style]))
     }
 }
 
@@ -151,21 +219,38 @@ pub(super) fn expand_tabs(line: &str) -> Cow<'_, str> {
     }
 }
 
-fn append_expanded(source: &mut String, line: &str) {
+fn append_expanded(source: &mut RopeBuilder, line: &str) -> usize {
     let mut parts = line.split('\t');
-    source.push_str(parts.next().unwrap_or_default());
+    let first = parts.next().unwrap_or_default();
+    source.append(first);
+    let mut len = first.len();
     for part in parts {
-        source.push_str(TAB_SPACES);
-        source.push_str(part);
+        source.append(TAB_SPACES);
+        source.append(part);
+        len += TAB_SPACES.len() + part.len();
     }
+    len
 }
 
 fn side(file: &File, old: bool, theme: &HighlightTheme) -> Option<Side> {
-    let mut source = String::new();
-    let mut ranges = vec![None; file.lines.len()];
+    // Build the parser's rope directly. Don't keep a second flat copy
+    // of the source alive across the native parse and span projection.
+    let mut source = RopeBuilder::new();
+    let mut offset = 0;
+    // The unified view never paints old context. Keep it in the parser input
+    // for multiline tokens, but retain old color ranges only for deletions.
+    // Sparse sides avoid allocating a range and an endpoint per unified row.
+    let sparse = old && file.removed <= file.lines.len() / 4;
+    let mut rows = sparse.then(|| Vec::with_capacity(file.removed));
+    let mut ranges = if sparse {
+        Vec::with_capacity(file.removed)
+    } else {
+        vec![None; file.lines.len()]
+    };
     for row in file.syntax_rows() {
         let Some((index, line)) = row else {
-            source.push('\n');
+            source.append("\n");
+            offset += 1;
             continue;
         };
         if line.kind == Kind::Note
@@ -174,10 +259,19 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Option<Side> {
         {
             continue;
         }
-        let start = source.len();
-        append_expanded(&mut source, &line.text);
-        ranges[index] = Some(start..source.len());
-        source.push('\n');
+        let start = offset;
+        offset += append_expanded(&mut source, &line.text);
+        if !old || line.kind == Kind::Removed {
+            let range = Some(start..offset);
+            if let Some(rows) = &mut rows {
+                rows.push(index);
+                ranges.push(range);
+            } else {
+                ranges[index] = range;
+            }
+        }
+        source.append("\n");
+        offset += 1;
     }
     let path = if old {
         file.old_path.as_deref().unwrap_or(&file.path)
@@ -185,8 +279,12 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Option<Side> {
         &file.path
     };
     let mut highlighter = SyntaxHighlighter::new(&language(path));
-    highlighter.update(None, &Rope::from_str(&source), None);
-    project_styles(ranges, highlighter.styles(&(0..source.len()), theme))
+    let source = source.finish();
+    debug_assert_eq!(offset, source.len());
+    highlighter.update(None, &source, None);
+    let mut side = project_styles(ranges, highlighter.styles(&(0..source.len()), theme))?;
+    side.rows = rows;
+    Some(side)
 }
 
 fn project_styles(ranges: Vec<Option<Range<usize>>>, mut styles: Vec<Span>) -> Option<Side> {
@@ -197,7 +295,7 @@ fn project_styles(ranges: Vec<Option<Range<usize>>>, mut styles: Vec<Span>) -> O
         return None;
     }
     let mut ends = Vec::with_capacity(ranges.len());
-    let mut spans = Vec::new();
+    let mut spans = PaintSpans::new(&ranges, styles.len());
     let mut palette = Vec::new();
     let mut ids = std::collections::HashMap::new();
     // Both sequences are ordered; do not rescan every token for every line.
@@ -221,15 +319,16 @@ fn project_styles(ranges: Vec<Option<Range<usize>>>, mut styles: Vec<Span>) -> O
                     palette.push(*style);
                     palette.len() - 1
                 });
-                spans.push((start..end, id));
+                spans.push(start..end, id);
             }
         }
         ends.push(spans.len());
     }
-    (!spans.is_empty()).then(|| Side {
+    (spans.len() != 0).then(|| Side {
         ends,
+        rows: None,
         palette,
-        spans: spans.into_boxed_slice(),
+        spans: spans.finish(),
     })
 }
 
@@ -280,9 +379,11 @@ mod tests {
     #[test]
     fn visible_text_and_highlighter_agree_on_tabs_and_unicode() {
         for raw in ["", "    e\u{301}🦀", "\tначало\tтекст", "a\t\t🦀\t", "\t"] {
-            let mut highlighter = String::new();
-            append_expanded(&mut highlighter, raw);
-            assert_eq!(expand_tabs(raw), highlighter);
+            let mut highlighter = RopeBuilder::new();
+            let len = append_expanded(&mut highlighter, raw);
+            let parsed = highlighter.finish();
+            assert_eq!(len, parsed.len());
+            assert_eq!(expand_tabs(raw), parsed.to_string());
             assert_eq!(
                 matches!(expand_tabs(raw), Cow::Borrowed(_)),
                 !raw.contains('\t')
@@ -320,6 +421,29 @@ mod tests {
     }
 
     #[test]
+    fn sparse_deletion_colors_do_not_retain_old_context_but_use_it_to_parse() {
+        let files = crate::diff::parse(
+            "diff --git a/lib.rs b/lib.rs\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1,7 +1,7 @@\n /* context\n-старое значение\n+новое значение\n  продолжение\n */\n const A: u8 = 1;\n const B: u8 = 2;\n const C: u8 = 3;\n",
+            &[],
+        );
+        let file = &files[0];
+        let syntax = Syntax::new(file, &HighlightTheme::default_dark());
+        let old = syntax.before.as_ref().unwrap();
+        assert_eq!(old.rows.as_deref(), Some(&[1][..]));
+        assert_eq!(old.ends.len(), 1);
+        assert!(old.line(0).next().is_none());
+        assert!(old.line(4).next().is_none());
+        // Without the old opening comment, this text would not have a
+        // highlight covering the entire deleted line.
+        assert!(
+            old.line(1)
+                .any(|(span, _)| span == (0..file.lines[1].text.len()))
+        );
+        assert!(syntax.line(0, false).next().is_some());
+        assert!(syntax.line(2, false).next().is_some());
+    }
+
+    #[test]
     fn default_highlight_spans_leave_no_cached_rows_without_overrides() {
         let plain = [(0..11, HighlightStyle::default())];
         let rows = [Some(0..5), Some(6..11)];
@@ -333,6 +457,42 @@ mod tests {
         let projected = project_styles(rows.to_vec(), mixed).unwrap();
         assert!(projected.line(0).eq([(2..5, marked)]));
         assert!(projected.line(1).eq([(0..2, marked)]));
+    }
+
+    #[test]
+    fn projected_spans_preserve_row_relative_offsets_after_a_large_prefix() {
+        let marked = HighlightStyle {
+            font_weight: Some(gpui_kit::FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        // Absolute source offsets are not stored, only offsets within a row.
+        let start = (u32::MAX as usize).saturating_add(64).min(usize::MAX - 100);
+        let side = project_styles(
+            vec![None, Some(start..start + 22), Some(start + 23..start + 30)],
+            vec![(start + 15..start + 27, marked)],
+        )
+        .unwrap();
+        assert!(matches!(side.spans, PaintSpans::Compact(_)));
+        assert_eq!(side.line(0).next(), None);
+        assert!(side.line(1).eq([(15..22, marked)]));
+        assert!(side.line(2).eq([(0..4, marked)]));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_line_beyond_compact_range_preserves_exact_wide_highlights() {
+        let marked = HighlightStyle {
+            font_weight: Some(gpui_kit::FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        let start = u32::MAX as usize + 1;
+        let side = project_styles(
+            vec![Some(0..start + 16)],
+            vec![(start + 1..start + 9, marked)],
+        )
+        .unwrap();
+        assert!(matches!(side.spans, PaintSpans::Wide(_)));
+        assert!(side.line(0).eq([(start + 1..start + 9, marked)]));
     }
 
     #[test]

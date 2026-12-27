@@ -19,10 +19,10 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
+use ghostty_vt::Terminal as Vt;
 use ghostty_vt::terminal::{
     ClipboardWritePolicy, CompressionMode, CompressionResult, Event, Mode, Options, ScrollViewport,
 };
-use ghostty_vt::{RenderState, Terminal as Vt};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
 use super::{Base, Grid, Screen, Signal, Spawned, paste_bytes};
@@ -102,13 +102,7 @@ impl Terminal {
         let (redraw_tx, redraw) = async_channel::bounded(1);
         let shared = Arc::new(Shared {
             view: Mutex::new(View {
-                screen: Arc::new(Screen {
-                    columns: grid.columns,
-                    rows: vec![Vec::new(); grid.rows],
-                    cursor: None,
-                    scrolled: 0,
-                    history: 0,
-                }),
+                screen: Arc::new(Screen::empty(grid)),
                 base,
                 grid,
                 scroll: 0,
@@ -293,7 +287,7 @@ fn run(
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return Err(io::Error::last_os_error().into());
         }
-        Ok((vt, RenderState::new()?, fd, grid, base))
+        Ok((vt, snapshot::Frames::new()?, fd, grid, base))
     };
     let (mut vt, mut render, fd, mut grid, mut base) = match init() {
         Ok(value) => {
@@ -317,8 +311,6 @@ fn run(
     let mut last_frame = Instant::now() - FRAME_TIME;
     let mut compression_activity = vt.compression_activity()?;
     let mut compression_due: Option<Instant> = None;
-    let mut rows = ghostty_vt::render::RowIterator::new()?;
-    let mut cells = ghostty_vt::render::CellIterator::new()?;
     loop {
         if shared.shutdown.load(Ordering::Acquire) {
             break;
@@ -479,7 +471,7 @@ fn run(
                     && last_frame.elapsed() >= FRAME_TIME
                     && shared.frame_credit.swap(false, Ordering::AcqRel)))
         {
-            let mut screen = snapshot::snapshot(&vt, &mut render, &mut rows, &mut cells, base)?;
+            let mut screen = render.snapshot(&vt, base)?;
             if eof || process.is_none() {
                 screen.cursor = None;
             }

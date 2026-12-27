@@ -186,12 +186,12 @@ impl Workspace {
                     for row in page.data {
                         let row = crate::conversations::from_codex_owned(row);
                         if !self.deleting_sessions.contains(&row.key) {
-                            crate::conversations::upsert_summary(&mut self.sessions, row);
+                            self.sessions.upsert(row);
                         }
                     }
                 } else {
                     crate::conversations::merge_codex_page(
-                        &mut self.sessions,
+                        self.sessions.make_mut(),
                         page.data,
                         &self.deleting_sessions.iter().cloned().collect(),
                     );

@@ -89,24 +89,29 @@ impl LineWrapper {
         let mut last_wrap_ix = 0;
         let mut index = 0;
         let Self {
-            text_buffer: text,
+            text_buffer,
             char_widths,
             text_system,
             font_id,
             font_size,
         } = self;
-        text.clear();
-        for fragment in fragments {
-            match fragment {
-                LineFragment::Text {
-                    text: fragment_text,
-                } => text.push_str(fragment_text),
-                // This placeholder keeps inline elements attached to adjacent words
-                LineFragment::Element { len_utf8, .. } => {
-                    text.extend(iter::repeat_n('a', *len_utf8));
+        text_buffer.clear();
+        let text = if let [LineFragment::Text { text }] = fragments {
+            // Inline flow asks for one wrap at a time on a shrinking suffix.
+            // A single text fragment already has all of its Unicode context.
+            *text
+        } else {
+            for fragment in fragments {
+                match fragment {
+                    LineFragment::Text { text } => text_buffer.push_str(text),
+                    // Keep inline elements attached to adjacent words.
+                    LineFragment::Element { len_utf8, .. } => {
+                        text_buffer.extend(iter::repeat_n('a', *len_utf8));
+                    }
                 }
             }
-        }
+            text_buffer.as_str()
+        };
         let mut break_indices = Self::break_indices(text).peekable();
         let mut grapheme_indices = text
             .grapheme_indices(true)
@@ -1037,6 +1042,33 @@ mod tests {
                 .collect::<Vec<_>>(),
             &[Boundary::new(12, 0),], // special chars above take up 3, 2 and 3 bytes, so boundary ends up at 12
         );
+    }
+
+    #[test]
+    fn single_text_suffix_wraps_without_filling_the_join_buffer() {
+        let mut wrapper = build_wrapper();
+        let text = "alpha e\u{301} 你好 👩\u{200d}💻 beta ".repeat(4096);
+        let width = px(260.);
+        let adjustment = IndentAdjustment::SameIndent;
+        let plain: Vec<_> = wrapper
+            .wrap_line(&[LineFragment::text(&text)], width, adjustment)
+            .take(8)
+            .collect();
+        assert_eq!(plain.len(), 8);
+        assert_eq!(wrapper.text_buffer.capacity(), 0);
+
+        // Preserve wrapping across fragment boundaries, including a grapheme
+        // split between its base and combining mark.
+        let (first, last) = text.split_at("alpha e".len());
+        let split: Vec<_> = wrapper
+            .wrap_line(
+                &[LineFragment::text(first), LineFragment::text(last)],
+                width,
+                adjustment,
+            )
+            .take(8)
+            .collect();
+        assert_eq!(split, plain);
     }
 
     #[test]

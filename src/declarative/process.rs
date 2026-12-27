@@ -394,8 +394,11 @@ impl Process {
                         return;
                     }
                     let written = (|| -> Result<()> {
-                        let bytes = match frame.payload {
-                            Payload::Encoded(bytes) => bytes,
+                        match frame.payload {
+                            Payload::Encoded(bytes) => {
+                                stdin.write_all(&bytes)?;
+                                stdin.flush()?;
+                            }
                             Payload::Render {
                                 message,
                                 empty_source_bytes,
@@ -408,14 +411,11 @@ impl Process {
                                     _ => None,
                                 };
                                 let size = io::encoded_render_size(empty_source_bytes, source)?;
-                                let bytes = io::encode(&message, size)?;
                                 frame.shared.shrink(size);
                                 frame.local.shrink(size);
-                                bytes
+                                io::write_render(&mut stdin, &message, size)?;
                             }
-                        };
-                        stdin.write_all(&bytes)?;
-                        stdin.flush()?;
+                        }
                         Ok(())
                     })();
                     if let Err(error) = written {

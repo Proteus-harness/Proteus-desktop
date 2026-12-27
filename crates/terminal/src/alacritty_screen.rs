@@ -1,5 +1,7 @@
 //! Immutable snapshot of the visible terminal screen with resolved colors.
 
+use std::sync::Arc;
+
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Line;
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -16,6 +18,7 @@ where
     let content = term.renderable_content();
     let columns = term.columns();
     let mut rows = Vec::with_capacity(term.screen_lines());
+    let empty = Arc::default();
     let grid = term.grid();
     let padding = Cell::default();
     // Resolve the default color once per screen, including any current
@@ -82,7 +85,11 @@ where
             push_cell(&mut row, column, width, style, 0, append_cell);
         }
         trim(&mut row);
-        rows.push(row);
+        rows.push(if row.is_empty() {
+            Arc::clone(&empty)
+        } else {
+            Arc::new(row)
+        });
     }
     let cursor = (content.cursor.shape != CursorShape::Hidden)
         .then(|| point_to_viewport(content.display_offset, content.cursor.point))
@@ -93,7 +100,7 @@ where
         .map(|point| (point.line, point.column.0));
     Screen {
         columns,
-        rows,
+        rows: rows.into(),
         cursor,
         scrolled: content.display_offset,
         history: term.history_size(),
@@ -260,18 +267,26 @@ mod tests {
         let mut parser: Processor = Processor::new();
         parser.advance(
             &mut term,
-            "a\x1b[8m界\x1b[0mb\r\nx\x1b[8m界\x1b[0m\r\n\x1b[8;41m界\x1b[0m!"
-                .as_bytes(),
+            "a\x1b[8m界\x1b[0mb\r\nx\x1b[8m界\x1b[0m\r\n\x1b[8;41m界\x1b[0m!".as_bytes(),
         );
         let screen = snapshot(&term, Base::DEFAULT);
         let first = &screen.rows[0][0];
-        assert_eq!((first.column, first.width, first.text.as_str()), (0, 4, "a  b"));
+        assert_eq!(
+            (first.column, first.width, first.text.as_str()),
+            (0, 4, "a  b")
+        );
         let second = &screen.rows[1][0];
-        assert_eq!((second.column, second.width, second.text.as_str()), (0, 1, "x"));
+        assert_eq!(
+            (second.column, second.width, second.text.as_str()),
+            (0, 1, "x")
+        );
         let [painted, following] = screen.rows[2].as_slice() else {
             panic!("expected painted blank and following text");
         };
-        assert_eq!((painted.column, painted.width, painted.text.as_str()), (0, 2, "  "));
+        assert_eq!(
+            (painted.column, painted.width, painted.text.as_str()),
+            (0, 2, "  ")
+        );
         assert_eq!(painted.style.background, Some(Base::DEFAULT.ansi[1]));
         assert_eq!((following.column, following.text.as_str()), (2, "!"));
         assert_eq!(screen.cursor, Some((2, 3)));
@@ -293,15 +308,24 @@ mod tests {
         let [middle] = screen.rows[0].as_slice() else {
             panic!("expected one text run");
         };
-        assert_eq!((middle.column, middle.width, middle.text.as_str()), (0, 3, "a b"));
+        assert_eq!(
+            (middle.column, middle.width, middle.text.as_str()),
+            (0, 3, "a b")
+        );
         let [trailing] = screen.rows[1].as_slice() else {
             panic!("expected one trimmed text run");
         };
-        assert_eq!((trailing.column, trailing.width, trailing.text.as_str()), (0, 1, "x"));
+        assert_eq!(
+            (trailing.column, trailing.width, trailing.text.as_str()),
+            (0, 1, "x")
+        );
         let [painted, following] = screen.rows[2].as_slice() else {
             panic!("expected painted blank and following text");
         };
-        assert_eq!((painted.column, painted.width, painted.text.as_str()), (0, 2, "  "));
+        assert_eq!(
+            (painted.column, painted.width, painted.text.as_str()),
+            (0, 2, "  ")
+        );
         assert_eq!(painted.style.background, Some(Base::DEFAULT.ansi[1]));
         assert_eq!((following.column, following.text.as_str()), (2, "!"));
     }
@@ -327,8 +351,14 @@ mod tests {
         let [text, painted] = screen.rows[2].as_slice() else {
             panic!("expected text and one painted blank");
         };
-        assert_eq!((text.column, text.width, text.text.as_str()), (0, 3, "界e\u{301}"));
-        assert_eq!((painted.column, painted.width, painted.text.as_str()), (3, 1, " "));
+        assert_eq!(
+            (text.column, text.width, text.text.as_str()),
+            (0, 3, "界e\u{301}")
+        );
+        assert_eq!(
+            (painted.column, painted.width, painted.text.as_str()),
+            (3, 1, " ")
+        );
         assert_eq!(painted.style.background, Some(Base::DEFAULT.ansi[1]));
         assert_eq!(screen.cursor, None);
     }

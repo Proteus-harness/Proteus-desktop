@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{BufWriter, Write as _};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
@@ -724,10 +725,36 @@ pub(crate) fn save_at(preferences: &Preferences, path: &Path) -> Result<()> {
     if let Some(existing) = read_existing(path)? {
         check_schema(&existing, path)?;
     }
-    let text = serde_json::to_string_pretty(preferences)?;
-    let draft = path.with_extension("json.tmp");
-    fs::write(&draft, text).with_context(|| format!("failed to write {}", draft.display()))?;
-    fs::rename(&draft, &path).with_context(|| format!("failed to write {}", path.display()))
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staging = tempfile::Builder::new();
+    staging.prefix(".preferences-").suffix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Match File::create's ordinary mode, still constrained by umask.
+        staging.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut draft = staging
+        .tempfile_in(parent)
+        .with_context(|| format!("failed to stage {}", path.display()))?;
+    {
+        let mut write = BufWriter::with_capacity(8 * 1024, draft.as_file_mut());
+        serde_json::to_writer_pretty(&mut write, preferences)
+            .with_context(|| format!("failed to write {}", path.display()))?;
+        write
+            .flush()
+            .with_context(|| format!("failed to write {}", path.display()))?;
+    }
+    // A failed serialization or flush drops only this writer's sibling.
+    // Publish only the complete pretty JSON, without a document-sized String.
+    draft
+        .persist(path)
+        .map(|_| ())
+        .map_err(|error| error.error)
+        .with_context(|| format!("failed to write {}", path.display()))
 }
 
 #[cfg(test)]
@@ -994,6 +1021,55 @@ mod tests {
                 .contains("retain me")
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn staged_preferences_keep_the_exact_pretty_wire_on_create_and_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let mut prefs = Preferences::default();
+        for i in 0..1024 {
+            let key = dir.path().join(format!("project {i} Пример"));
+            let value = dir.path().join(format!("visual {i} 🎨.json"));
+            prefs.visual_configs.bindings.insert(key, value);
+        }
+        for theme in ["Тема\"\n", "Dark 🎨"] {
+            prefs.themes.dark = theme.to_owned();
+            super::save_at(&prefs, &path).unwrap();
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                serde_json::to_string_pretty(&prefs).unwrap().into_bytes()
+            );
+            assert_eq!(super::load_at(&path).unwrap(), prefs);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_preference_serialization_keeps_the_previous_file_and_no_partial_stage() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let mut prefs = Preferences::default();
+        super::save_at(&prefs, &path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        // On Unix a real filesystem name can fail JSON's UTF-8 requirement.
+        // Put it after enough valid data to force writes to the staging file.
+        let values = &mut prefs.visual_configs.bindings;
+        for i in 0..1024 {
+            values.insert(
+                dir.path().join(format!("project-{i}")),
+                dir.path().join("valid.json"),
+            );
+        }
+        values.insert(
+            dir.path().join("zzz-invalid"),
+            dir.path().join(std::ffi::OsString::from_vec(vec![0xff])),
+        );
+        assert!(super::save_at(&prefs, &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

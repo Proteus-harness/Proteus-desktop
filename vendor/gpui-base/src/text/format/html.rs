@@ -98,23 +98,25 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
         ..Default::default()
     };
 
-    let bytes = cleanup_html(&source);
-    let mut cursor = std::io::Cursor::new(bytes);
+    let mut cursor = std::io::Cursor::new(cleanup_html(source));
     // Ref
     // https://github.com/servo/html5ever/blob/main/rcdom/examples/print-rcdom.rs
     let dom = parse_document(RcDom::default(), opts)
         .from_utf8()
         .read_from(&mut cursor)
         .map_err(|e| SharedString::from(format!("{:?}", e)))?;
+    // The DOM owns its text; do not retain the tokenizer input during projection.
+    drop(cursor);
 
     let mut paragraph = HtmlParagraph::default();
     // NOTE: The outer paragraph is not used.
     let node: BlockNode =
         parse_node(&dom.document, &mut paragraph, cx).unwrap_or(BlockNode::Unknown);
+    drop(dom);
     let node = node.compact();
 
     Ok(ParsedDocument {
-        source: source.to_string().into(),
+        source: SharedString::from(source),
         blocks: Arc::new(vec![node]),
     })
 }

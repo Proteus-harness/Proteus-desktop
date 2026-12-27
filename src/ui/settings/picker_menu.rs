@@ -208,7 +208,7 @@ pub(super) trait PickerOwner: Sized + 'static {
 pub(super) struct Searchable<T: Clone + 'static> {
     pub id: ElementId,
     pub label: SharedString,
-    pub options: Rc<Vec<MenuOption<T>>>,
+    pub options: Rc<dyn Fn(&App) -> Rc<Vec<MenuOption<T>>>>,
     pub select: Rc<dyn Fn(T, &mut Window, &mut App)>,
 }
 
@@ -245,7 +245,10 @@ impl<T: Clone + 'static> PickerOwner for ChoiceControl<T> {
     }
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
-        let options = self.selector.options.clone();
+        let options = (self.selector.options)(cx);
+        if options.is_empty() {
+            return;
+        }
         let select = self.selector.select.clone();
         let choices = options
             .iter()

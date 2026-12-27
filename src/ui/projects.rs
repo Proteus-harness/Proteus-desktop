@@ -169,7 +169,9 @@ impl Workspace {
                         }
                         return;
                     }
-                    merge_project_codex_rows(&mut this.sessions, summaries);
+                    if !summaries.is_empty() {
+                        merge_project_codex_rows(this.sessions.make_mut(), summaries);
+                    }
                     this.finish_project_navigation(
                         project,
                         AgentKind::Codex,
@@ -512,12 +514,15 @@ mod tests {
                         Some(archived),
                     ),
                     summary(ChatKey::Proteus("/other".into()), "/other", 6, None),
-                ];
+                ]
+                .into();
                 this.deleting_sessions.insert(deleting).unwrap();
                 assert_eq!(this.last_project_chat(project, cx), Some(other.clone()));
-                this.sessions.reverse();
+                this.sessions.make_mut().reverse();
                 assert_eq!(this.last_project_chat(project, cx), Some(other));
-                this.sessions.retain(|row| row.updated_at_ms != Some(2));
+                this.sessions
+                    .make_mut()
+                    .retain(|row| row.updated_at_ms != Some(2));
                 assert_eq!(this.last_project_chat(project, cx), Some(core.clone()));
                 this.deleting_sessions.insert(core).unwrap();
                 assert_eq!(this.last_project_chat(project, cx), None);

@@ -110,8 +110,10 @@ done
     assert!(!a_dir.exists());
     assert!(b_dir.exists());
     drop(process_b);
-    wait_for(|| !b_dir.exists());
-    assert_eq!(root.read_dir().unwrap().count(), 0);
+    // The executable directory disappears before the reaper removes its
+    // enclosing generation. Wait for the whole catalog, not just the child.
+    wait_for(|| root.read_dir().unwrap().next().is_none());
+    assert!(!b_dir.exists());
 }
 
 #[test]
@@ -666,6 +668,59 @@ fn deferred_render_keeps_the_exact_frame_and_order() {
         );
     }
     wait_for(|| process.state.local_outgoing.usage() == (0, 0));
+}
+
+#[test]
+fn large_render_matches_the_old_wire_and_precedes_following_control() {
+    let script = "import hashlib,json,sys\nfor frame in sys.stdin.buffer:\n msg=json.loads(frame); print(json.dumps({'type':'clipboard','text':msg['type']+':'+hashlib.sha256(frame).hexdigest()}),flush=True)";
+    let (process, signals) = Process::spawn_with_budgets(&fixture(script), budgets(4)).unwrap();
+    let source = "\0\\\nα🧪".repeat(160_000);
+    let render = render_fixture(Some(&source), 0);
+    let control = action(42, 8);
+    let digest = |message: &Outgoing<'_>| {
+        use sha2::{Digest as _, Sha256};
+        format!(
+            "{:x}",
+            Sha256::digest(io::encode(message, io::encoded_size(message).unwrap()).unwrap())
+        )
+    };
+    let expected = [
+        format!("render:{}", digest(&render)),
+        format!("action:{}", digest(&control)),
+    ];
+    process.send_render(render).unwrap();
+    process.send(&control).unwrap();
+    for expected in expected {
+        assert!(
+            matches!(next(&signals), Signal::Message(Incoming::Clipboard { text }) if text == expected)
+        );
+    }
+    wait_for(|| process.state.local_outgoing.usage() == (0, 0));
+}
+
+#[test]
+fn render_write_does_not_retry_the_buffer_on_failure() {
+    #[derive(Default)]
+    struct Broken(usize);
+    impl Write for Broken {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += 1;
+            if self.0 == 1 {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut pipe = Broken::default();
+    let message = render_fixture(Some("\n"), 0);
+    let size = io::encoded_size(&message).unwrap();
+    let error = io::write_render(&mut pipe, &message, size).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(pipe.0, 1);
 }
 
 #[test]

@@ -161,6 +161,144 @@ fn stream_accepts_partial_next_record_and_falls_back_for_multiline_data() {
 }
 
 #[test]
+fn typed_sse_envelope_preserves_fragmented_snapshot_and_response_errors() {
+    use proteus_contracts::app_protocol::{
+        AppServerEvent, AppSessionSnapshot, AppTranscriptMessage, AppTranscriptTool, StdioOutput,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let tool = |row| AppTranscriptTool {
+        parent_call_id: None,
+        terminal: None,
+        call_id: format!("tool-{row}"),
+        name: "read_file".into(),
+        args: serde_json::json!({"path": "synthetic.txt"}),
+        effective_args: None,
+        status: "done".into(),
+        result: Some("Ж\n界\t\"".repeat(512)),
+        metadata: serde_json::json!({
+            "parts": (0..16).map(|part| serde_json::json!({"part": part, "flags": [true, false, true]})).collect::<Vec<_>>(),
+        }),
+    };
+    let snapshot = AppSessionSnapshot {
+        session_id: uuid::Uuid::from_u128(42),
+        stream_id: "synthetic".into(),
+        seq: 19,
+        root_thread_id: None,
+        transcript: (0..50)
+            .map(|row| AppTranscriptMessage {
+                message_id: None,
+                timestamp_ms: Some(row),
+                phase: None,
+                role: "system".into(),
+                text: String::new(),
+                images: Vec::new(),
+                tool: Some(tool(row)),
+                subagent: None,
+                streaming: false,
+                turn_metrics: None,
+            })
+            .collect(),
+        history: None,
+        execution: Default::default(),
+    };
+    let original = serde_json::to_string(&StdioOutput::Event {
+        event: Box::new(AppServerEvent::SessionSnapshot {
+            snapshot: Box::new(snapshot),
+        }),
+    })
+    .unwrap();
+    assert!(original.len() > 256 * 1024);
+    let wire = format!(
+        "event: output\ndata: {original}\n\n: heartbeat\n\n{}",
+        concat!(
+            "data: {\"type\":\"response\",\"id\":null,\"ok\":false,",
+            "\"output\":null,\"error\":\"fixture error\"}\n\n",
+            "data: {\"event\":{\"type\":\"user_message_submitted\",\"text\":\"next\",",
+            "\"images\":[]},\"type\":\"event\"}\n\n",
+        )
+    );
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("GET /events?"), "{line}");
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", wire.len()).unwrap();
+        for part in wire.as_bytes().chunks(1801) {
+            socket.write_all(part).unwrap();
+        }
+    });
+    let api = Api::new(&origin, "synthetic");
+    let mut stream = api.events(Path::new("/synthetic/session")).unwrap();
+    let Some(Ok(super::StreamItem::Event(event))) = stream.next() else {
+        panic!("missing snapshot");
+    };
+    assert!(matches!(*event, AppServerEvent::SessionSnapshot { .. }));
+    assert_eq!(
+        serde_json::to_string(&StdioOutput::Event { event }).unwrap(),
+        original
+    );
+    assert!(matches!(
+        stream.next(),
+        Some(Ok(super::StreamItem::Heartbeat))
+    ));
+    let Some(Err(error)) = stream.next() else {
+        panic!("missing response error");
+    };
+    assert_eq!(error.to_string(), "event stream failed: fixture error");
+    assert!(matches!(
+        stream.next(),
+        Some(Ok(super::StreamItem::Event(event)))
+            if matches!(event.as_ref(), AppServerEvent::UserMessageSubmitted { text, .. } if text == "next")
+    ));
+    assert!(stream.next().is_none());
+    server.join().unwrap();
+}
+
+#[test]
+fn sse_fast_envelope_does_not_relax_or_replace_the_canonical_decoder() {
+    use proteus_contracts::app_protocol::StdioOutput;
+
+    let snapshot = r#"{"session_id":"00000000-0000-0000-0000-00000000002a","stream_id":"fixture","seq":1,"transcript":[],"history":null,"execution":{"active":null,"last":null}}"#;
+    let event = format!(r#"{{"type":"session_snapshot","snapshot":{snapshot}}}"#);
+    for wire in [
+        format!(r#"{{"type":"event","event":{event}}}"#),
+        format!(r#"{{"event":{event},"type":"event"}}"#),
+        format!(
+            r#"{{"type":"event","event":{{"snapshot":{snapshot},"type":"session_snapshot"}}}}"#
+        ),
+        format!(r#"{{"type":"event","event":{event},"extra":true}}"#),
+        format!(
+            r#"{{"type":"event","event":{{"type":"session_snapshot","snapshot":{snapshot},"snapshot":{snapshot}}}}}"#
+        ),
+        format!(r#"{{"type":"event","event":{event}}} 0"#),
+        r#"{"type":"event","event":{"type":"session_snapshot","snapshot":null}}"#.into(),
+    ] {
+        let expected = match serde_json::from_str::<StdioOutput>(&wire) {
+            Ok(StdioOutput::Event { event }) => Ok(serde_json::to_value(event).unwrap()),
+            Ok(_) => Err("unexpected response on the event stream".to_owned()),
+            Err(error) => Err(error.to_string()),
+        };
+        let actual = super::parse_output(&wire)
+            .map(|event| serde_json::to_value(event).unwrap())
+            .map_err(|error| error.to_string());
+        assert_eq!(actual, expected, "{wire}");
+    }
+}
+
+#[test]
 fn transport_timeout_is_not_a_remote_rejection() {
     let wrapped = ureq::Error::Timeout(ureq::Timeout::Global).into_io();
     assert!(super::is_timeout(&wrapped.into()));

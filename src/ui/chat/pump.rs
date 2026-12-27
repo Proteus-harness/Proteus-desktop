@@ -488,7 +488,11 @@ impl Chat {
                     .retain(|key| self.row_positions.contains_key(key));
                 self.full_blocks
                     .retain(|key, _| self.row_positions.contains_key(key));
-                super::tool_chain::reconcile_open(&mut self.open_chains, entries);
+                super::tool_chain::reconcile_open(
+                    &mut self.open_chains,
+                    entries,
+                    &self.row_positions,
+                );
             }
             if self.sent_images.retain(entries) {
                 // Another visible row may be waiting for the released slot.

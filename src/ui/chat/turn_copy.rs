@@ -53,6 +53,16 @@ enum Part {
     Fetched(Box<str>),
 }
 
+impl Part {
+    fn append_to(self, text: &mut String) {
+        text.push_str("\n\n");
+        text.push_str(match &self {
+            Self::Visible(s) => s,
+            Self::Fetched(s) => s,
+        });
+    }
+}
+
 #[derive(Default)]
 struct Parts {
     newest_first: Vec<Part>,
@@ -90,8 +100,8 @@ impl Parts {
     }
 
     fn finish(self) -> Result<String> {
-        let mut parts = self.newest_first.into_iter().rev();
-        let mut text = match parts.next() {
+        let mut parts = self.newest_first.into_iter();
+        let mut text = match parts.next_back() {
             Some(Part::Fetched(first)) => first.into_string(),
             Some(Part::Visible(first)) => {
                 let mut text = String::with_capacity(self.bytes);
@@ -100,13 +110,37 @@ impl Parts {
             }
             None => bail!("В этом ходе нет текста ответа для копирования"),
         };
+        let midpoint = self.bytes / 2;
+        if midpoint >= 1024 * 1024 && text.capacity() < midpoint {
+            // Copy part of the fetched prefix before reserving the entire output,
+            // so those owned fragments have already been freed at the final grow.
+            // Shared visible rows cannot free their text here. Avoid an extra grow
+            // when the owned prefix before halfway is too small to be useful.
+            let mut staged_end = text.len();
+            let mut staged_rows = 0;
+            let mut freed = 0;
+            for part in parts.as_slice().iter().rev() {
+                let Part::Fetched(fragment) = part else {
+                    break;
+                };
+                let end = staged_end + 2 + fragment.len();
+                if end > midpoint {
+                    break;
+                }
+                staged_end = end;
+                staged_rows += 1;
+                freed += fragment.len();
+            }
+            if freed >= 256 * 1024 {
+                text.reserve_exact(staged_end - text.len());
+                for part in parts.by_ref().rev().take(staged_rows) {
+                    part.append_to(&mut text);
+                }
+            }
+        }
         text.reserve_exact(self.bytes - text.len());
-        for part in parts {
-            text.push_str("\n\n");
-            text.push_str(match &part {
-                Part::Visible(s) => s,
-                Part::Fetched(s) => s,
-            });
+        for part in parts.rev() {
+            part.append_to(&mut text);
         }
         Ok(text)
     }

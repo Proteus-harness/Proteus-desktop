@@ -22,7 +22,7 @@ impl Workspace {
     ) -> String {
         let summary = crate::conversations::from_codex(&opened.metadata);
         let id = summary.key.tab_id();
-        crate::conversations::upsert_summary(&mut self.sessions, summary);
+        self.sessions.upsert(summary);
         if self.chats.contains_key(&id) {
             return id;
         }
@@ -62,7 +62,7 @@ impl Workspace {
                 } else {
                     // Creation still succeeds, but a newer destination wins.
                     let summary = crate::conversations::from_codex(&opened.metadata);
-                    crate::conversations::upsert_summary(&mut this.sessions, summary);
+                    this.sessions.upsert(summary);
                 }
                 this.refresh_codex_project(project, cx);
             },
@@ -221,7 +221,7 @@ impl Workspace {
         let was_active = self.spaces.active_root().is_some_and(removed)
             || self.focused_tab(cx).as_deref().is_some_and(removed);
         let rename_had_focus = self.forget_deleted_sidebar_rows(keys, window, cx);
-        self.sessions.retain(|summary| !keys.contains(&summary.key));
+        self.sessions.forget(keys);
         self.opening
             .retain(|id, _| tabs::chat_key(id).is_none_or(|key| !keys.contains(&key)));
         let ids = keys.iter().map(ChatKey::tab_id).collect();

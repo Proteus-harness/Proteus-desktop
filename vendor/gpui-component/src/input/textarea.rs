@@ -5,7 +5,7 @@ use gpui::{
     Window, prelude::FluentBuilder as _,
 };
 
-use super::{Input, TextareaState};
+use super::{Input, TextareaState, input::PasteHandler};
 use crate::native_menu::NativeMenu;
 use crate::{RoleOverride, Sizable, Size, StyledExt as _};
 
@@ -33,7 +33,7 @@ pub struct Textarea {
     /// If set, this overrides the built-in context menu.
     context_menu_builder: Option<Rc<dyn Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu>>,
 
-    paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
+    paste_handler: Option<Rc<PasteHandler>>,
 }
 
 impl Textarea {
@@ -161,8 +161,17 @@ impl Textarea {
     /// the same hook. On web the clipboard reads `None`; image paste needs
     /// async clipboard access and is out of scope.
     pub fn on_paste(
-        mut self,
+        self,
         handler: impl Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.on_paste_mut(move |item, window, cx| handler(item, window, cx))
+    }
+
+    /// Like `on_paste`, but a handled paste can move entries from the
+    /// local clipboard snapshot. This does not modify the system clipboard.
+    pub fn on_paste_mut(
+        mut self,
+        handler: impl Fn(&mut gpui::ClipboardItem, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.paste_handler = Some(Rc::new(handler));
         self
@@ -210,7 +219,7 @@ impl Textarea {
                 this.context_menu(move |menu, window, cx| build(menu, window, cx))
             })
             .when_some(self.paste_handler, |this, handler| {
-                this.on_paste(move |item, window, cx| handler(item, window, cx))
+                this.on_paste_mut(move |item, window, cx| handler(item, window, cx))
             })
             .refine_style(&self.style)
     }

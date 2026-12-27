@@ -1,7 +1,7 @@
 //! A tool chain shows its count and most urgent status in the header. A
 //! collapsed live tail uses the same line for the current activity caption.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use gpui_kit::component::*;
@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Chat, chain_reveal_key};
-use crate::transcript::{Entry, tool_chain, tool_chain_key};
+use crate::transcript::{Entry, tool_chain, tool_chain_key, tool_run};
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, chevron};
 
@@ -63,15 +63,71 @@ pub(super) fn set_open(anchors: &mut HashSet<u64>, rows: &[Entry], open: bool) {
 
 /// Rebind each overlapping group once, including newly loaded members. No
 /// discarded row, result body or off-screen history index is retained.
-pub(super) fn reconcile_open(anchors: &mut HashSet<u64>, entries: &[Entry]) {
+pub(super) fn reconcile_open(
+    anchors: &mut HashSet<u64>,
+    entries: &[Entry],
+    positions: &HashMap<u64, usize>,
+) {
     if anchors.is_empty() {
+        return;
+    }
+    // The splice already indexed these exact rows. A few open calls need
+    // not examine the rest of the transcript or rebuild an unchanged set.
+    // With duplicate keys the index only retained the last occurrence.
+    const SPARSE: usize = 32;
+    if anchors.len() <= SPARSE.min(entries.len() / 4) && positions.len() == entries.len() {
+        let mut rows = [0; SPARSE];
+        let mut len = 0;
+        for key in anchors.iter() {
+            if let Some(&row) = positions.get(key) {
+                rows[len] = row;
+                len += 1;
+            }
+        }
+        rows[..len].sort_unstable();
+        let mut groups: [Range<usize>; SPARSE] = std::array::from_fn(|_| 0..0);
+        let mut count = 0;
+        let mut skip_until = 0;
+        let mut members = 0;
+        let mut unchanged = true;
+        for &row in &rows[..len] {
+            if row < skip_until || !entries[row].is_call() {
+                continue;
+            }
+            // Direct calls also own an anchor so opening the first tool
+            // survives the transition to a group when the next one arrives.
+            if let Some(group) = tool_run(entries, row) {
+                skip_until = group.end;
+                for entry in &entries[group.clone()] {
+                    if entry.is_call() {
+                        members += 1;
+                        unchanged = unchanged && anchors.contains(&entry.key);
+                    }
+                }
+                groups[count] = group;
+                count += 1;
+            }
+        }
+        if members == 0 || (anchors.capacity() > 128 && members < anchors.capacity() / 4) {
+            // Nearby groups may have disappeared; do not keep their old table.
+            *anchors = HashSet::new();
+        } else if unchanged && members == anchors.len() {
+            return;
+        } else {
+            anchors.clear();
+        }
+        anchors.reserve(members);
+        for group in &groups[..count] {
+            set_open(anchors, &entries[group.clone()], true);
+        }
         return;
     }
     let previous = std::mem::take(anchors);
     let mut row = 0;
     while row < entries.len() {
-        if previous.contains(&entries[row].key)
-            && let Some(rows) = crate::transcript::tool_run(entries, row)
+        if entries[row].is_call()
+            && previous.contains(&entries[row].key)
+            && let Some(rows) = tool_run(entries, row)
         {
             row = rows.end;
             set_open(anchors, &entries[rows], true);
@@ -158,15 +214,9 @@ pub(super) fn render_chain_header<'a>(
     let muted = theme.chat_secondary_foreground;
     // Open chains decorate each member. The collapsed header represents
     // the same logical members, not duplicate progress aliases.
-    let mut excluded = 0;
-    let mut total = 0;
-    let summary = summary::summarize(
-        entries.inspect(|entry| {
-            total += 1;
-            excluded += usize::from(!open && projection.excludes(entry));
-        }),
-        connected,
-    );
+    let summary = summary::summarize(entries, connected, (!open).then_some(projection));
+    let excluded = summary.excluded;
+    let total = summary.total();
     let status = summary.status;
     h_flex()
         .id(ElementId::NamedInteger("tool-chain".into(), head))
@@ -214,11 +264,90 @@ pub(super) fn render_chain_header<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::chain_from_header;
-    use crate::transcript::Transcript;
+    use super::*;
+    use crate::transcript::{Role, Transcript};
     use proteus_contracts::domain::{Event, ToolCall};
 
-    #[test]
+    fn tool_rows() -> Vec<Entry> {
+        let mut transcript = Transcript::default();
+        let thread = uuid::Uuid::nil();
+        for row in 0..196 {
+            transcript.push_user(None, "earlier prompt", vec![]);
+            if row != 188 {
+                continue;
+            }
+            for id in ["new-head", "kept-call", "new-tail"] {
+                transcript.apply_runtime_owned(
+                    thread,
+                    Event::ToolCallRequested {
+                        call: ToolCall::new(id, "read_file", serde_json::json!({})),
+                        parent_call_id: None,
+                    },
+                );
+            }
+        }
+        transcript.entries().to_vec()
+    }
+
+    fn positions(entries: &[Entry]) -> HashMap<u64, usize> {
+        entries
+            .iter()
+            .enumerate()
+            .map(|(row, entry)| (entry.key, row))
+            .collect()
+    }
+
+    #[::core::prelude::v1::test]
+    fn splice_rebinds_a_sparse_disclosure_to_a_new_head_then_releases_retired_calls() {
+        let mut entries = tool_rows();
+        let mut anchors = HashSet::from([entries[190].key]);
+        let whole_group = entries[189..192].iter().map(|entry| entry.key).collect();
+        reconcile_open(&mut anchors, &entries, &positions(&entries));
+        assert_eq!(anchors, whole_group);
+        reconcile_open(&mut anchors, &entries[190..], &positions(&entries[190..]));
+        assert!(!anchors.contains(&entries[189].key));
+        assert_eq!(anchors.len(), 2);
+        entries[190].role = Role::Reasoning;
+        entries[190].streaming = true;
+        entries[190].tool = None;
+        entries[191].role = Role::Reasoning;
+        entries[191].streaming = true;
+        entries[191].tool = None;
+        reconcile_open(&mut anchors, &entries, &positions(&entries));
+        assert!(anchors.is_empty());
+        assert_eq!(anchors.capacity(), 0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn sparse_disclosure_keeps_an_inspected_single_until_the_next_call_arrives() {
+        let rows = tool_rows();
+        let mut anchors = HashSet::from([rows[189].key]);
+        let initial = &rows[..190];
+        reconcile_open(&mut anchors, initial, &positions(initial));
+        assert_eq!(anchors, HashSet::from([rows[189].key]));
+        reconcile_open(&mut anchors, &rows, &positions(&rows));
+        assert_eq!(
+            anchors,
+            rows[189..192].iter().map(|entry| entry.key).collect()
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn duplicate_keys_can_keep_two_separate_groups_open() {
+        let mut entries = tool_rows();
+        let key = entries[190].key;
+        let first_peer = entries[38].key;
+        entries[38] = entries[191].clone();
+        entries[38].key = first_peer;
+        entries[39] = entries[190].clone();
+        let mut anchors = HashSet::from([key]);
+        reconcile_open(&mut anchors, &entries, &positions(&entries));
+        assert_eq!(anchors.len(), 4);
+        assert!(anchors.contains(&first_peer));
+        assert!(anchors.contains(&entries[189].key));
+    }
+
+    #[::core::prelude::v1::test]
     fn a_header_that_loses_ownership_cannot_toggle_a_merged_chain() {
         let mut transcript = Transcript::default();
         let thread = uuid::Uuid::nil();

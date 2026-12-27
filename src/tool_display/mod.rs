@@ -5,6 +5,7 @@
 mod tests;
 
 use serde_json::Value;
+use std::borrow::Cow;
 
 pub const APPLY_PATCH: &str = "apply_patch";
 pub const UPDATE_PLAN: &str = "update_plan";
@@ -93,7 +94,9 @@ pub fn path_list_preview(name: &str, args: &Value) -> Option<String> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ArgumentValue<'a> {
-    Inline(String),
+    /// Native text owns the final display value. A short string argument
+    /// already has a UTF-8 allocation in the tool record.
+    Inline(Cow<'a, str>),
     Block(&'a str),
 }
 
@@ -251,11 +254,13 @@ fn argument_value(value: &Value) -> ArgumentValue<'_> {
             {
                 return ArgumentValue::Block(text);
             }
-            text.trim().to_owned()
+            Cow::Borrowed(text.trim())
         }
-        Value::Array(items) => format!("[{}]", items.len()),
-        Value::Object(map) => format!("{{{}}}", map.len()),
-        other => other.to_string(),
+        Value::Null => Cow::Borrowed("null"),
+        Value::Bool(flag) => Cow::Borrowed(if *flag { "true" } else { "false" }),
+        Value::Array(items) => Cow::Owned(format!("[{}]", items.len())),
+        Value::Object(map) => Cow::Owned(format!("{{{}}}", map.len())),
+        Value::Number(number) => Cow::Owned(number.to_string()),
     };
     ArgumentValue::Inline(inline)
 }

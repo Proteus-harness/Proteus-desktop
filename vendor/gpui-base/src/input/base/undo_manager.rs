@@ -192,7 +192,14 @@ impl UndoManager {
                 previous.intent == intent
                     && previous.last_batch_len == changes.len()
                     && previous.recorded_changes + changes.len() <= MAX_CHANGES_PER_TRANSACTION
-                    && is_adjacent_batch(intent, previous.trailing_batch(), &changes)
+                    && is_adjacent_batch(
+                        intent,
+                        previous.trailing_batch(),
+                        &changes,
+                        // A merged one-cursor typing run is already known not
+                        // to contain line breaks. Don't rescan its growing text.
+                        previous.last_batch_len == 1 && previous.recorded_changes > 1,
+                    )
             });
 
         if can_coalesce {
@@ -417,46 +424,57 @@ fn is_noop_batch(changes: &[Change]) -> bool {
 /// A batch applies from the highest offset down, so each of its changes is
 /// still to be shifted by the ones that follow it before the next batch, made
 /// against the settled document, can line up with it.
-fn is_adjacent_batch(intent: EditIntent, previous: &[Change], current: &[Change]) -> bool {
+fn is_adjacent_batch(
+    intent: EditIntent,
+    previous: &[Change],
+    current: &[Change],
+    previous_merged_typing: bool,
+) -> bool {
     if previous.len() != current.len() {
         return false;
     }
 
-    let mut shifts = vec![0isize; previous.len()];
     let mut shift = 0isize;
-    for (index, change) in previous.iter().enumerate().rev() {
-        shifts[index] = shift;
-        shift += change.new_text.len() as isize - change.old_text.len() as isize;
+    for (previous, current) in previous.iter().zip(current).rev() {
+        if !is_adjacent(intent, previous, current, shift, previous_merged_typing) {
+            return false;
+        }
+        shift += previous.new_text.len() as isize - previous.old_text.len() as isize;
     }
-
-    previous
-        .iter()
-        .zip(current)
-        .zip(shifts)
-        .all(|((previous, current), shift)| is_adjacent(intent, &previous.shifted(shift), current))
+    true
 }
 
-fn is_adjacent(intent: EditIntent, previous: &Change, current: &Change) -> bool {
+fn is_adjacent(
+    intent: EditIntent,
+    previous: &Change,
+    current: &Change,
+    shift: isize,
+    previous_merged_typing: bool,
+) -> bool {
     if previous.token_delta.is_some() || current.token_delta.is_some() {
         return false;
     }
+
+    // Translate only the offsets used by this intent, not the recorded text
+    // or token delta. A prior edit can own a large deleted selection.
+    let shifted = |offset: usize| (offset as isize + shift).max(0) as usize;
     match intent {
         EditIntent::Typing => {
-            previous.old_range.is_empty()
-                && !previous.new_text.contains(['\n', '\r'])
+            shifted(previous.old_range.start) == shifted(previous.old_range.end)
+                && shifted(previous.new_range.start) <= current.old_range.start
+                && shifted(previous.new_range.end) == current.old_range.end
+                && (previous_merged_typing || !previous.new_text.contains(['\n', '\r']))
                 && !current.new_text.contains(['\n', '\r'])
-                && previous.new_range.start <= current.old_range.start
-                && previous.new_range.end == current.old_range.end
         }
         EditIntent::Backspace => {
             previous.new_text.is_empty()
                 && current.new_text.is_empty()
-                && current.old_range.end == previous.old_range.start
+                && current.old_range.end == shifted(previous.old_range.start)
         }
         EditIntent::DeleteForward => {
             previous.new_text.is_empty()
                 && current.new_text.is_empty()
-                && current.old_range.start == previous.old_range.start
+                && current.old_range.start == shifted(previous.old_range.start)
         }
         EditIntent::Atomic => false,
     }
@@ -480,6 +498,25 @@ mod tests {
         // The run is kept as one insertion, so undo replays a single change.
         assert_eq!(manager.undo().unwrap().changes, [typing_change(0, "ab")]);
         assert!(manager.undo().is_none());
+    }
+
+    #[test]
+    fn a_merged_typing_run_still_stops_on_a_line_break() {
+        for line_break in ["\r", "\n"] {
+            let mut manager = UndoManager::new();
+            manager.record_transaction(typing_change(0, "a"), EditIntent::Typing);
+            manager.record_transaction(typing_change(1, "é"), EditIntent::Typing);
+            manager.record_transaction(typing_change(3, line_break), EditIntent::Typing);
+            manager.record_transaction(typing_change(4, "z"), EditIntent::Typing);
+
+            assert_eq!(manager.undo().unwrap().changes, [typing_change(4, "z")]);
+            assert_eq!(
+                manager.undo().unwrap().changes,
+                [typing_change(3, line_break)]
+            );
+            assert_eq!(manager.undo().unwrap().changes, [typing_change(0, "aé")]);
+            assert!(manager.undo().is_none());
+        }
     }
 
     #[test]
@@ -534,6 +571,39 @@ mod tests {
 
         assert_eq!(manager.undo().unwrap().changes.len(), 4);
         assert!(manager.undo().is_none());
+    }
+
+    #[test]
+    fn adjacent_deletions_rebase_after_lower_utf8_selection() {
+        for intent in [EditIntent::Backspace, EditIntent::DeleteForward] {
+            let mut manager = UndoManager::new();
+            let delete = |old: std::ops::Range<usize>, text: &str| {
+                let at = old.start;
+                Change::new(old, text, at..at, "")
+            };
+            let first = [delete(9..12, "界"), delete(2..4, "ж")];
+            let second = match intent {
+                EditIntent::Backspace => [delete(6..7, "r"), delete(1..2, "s")],
+                EditIntent::DeleteForward => [delete(7..8, "r"), delete(2..3, "s")],
+                _ => unreachable!(),
+            };
+            for batch in [&first, &second] {
+                manager.begin_transaction_with(intent);
+                for change in batch {
+                    manager.record_transaction(change.clone(), intent);
+                }
+                manager.commit_transaction();
+            }
+
+            let changes = first.into_iter().chain(second).collect::<Vec<_>>();
+            assert_eq!(
+                manager.undo().unwrap().changes,
+                changes.iter().rev().cloned().collect::<Vec<_>>()
+            );
+            assert!(manager.undo().is_none());
+            assert_eq!(manager.redo().unwrap().changes, changes);
+            assert!(manager.redo().is_none());
+        }
     }
 
     #[test]

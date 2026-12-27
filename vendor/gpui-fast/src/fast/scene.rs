@@ -25,6 +25,15 @@ pub(crate) struct SortScratch {
     surfaces: Vec<PaintSurface>,
 }
 
+impl SortScratch {
+    pub(crate) fn release_frame_resources(&mut self) {
+        // Keep allocations for reuse without pinning the old scene's tiles
+        // or surface images. An ordered successor might never gather again.
+        self.paths.clear();
+        self.surfaces.clear();
+    }
+}
+
 /// The order to gather a kind of primitive in, and what working it out takes.
 #[derive(Default)]
 struct Permutation {
@@ -449,6 +458,39 @@ mod tests {
         });
         assert_eq!(sorted, [item(0, 1), item(widest + 1, 0)]);
         assert_eq!(permutation.keys.len(), 2);
+    }
+
+    #[test]
+    fn recycling_a_scene_drops_geometry_owned_only_by_its_sort_scratch() {
+        use crate::{Background, Bounds, ContentMask, PaintedPath, PathPaint, Scene};
+        use std::rc::Rc;
+
+        let mut scene = Scene::default();
+        for order in [2, 0] {
+            scene.paths.push(PaintedPath {
+                order,
+                bounds: Bounds::default(),
+                tiles: Rc::new(crate::PathTiles::default()),
+                paint: PathPaint {
+                    bounds: Bounds::default(),
+                    content_mask: ContentMask {
+                        bounds: Bounds::default(),
+                    },
+                    color: Background::default(),
+                    even_odd: false.into(),
+                    pad: 0,
+                },
+            });
+        }
+        let old = Rc::downgrade(&scene.paths[0].tiles);
+        scene.finish();
+        assert_eq!(scene.paths[0].order, 0);
+        assert!(Rc::ptr_eq(&old.upgrade().unwrap(), &scene.paths[1].tiles));
+        let capacity = scene.sort_scratch.paths.capacity();
+        assert!(capacity >= 2);
+        scene.clear();
+        assert!(old.upgrade().is_none());
+        assert_eq!(scene.sort_scratch.paths.capacity(), capacity);
     }
 
     #[test]

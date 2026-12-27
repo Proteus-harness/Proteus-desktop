@@ -16,6 +16,11 @@ impl Entry {
         if minimum_row_bytes(self.text.len(), self.tool.as_deref()) >= budget {
             return None;
         }
+        self.budget_after(budget).filter(|&left| left != 0)
+    }
+
+    /// Accept an exact fit too, for page trimming and admission.
+    pub(crate) fn budget_after(&self, budget: usize) -> Option<usize> {
         remaining_row_bytes(
             budget,
             self.text.len(),
@@ -24,7 +29,6 @@ impl Entry {
             self.subagent.as_deref(),
             self.turn_metrics.as_deref(),
         )
-        .filter(|&left| left != 0)
     }
 
     pub fn retained_bytes(&self) -> usize {
@@ -36,6 +40,17 @@ impl Entry {
             self.turn_metrics.as_deref(),
         )
     }
+}
+
+pub(crate) fn incoming_budget_after(row: &AppTranscriptMessage, budget: usize) -> Option<usize> {
+    remaining_row_bytes(
+        budget,
+        row.text.len(),
+        &row.images,
+        row.tool.as_ref(),
+        row.subagent.as_ref(),
+        row.turn_metrics.as_deref(),
+    )
 }
 
 pub(crate) fn incoming_bytes(row: &AppTranscriptMessage) -> usize {
@@ -70,14 +85,7 @@ impl Transcript {
             if near_budget_and_too_large(left, row.text.len(), row.tool.as_ref()) {
                 break;
             }
-            let Some(rest) = remaining_row_bytes(
-                left,
-                row.text.len(),
-                &row.images,
-                row.tool.as_ref(),
-                row.subagent.as_ref(),
-                row.turn_metrics.as_deref(),
-            ) else {
+            let Some(rest) = incoming_budget_after(row, left) else {
                 break;
             };
             left = rest;
@@ -138,15 +146,7 @@ fn retained_bytes(
             .sum::<usize>()
         + tool.map_or(0, tool_bytes)
         + subagent.map_or(0, |agent| {
-            agent.child_thread_id.len()
-                + agent
-                    .session
-                    .as_ref()
-                    .map_or(0, |session| session.session_dir.as_os_str().len())
-                + agent.role.len()
-                + agent.description.as_ref().map_or(0, String::len)
-                + agent.status.len()
-                + agent.tools.iter().map(tool_bytes).sum::<usize>()
+            subagent_scalar_bytes(agent) + agent.tools.iter().map(tool_bytes).sum::<usize>()
         })
         + turn_metrics.map_or(0, |metrics| {
             std::mem::size_of_val(metrics)
@@ -159,6 +159,17 @@ fn retained_bytes(
         })
 }
 
+fn subagent_scalar_bytes(agent: &AppTranscriptSubagent) -> usize {
+    agent.child_thread_id.len()
+        + agent
+            .session
+            .as_ref()
+            .map_or(0, |session| session.session_dir.as_os_str().len())
+        + agent.role.len()
+        + agent.description.as_ref().map_or(0, String::len)
+        + agent.status.len()
+}
+
 fn remaining_row_bytes(
     budget: usize,
     text_len: usize,
@@ -167,17 +178,27 @@ fn remaining_row_bytes(
     subagent: Option<&AppTranscriptSubagent>,
     turn_metrics: Option<&AppTurnMetrics>,
 ) -> Option<usize> {
-    let mut left = budget.checked_sub(retained_bytes(
-        text_len, images, None, subagent, turn_metrics,
-    ))?;
+    let mut left =
+        budget.checked_sub(retained_bytes(text_len, images, None, None, turn_metrics))?;
     if let Some(tool) = tool {
-        left = left.checked_sub(tool_scalar_bytes(tool))?;
-        for value in tool_values(tool) {
-            charge_value(value, &mut |bytes| {
-                left = left.checked_sub(bytes)?;
-                Some(())
-            })?;
-        }
+        left = remaining_tool_bytes(left, tool)?;
+    }
+    if let Some(agent) = subagent {
+        left = left.checked_sub(subagent_scalar_bytes(agent))?;
+        // Child progress can carry many settled tools. Do not measure a
+        // later tool's arguments after the row has already exceeded the budget.
+        left = agent.tools.iter().try_fold(left, remaining_tool_bytes)?;
+    }
+    Some(left)
+}
+
+fn remaining_tool_bytes(mut left: usize, tool: &AppTranscriptTool) -> Option<usize> {
+    left = left.checked_sub(tool_scalar_bytes(tool))?;
+    for value in tool_values(tool) {
+        charge_value(value, &mut |bytes| {
+            left = left.checked_sub(bytes)?;
+            Some(())
+        })?;
     }
     Some(left)
 }
@@ -526,6 +547,40 @@ mod archive_budget_tests {
     }
 
     #[test]
+    fn budgeted_archive_charge_agrees_at_the_child_tool_boundary() {
+        let mut row = recorded_tool(20, 40);
+        row.subagent = Some(AppTranscriptSubagent {
+            child_thread_id: "child".into(),
+            session: None,
+            role: "reader".into(),
+            description: Some("fragment".into()),
+            status: "completed".into(),
+            iterations: Some(1),
+            tools: vec![
+                recorded_tool(2, 8).tool.unwrap(),
+                recorded_tool(300, 512).tool.unwrap(),
+            ],
+        });
+        let exact = incoming_bytes(&row);
+        let mut transcript = Transcript::default();
+        transcript.reset(vec![row.clone()]);
+        let entry = &transcript.entries()[0];
+        assert_eq!(entry.retained_bytes(), exact);
+        for budget in [0, 256, exact - 1, exact, exact + 1, exact * 2] {
+            let expected = budget.checked_sub(exact);
+            assert_eq!(incoming_budget_after(&row, budget), expected);
+            assert_eq!(entry.budget_after(budget), expected);
+        }
+        let mut archive = Transcript::default();
+        assert!(
+            archive
+                .prepend_within_budget(vec![row.clone()], 1, exact - 1)
+                .is_none()
+        );
+        assert!(archive.prepend_within_budget(vec![row], 1, exact).is_some());
+    }
+
+    #[test]
     fn archived_tools_keep_the_exact_row_cutoff_and_the_adjacent_suffix() {
         for (items, body) in [(4, 0), (200, 0), (4, 16384)] {
             let row = recorded_tool(items, body);
@@ -538,7 +593,11 @@ mod archive_budget_tests {
                 .unwrap();
             assert_eq!(inserted, 1);
             let budget = cost + suffix_cost;
-            assert!(transcript.prepend_within_budget(vec![row], 1, budget).is_some());
+            assert!(
+                transcript
+                    .prepend_within_budget(vec![row], 1, budget)
+                    .is_some()
+            );
             assert_eq!(transcript.remaining_bytes(budget), 0);
             assert_eq!(transcript.remaining_bytes(budget + 1), 1);
         }
