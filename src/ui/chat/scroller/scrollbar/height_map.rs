@@ -455,30 +455,34 @@ impl HeightMap {
             .map(|span| span.height())
     }
 
-    /// Seek once for a contiguous window. The first span may start before it.
-    pub fn estimates_from(&self, row: usize) -> impl Iterator<Item = f64> + '_ {
-        self.rows_from(row, Span::height)
+    /// Visit each estimate run once. The first span may start before the window.
+    pub(super) fn estimate_runs_from(&self, row: usize) -> impl Iterator<Item = (f64, usize)> + '_ {
+        // Prefix rebuilding needs ordinal positions, not accumulated pixels.
+        // Project the borrowed span here so the estimate can inline.
+        let mut cursor = self.tree.cursor::<Ordinal>(());
+        cursor.seek(&Ordinal(row), Bias::Right);
+        let mut skip = row - cursor.start().0;
+        cursor.map(move |span| (span.height(), span.rows - std::mem::take(&mut skip)))
     }
 
     /// Previously measured heights for a remounted window. Approximation and
     /// unknown priors must not become resident measured scalars.
     pub fn cached_facts_from(&self, row: usize) -> impl Iterator<Item = Option<f64>> + '_ {
-        self.rows_from(row, |span| {
+        self.runs_from(row, |span| {
             matches!(span.kind, Kind::Measured | Kind::Stale).then(|| span.height())
         })
+        .flat_map(|(height, rows)| std::iter::repeat_n(height, rows))
     }
 
-    fn rows_from<T: Copy + 'static>(
+    fn runs_from<T: Copy + 'static>(
         &self,
         row: usize,
         project: fn(Span) -> T,
-    ) -> impl Iterator<Item = T> + '_ {
+    ) -> impl Iterator<Item = (T, usize)> + '_ {
         let mut cursor = self.tree.cursor::<Position>(());
         cursor.seek(&Row(row), Bias::Right);
         let mut skip = row - cursor.start().rows;
-        cursor.flat_map(move |span| {
-            std::iter::repeat_n(project(*span), span.rows - std::mem::take(&mut skip))
-        })
+        cursor.map(move |span| (project(*span), span.rows - std::mem::take(&mut skip)))
     }
 
     /// Locate a global row without materializing its message or widget.

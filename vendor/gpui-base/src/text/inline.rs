@@ -410,21 +410,42 @@ pub(super) fn text_size_ranges(
     font_size: Pixels,
     rem_size: Pixels,
 ) -> Vec<(Range<usize>, f32)> {
-    let mut ranges: Vec<(Range<usize>, f32, bool, Option<f32>)> = Vec::new();
+    if highlights.is_empty() {
+        return if text_len == 0 {
+            Vec::new()
+        } else {
+            vec![(0..text_len, 1.)]
+        };
+    }
+    let mut ranges = Vec::new();
+    append_text_size_ranges(&mut ranges, text_len, highlights, font_size, rem_size);
+    ranges
+}
+
+pub(super) fn append_text_size_ranges(
+    ranges: &mut Vec<(Range<usize>, f32)>,
+    text_len: usize,
+    highlights: &[(Range<usize>, InlineHighlight)],
+    font_size: Pixels,
+    rem_size: Pixels,
+) {
+    // Equal scales can still differ in code styling or baseline shift.
+    // Only merge with a previous span in this text item.
+    let mut last_style = None;
     let mut push = |range: Range<usize>, scale: f32, code: bool, shift_em: Option<f32>| {
         if range.is_empty() {
             return;
         }
-        if let Some((last, last_scale, last_code, last_shift)) = ranges.last_mut()
+        if last_style == Some((code, shift_em))
+            && let Some((last, last_scale)) = ranges.last_mut()
             && *last_scale == scale
-            && *last_code == code
-            && *last_shift == shift_em
             && last.end == range.start
         {
             last.end = range.end;
         } else {
-            ranges.push((range, scale, code, shift_em));
+            ranges.push((range, scale));
         }
+        last_style = Some((code, shift_em));
     };
     let mut cursor = 0;
     for (range, highlight) in highlights {
@@ -438,10 +459,6 @@ pub(super) fn text_size_ranges(
         cursor = range.end;
     }
     push(cursor..text_len, 1., false, None);
-    ranges
-        .into_iter()
-        .map(|(range, scale, _, _)| (range, scale))
-        .collect()
 }
 
 /// A inline element used to render a inline text and support selectable.

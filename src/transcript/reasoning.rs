@@ -16,19 +16,32 @@ impl Transcript {
         }
         let blank_completion = offset.is_none() && text.trim_start().is_empty();
         let mut answer = None;
-        let existing = self.entries.iter().enumerate().find_map(|(index, entry)| {
-            if entry.message_id != Some(message_id) {
-                return None;
-            }
-            match entry.role {
-                Role::Reasoning => Some(index),
-                Role::Assistant => {
-                    answer.get_or_insert(index);
-                    None
+        // Repeated deltas target the same first row, not necessarily the
+        // newest duplicate. The hint comes only from that exact match or
+        // a new row; prepends, removals and replaced windows discard it.
+        let existing = if let Some(index) = self.reasoning_row_hint.filter(|&index| {
+            self.entries.get(index).is_some_and(|row| {
+                row.role == Role::Reasoning && row.message_id == Some(message_id)
+            })
+        }) {
+            Some(index)
+        } else {
+            let found = self.entries.iter().enumerate().find_map(|(index, entry)| {
+                if entry.message_id != Some(message_id) {
+                    return None;
                 }
-                _ => None,
-            }
-        });
+                match entry.role {
+                    Role::Reasoning => Some(index),
+                    Role::Assistant => {
+                        answer.get_or_insert(index);
+                        None
+                    }
+                    _ => None,
+                }
+            });
+            self.reasoning_row_hint = found;
+            found
+        };
         if let Some(index) = existing {
             if blank_completion {
                 return self.remove(index..index + 1);
@@ -74,6 +87,7 @@ impl Transcript {
         let index = answer.unwrap_or(self.entries.len());
         let tail = index == self.entries.len();
         let mut row = self.begin_live_row(Role::Reasoning, Some(message_id), text);
+        self.reasoning_row_hint = Some(index);
         row.streaming = offset.is_some();
         // begin_live_row has just cleared every previous streaming flag.
         self.streaming.update(index, row.streaming);

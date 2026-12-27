@@ -104,17 +104,17 @@ impl WrapMap {
         &mut self,
         changed_text: &Rope,
         range: &Range<usize>,
-        new_text: &Rope,
+        new_text_len: usize,
         cx: &mut App,
     ) {
-        self.wrapper.adjust_inline_metrics(range, new_text.len());
-        self.wrapper.adjust_font_spans(range, new_text.len());
+        self.wrapper.adjust_inline_metrics(range, new_text_len);
+        self.wrapper.adjust_font_spans(range, new_text_len);
         // Before the first layout the font is still the window default; layout shapes it all.
         if !self.wrapper.is_prepared() {
             self.wrapper.set_default_text(changed_text);
             return;
         }
-        self.wrapper.update(changed_text, range, new_text, cx);
+        self.wrapper.update(changed_text, range, new_text_len, cx);
     }
 
     /// Update text for a sorted, disjoint batch of `(pre_edit_range, inserted_len)` edits.

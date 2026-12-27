@@ -22,8 +22,8 @@ use crate::text::text_view::{LinkClickHandlerFn, linked_image};
 use super::{
     glyph_positions::GlyphPositions as SpanPositions,
     inline::{
-        Inline, InlineHighlight, InlineState, aligned_row_left, code_insets, text_runs,
-        text_size_ranges,
+        Inline, InlineHighlight, InlineState, aligned_row_left, append_text_size_ranges,
+        code_insets, text_runs,
     },
     inline_object::{InlineObject, MeasuredInlineObject},
     node::LinkMark,
@@ -1522,25 +1522,20 @@ fn layout_measured_flow(
                     let ranges = flow.text_ranges(item_ix);
                     let local_start = line_range.start.max(item_start) - item_start;
                     let local_end = line_range.end.min(item_end) - item_start;
-                    for (segment, scale) in ranges.sizes().overlapping(local_start..local_end) {
+                    for (segment, scale) in flow.sizes(item_ix).overlapping(local_start..local_end)
+                    {
                         let start = local_start.max(segment.start);
                         let end = local_end.min(segment.end);
                         if start >= end {
                             continue;
                         }
                         let subtext = segment_text(text, start..end);
-                        let mut highlights = slice_ranges(
-                            ranges.highlights.overlapping(start..end),
-                            start,
-                            end,
-                            |range, style| (range, style.clone()),
-                        );
-                        let links = slice_ranges(
-                            ranges.links.overlapping(start..end),
-                            start,
-                            end,
-                            |range, link| (range, link.clone()),
-                        );
+                        let mut highlights = ranges
+                            .highlights
+                            .slice(start, end, |range, style| (range, style.clone()));
+                        let links = ranges
+                            .links
+                            .slice(start, end, |range, link| (range, link.clone()));
                         let runs = text_runs(subtext.len(), text_style, &highlights);
                         let segment_font_size = font_size * *scale;
                         let shaped_line =
@@ -1844,41 +1839,71 @@ fn code_background(
 struct FlowItems<'a> {
     items: &'a [MeasureItem],
     /// Where each item starts in the flow, then where the last one ends.
-    starts: Vec<usize>,
+    starts: Vec<ItemStart>,
+    /// Runs of one font size, packed across items with item-local byte ranges.
+    segments: Vec<(Range<usize>, f32)>,
     /// Each text item's ranges, `None` for an object or an image.
     text_ranges: Vec<Option<TextRanges<'a>>>,
 }
 
+struct ItemStart {
+    byte: usize,
+    segment: usize,
+}
+
 impl<'a> FlowItems<'a> {
     fn new(items: &'a [MeasureItem], font_size: Pixels, rem_size: Pixels) -> Self {
-        let starts = std::iter::once(0)
-            .chain(items.iter().scan(0, |end, item| {
-                *end += item.len();
-                Some(*end)
-            }))
-            .collect();
-        let text_ranges = items
-            .iter()
-            .map(|item| match item {
+        let mut starts = Vec::with_capacity(items.len() + 1);
+        let mut segments = Vec::new();
+        let mut text_ranges = Vec::with_capacity(items.len());
+        let mut byte = 0;
+        starts.push(ItemStart { byte, segment: 0 });
+        for item in items {
+            text_ranges.push(match item {
                 MeasureItem::Text {
                     text,
                     links,
                     highlights,
-                } => Some(TextRanges::new(
-                    text, highlights, links, font_size, rem_size,
-                )),
+                } => {
+                    let first = segments.len();
+                    append_text_size_ranges(
+                        &mut segments,
+                        text.len(),
+                        highlights,
+                        font_size,
+                        rem_size,
+                    );
+                    Some(TextRanges {
+                        highlights: Ranges::new(highlights),
+                        links: Ranges::new(links),
+                        sizes_sorted: are_sorted(&segments[first..], |(range, _)| range),
+                    })
+                }
                 MeasureItem::Object { .. } | MeasureItem::Image { .. } => None,
-            })
-            .collect();
+            });
+            byte += item.len();
+            starts.push(ItemStart {
+                byte,
+                segment: segments.len(),
+            });
+        }
         Self {
             items,
             starts,
+            segments,
             text_ranges,
         }
     }
 
     fn len(&self) -> usize {
-        self.starts[self.items.len()]
+        self.starts[self.items.len()].byte
+    }
+
+    fn sizes(&self, ix: usize) -> Ranges<'_, f32> {
+        Ranges {
+            ranges: &self.segments[self.starts[ix].segment..self.starts[ix + 1].segment],
+            sorted: self.text_ranges(ix).sizes_sorted,
+        }
     }
 
     fn text_ranges(&self, ix: usize) -> &TextRanges<'a> {
@@ -1894,47 +1919,26 @@ impl<'a> FlowItems<'a> {
         range: &Range<usize>,
     ) -> impl Iterator<Item = (usize, &'a MeasureItem, Range<usize>)> {
         let items = self.items;
-        let first = self.starts[1..].partition_point(|end| *end <= range.start);
+        let first = self.starts[1..].partition_point(|end| end.byte <= range.start);
         let end = range.end;
         (first..items.len())
-            .map(move |ix| (ix, &items[ix], self.starts[ix]..self.starts[ix + 1]))
+            .map(move |ix| {
+                (
+                    ix,
+                    &items[ix],
+                    self.starts[ix].byte..self.starts[ix + 1].byte,
+                )
+            })
             .take_while(move |(_, _, item)| item.start < end)
             .inspect(|_| count_line_work(1))
     }
 }
 
-/// A text item's highlights, links and runs of one font size.
+/// A text item's marks and ordering information for its font segments.
 struct TextRanges<'a> {
     highlights: Ranges<'a, InlineHighlight>,
     links: Ranges<'a, LinkMark>,
-    /// The runs of one font size (`text_size_ranges`), each shaped on its own.
-    sizes: Vec<(Range<usize>, f32)>,
     sizes_sorted: bool,
-}
-
-impl<'a> TextRanges<'a> {
-    fn new(
-        text: &str,
-        highlights: &'a [(Range<usize>, InlineHighlight)],
-        links: &'a [(Range<usize>, LinkMark)],
-        font_size: Pixels,
-        rem_size: Pixels,
-    ) -> Self {
-        let sizes = text_size_ranges(text.len(), highlights, font_size, rem_size);
-        Self {
-            highlights: Ranges::new(highlights),
-            links: Ranges::new(links),
-            sizes_sorted: are_sorted(&sizes, |(range, _)| range),
-            sizes,
-        }
-    }
-
-    fn sizes(&self) -> Ranges<'_, f32> {
-        Ranges {
-            ranges: &self.sizes,
-            sorted: self.sizes_sorted,
-        }
-    }
 }
 
 /// Ranges over a text, with whether they are sorted. Highlights and links
@@ -1958,6 +1962,22 @@ impl<'a, T> Ranges<'a, T> {
         let ranges = overlapping(self.ranges, self.sorted, &range, |(range, _)| range);
         count_line_work(ranges.len());
         ranges
+    }
+
+    fn slice<U>(&self, start: usize, end: usize, map: impl Fn(Range<usize>, &T) -> U) -> Vec<U> {
+        let marks = self.overlapping(start..end);
+        if let [(range, value)] = marks {
+            // A visual fragment usually overlaps one style or link. Keep its
+            // single result without the general iterator's first growth step.
+            let clipped_start = range.start.max(start);
+            let clipped_end = range.end.min(end);
+            return if clipped_start < clipped_end {
+                vec![map((clipped_start - start)..(clipped_end - start), value)]
+            } else {
+                Vec::new()
+            };
+        }
+        slice_ranges(marks, start, end, map)
     }
 }
 
@@ -2003,7 +2023,7 @@ fn line_ranges(
     for (item, item_start) in flow.items.iter().zip(&flow.starts) {
         if let MeasureItem::Text { text, .. } = item {
             for (newline, _) in text.match_indices('\n') {
-                let newline = item_start + newline;
+                let newline = item_start.byte + newline;
                 hard_lines.push(line_start..newline);
                 line_start = newline + 1;
             }
@@ -2410,18 +2430,15 @@ fn shaped_spans(
                 let ranges = flow.text_ranges(ix);
                 let local_start = hard_line.start.max(item_start) - item_start;
                 let local_end = hard_line.end.min(item_end) - item_start;
-                for (segment, scale) in ranges.sizes().overlapping(local_start..local_end) {
+                for (segment, scale) in flow.sizes(ix).overlapping(local_start..local_end) {
                     let start = local_start.max(segment.start);
                     let end = local_end.min(segment.end);
                     if start >= end {
                         continue;
                     }
-                    let highlights = slice_ranges(
-                        ranges.highlights.overlapping(start..end),
-                        start,
-                        end,
-                        |range, style| (range, style.clone()),
-                    );
+                    let highlights = ranges
+                        .highlights
+                        .slice(start, end, |range, style| (range, style.clone()));
                     let runs = text_runs(end - start, text_style, &highlights);
                     let line = shape_line(
                         segment_text(text, start..end),
@@ -2936,6 +2953,7 @@ mod tests {
         assert_eq!(super::hanging_len(&flow, &fragments, 0, 6, 9), 0);
     }
 
+    use super::super::inline::text_size_ranges;
     use super::*;
     use gpui::SharedUri;
 
@@ -2971,12 +2989,7 @@ mod tests {
                 for end in 0..=8 {
                     let expected =
                         slice_ranges(&ranges, start, end, |range, value| (range, *value));
-                    let actual = slice_ranges(
-                        prepared.overlapping(start..end),
-                        start,
-                        end,
-                        |range, value| (range, *value),
-                    );
+                    let actual = prepared.slice(start, end, |range, value| (range, *value));
                     assert_eq!(actual, expected, "ranges {ranges:?}, query {start}..{end}");
                 }
             }
@@ -3323,8 +3336,7 @@ mod tests {
                                 })
                                 .collect::<Vec<_>>();
                         let actual = prepared
-                            .text_ranges(ix)
-                            .sizes()
+                            .sizes(ix)
                             .overlapping(start..end)
                             .iter()
                             .filter_map(|(segment, scale)| {

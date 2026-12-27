@@ -244,6 +244,26 @@ impl Transcript {
         let index = self.entries.iter().rposition(|entry| {
             entry.message_id == Some(first.message_id) && entry.role == super::Role::Assistant
         });
+        if first.text.len() >= 1024
+            && let Some(index) = index
+            && let Some(text) = large_append(&self.entries[index].text, events)
+        {
+            #[cfg(test)]
+            {
+                self.text_work.prior_row_prefix_bytes += self.entries[index].text.len();
+                self.text_work.delta_row_replacements += 1;
+            }
+            self.entries[index].text = text;
+            self.set_streaming(index, true);
+            return TextRunOutcome::new(
+                Changes::Run {
+                    row: index,
+                    len,
+                    start: RunStart::Updated,
+                },
+                Change::Updated(index),
+            );
+        }
         let base = index.map(|index| self.entries[index].text.clone());
         let mut edit = DeltaEdit::new(base.as_deref().unwrap_or(""));
         let row = index.unwrap_or(self.entries.len());
@@ -304,6 +324,29 @@ impl Transcript {
         };
         TextRunOutcome::new(changes, layout)
     }
+}
+
+/// Large contiguous appends can borrow the original event strings and write
+/// the final shared row once. Corrections and out-of-order offsets stay with
+/// the splice reducer, which also handles all ordinary small batches.
+fn large_append(base: &str, events: &[Box<AppServerEvent>]) -> Option<std::sync::Arc<str>> {
+    let deltas = || {
+        events
+            .iter()
+            .map(|event| delta(event).expect("validated text event"))
+    };
+    let mut length = base.len();
+    for item in deltas() {
+        if item.offset != length {
+            return None;
+        }
+        length = length.checked_add(item.text.len())?;
+    }
+    if length - base.len() < 32 * 1024 {
+        return None;
+    }
+    let parts = std::iter::once(base).chain(deltas().map(|item| item.text));
+    Some(super::join_text_parts(length, parts))
 }
 
 /// A composition of the existing UTF-8 byte-offset splice rule, without

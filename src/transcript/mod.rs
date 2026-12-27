@@ -132,6 +132,8 @@ pub struct Transcript {
     /// A known snapshot root remains authoritative over child TurnStarted events.
     snapshot_root_known: bool,
     next_key: Arc<AtomicU64>,
+    /// The proved first reasoning row, discarded on resident reordering.
+    reasoning_row_hint: Option<usize>,
     #[cfg(test)]
     text_work: text_run::TextWork,
 }
@@ -225,6 +227,7 @@ impl Transcript {
         let changes = snapshot_changes(&old, &mut entries, visible);
         self.invalidate_running_tool();
         self.entries = entries;
+        self.reasoning_row_hint = None;
         changes
     }
 
@@ -233,6 +236,7 @@ impl Transcript {
         let old = std::mem::take(&mut self.entries);
         self.invalidate_running_tool();
         self.entries = self.snapshot_rows(messages, &old, None);
+        self.reasoning_row_hint = None;
     }
 
     fn snapshot_rows(
@@ -245,10 +249,13 @@ impl Transcript {
         // A snapshot consumes the last old duplicate once; a page can reuse
         // its first match repeatedly. Both index just what a short input needs.
         let previous = matching_rows(&messages, old.iter().rev(), |entry| Cell::new(Some(entry)));
-        let mut entries = Vec::with_capacity(messages.len());
-        let first_key = self.reserve_keys(messages.len());
+        let count = messages.len();
+        let reuse_wire = count >= 48
+            && count == old.len()
+            && messages.iter().all(|message| message.message_id.is_some());
+        let first_key = self.reserve_keys(count);
         let mut local_clocks = LocalClocks::new(old);
-        for (index, message) in messages.into_iter().enumerate() {
+        let rows = messages.into_iter().enumerate().map(|(index, message)| {
             let role = role_of(&message.role);
             // A sliding server page uses document ordinals, not local indices.
             // In particular, a summary has no message ID. The user's live
@@ -303,9 +310,21 @@ impl Transcript {
                 Some((_, time)) => time,
                 None => local_clocks.time_of(&entry),
             });
-            entries.push(entry);
+            entry
+        });
+        // A large decoded page can provide the backing allocation for its
+        // smaller display rows. Don't retain the unused wire-sized capacity.
+        if reuse_wire {
+            let mut entries: Vec<_> = rows.collect();
+            entries.shrink_to_fit();
+            entries
+        } else {
+            let mut entries = Vec::with_capacity(count);
+            for row in rows {
+                entries.push(row);
+            }
+            entries
         }
-        entries
     }
 
     pub fn prepend(&mut self, messages: Vec<AppTranscriptMessage>) -> Change {
@@ -313,6 +332,7 @@ impl Transcript {
         if inserted == 0 {
             return Change::None;
         }
+        self.reasoning_row_hint = None;
         let first_key = self.reserve_keys(inserted);
         let mut streaming = Streaming::None;
         let incoming = messages.into_iter().enumerate().map(|(index, message)| {
@@ -385,6 +405,7 @@ impl Transcript {
     }
 
     pub fn remove(&mut self, range: std::ops::Range<usize>) -> Change {
+        self.reasoning_row_hint = None;
         let change = Change::Spliced {
             start: range.start,
             removed: range.len(),
@@ -1108,11 +1129,29 @@ fn join_text(prefix: &str, delta: &str) -> Arc<str> {
     let (left, right) = bytes_out.split_at_mut(prefix.len());
     left.write_copy_of_slice(prefix.as_bytes());
     right.write_copy_of_slice(delta.as_bytes());
-    // SAFETY: the split covers every byte and both parts were initialized.
+    // SAFETY: both parts cover every byte and were initialized from UTF-8.
+    unsafe { finish_joined_text(bytes) }
+}
+
+fn join_text_parts<'a>(length: usize, parts: impl IntoIterator<Item = &'a str>) -> Arc<str> {
+    let mut bytes = Arc::<[u8]>::new_uninit_slice(length);
+    let mut remaining = Arc::get_mut(&mut bytes).expect("unique new text");
+    for part in parts {
+        let (out, rest) = remaining.split_at_mut(part.len());
+        out.write_copy_of_slice(part.as_bytes());
+        remaining = rest;
+    }
+    assert!(remaining.is_empty(), "joined text length");
+    // SAFETY: the disjoint slices cover every byte and contain only UTF-8.
+    unsafe { finish_joined_text(bytes) }
+}
+
+/// The complete slice must already hold initialized, valid UTF-8.
+#[inline(always)]
+unsafe fn finish_joined_text(bytes: Arc<[std::mem::MaybeUninit<u8>]>) -> Arc<str> {
     let bytes = unsafe { bytes.assume_init() };
-    // SAFETY: concatenating two UTF-8 strings is valid UTF-8. str and [u8]
-    // have the same size, alignment and length metadata, and from_raw
-    // takes back the single strong reference transferred by into_raw.
+    // str and [u8] share size, alignment and length metadata; from_raw takes
+    // back the strong reference transferred by into_raw.
     unsafe { Arc::from_raw(Arc::into_raw(bytes) as *const str) }
 }
 

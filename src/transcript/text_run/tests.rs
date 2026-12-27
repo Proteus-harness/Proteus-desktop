@@ -552,3 +552,46 @@ fn reopening_streaming_with_an_unchanged_batch_keeps_the_text_buffer() {
     ));
     assert_eq!(transcript.take_text_work().delta_row_replacements, 0);
 }
+
+#[test]
+fn large_append_keeps_real_events_and_frozen_text_even_with_empty_chunks() {
+    let prefix = "a🌿prefix";
+    let left = "é 🧪 ".repeat(4097);
+    let right = "┄ node г ".repeat(4123);
+    let events = [
+        event(prefix.len(), &left, 11),
+        event(prefix.len() + left.len(), "", 12),
+        event(prefix.len() + left.len(), &right, 13),
+    ];
+    for mask in 0..4 {
+        compare_partition(Some(prefix), &events, mask);
+    }
+    let mut transcript = fixture(Some(prefix));
+    let frozen = transcript.entries[1].text.clone();
+    let out = transcript.apply_text_run(&run(&events));
+    assert_eq!(
+        out.layout_changes().collect::<Vec<_>>(),
+        [Change::Updated(1)]
+    );
+    assert_eq!(
+        &*transcript.entries[1].text,
+        format!("{prefix}{left}{right}")
+    );
+    assert_eq!(&*frozen, prefix);
+}
+
+#[test]
+fn a_late_utf8_correction_disables_the_large_append_route() {
+    let prefix = "🌿prefix";
+    let chunk = "é 🧪 ".repeat(4097);
+    for offset in [prefix.len() + 1, prefix.len() + 2, usize::MAX] {
+        let events = [
+            event(prefix.len(), &chunk, 11),
+            event(prefix.len() + chunk.len(), &chunk, 12),
+            event(offset, "corrected", 13),
+        ];
+        for mask in 0..4 {
+            compare_partition(Some(prefix), &events, mask);
+        }
+    }
+}

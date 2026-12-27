@@ -1219,3 +1219,35 @@ fn snapshot_updates_visible_subagent_caption_without_changing_the_row_key() {
         assert_eq!(transcript.reset(vec![row.clone()]), Change::None);
     }
 }
+
+#[test]
+fn large_identified_snapshot_preserves_duplicate_precedence_and_frozen_rows() {
+    let known = |slot, body: &str| message("assistant", Some(Uuid::from_u128(slot)), body);
+    let mut transcript = Transcript::default();
+    let before: Vec<_> = (0..50)
+        .map(|i| {
+            known(
+                if i == 49 { 1 } else { i },
+                if i == 49 { "last copy" } else { "row" },
+            )
+        })
+        .collect();
+    transcript.reset(before.clone());
+    let frozen = transcript.entries[49].text.clone();
+    let retained = transcript.entries[45].text.clone();
+    let old_key = transcript.entries[49].key;
+    let earlier_key = transcript.entries[1].key;
+    let mut update = before;
+    update[1].text = "last copy".into();
+    update[49].text = "later duplicate".into();
+    let (_logical, display, _structural) = transcript.reset_window(update, true, None);
+
+    assert_eq!(transcript.entries[1].key, old_key);
+    assert_ne!(transcript.entries[49].key, earlier_key);
+    assert_ne!(transcript.entries[49].key, old_key);
+    assert!(Arc::ptr_eq(&transcript.entries[1].text, &frozen));
+    assert!(Arc::ptr_eq(&transcript.entries[45].text, &retained));
+    assert_eq!(&*transcript.entries[49].text, "later duplicate");
+    assert_eq!(&*frozen, "last copy");
+    assert!(!display.is_empty());
+}

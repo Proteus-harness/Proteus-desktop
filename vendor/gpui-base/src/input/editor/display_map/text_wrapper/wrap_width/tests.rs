@@ -46,7 +46,7 @@ fn resize(wrapper: &mut TextWrapper, text: &Rope, width: Pixels, reuse: bool) ->
     wrapper.update_lines(
         text,
         &(0..text.len()),
-        text,
+        text.len(),
         reuse,
         &mut |line, width, _| {
             calls += 1;
@@ -138,7 +138,7 @@ fn resize_reuses_measured_lines_and_invalidates_edits_fonts_indent_and_tokens(
     cx.update(|cx| {
         let text = Rope::from("short\n    a longer line containing 中文 and fi\nlast\n");
         let mut cached = TextWrapper::new(font("Arial"), px(14.), Some(px(1000.)));
-        cached.update(&text, &(0..0), &text, cx);
+        cached.update(&text, &(0..0), text.len(), cx);
         MEASURED_LINES.with(|count| count.set(0));
         for width in (800..1000).rev() {
             cached.set_wrap_width(Some(px(width as f32)), cx);
@@ -153,13 +153,9 @@ fn resize_reuses_measured_lines_and_invalidates_edits_fonts_indent_and_tokens(
         assert_cold(&cached, cx);
 
         let mut edited = text.clone();
-        edited.replace(0..5, "edited 中文😀 new line\ninserted");
-        cached.update(
-            &edited,
-            &(0..5),
-            &Rope::from("edited 中文😀 new line\ninserted"),
-            cx,
-        );
+        let inserted = "edited 中文😀 new line\ninserted";
+        edited.replace(0..5, inserted);
+        cached.update(&edited, &(0..5), inserted.len(), cx);
         cached.set_wrap_width(Some(px(82.5)), cx);
         assert_cold(&cached, cx);
         cached.set_font(font("Arial"), px(22.), cx);
@@ -188,7 +184,7 @@ fn a_width_change_rewraps_only_the_lines_it_breaks_differently(cx: &mut TestAppC
             .join("\n");
         let text = Rope::from(source);
         let mut cached = TextWrapper::new(font("Arial"), px(14.), Some(px(1000.)));
-        cached.update(&text, &(0..0), &text, cx);
+        cached.update(&text, &(0..0), text.len(), cx);
         for width in [300., 120., 119.5, 400., 90., 250.] {
             MEASURED_LINES.with(|count| count.set(0));
             cached.set_wrap_width(Some(px(width)), cx);
@@ -205,7 +201,7 @@ fn assert_cold(cached: &TextWrapper, cx: &mut App) {
     cold.wrapping_indent = cached.wrapping_indent;
     cold.tab_size = cached.tab_size;
     cold.inline_metrics = cached.inline_metrics.clone();
-    cold.update(&cached.text, &(0..0), &cached.text, cx);
+    cold.update(&cached.text, &(0..0), cached.text.len(), cx);
     assert_eq!(rows(cached), rows(&cold));
 }
 
@@ -235,7 +231,7 @@ fn native_cached_resize_matches_original_word_and_grapheme_breaks() {
                         let source = Rope::from(text);
                         let mut cached = TextWrapper::new(font.clone(), font_size, Some(px(500.)));
                         cached.wrapping_indent = indent;
-                        cached.update(&source, &(0..0), &source, cx);
+                        cached.update(&source, &(0..0), source.len(), cx);
                         // Reuse the same warm wrapper across tab-size changes as well as widths.
                         for tab_size in [2, 8, 4, 0, 4] {
                             cached.set_tab_size(tab_size, cx);
@@ -315,7 +311,7 @@ fn native_tab_size_changes_invalidate_warm_wrap_caches() {
         let source = Rope::from("ab\tc\tde\n\txy\tz");
         let mut cached = TextWrapper::new(font, font_size, Some(width));
         cached.set_tab_size(2, cx);
-        cached.update(&source, &(0..0), &source, cx);
+        cached.update(&source, &(0..0), source.len(), cx);
         let narrow_stops = rows(&cached);
         MEASURED_LINES.with(|count| count.set(0));
         assert!(cached.set_tab_size(8, cx));
@@ -456,7 +452,7 @@ fn table_resize_matches_cold_wrapping_at_fractional_thresholds() {
             wrapper.update_lines(
                 &text,
                 &(0..text.len()),
-                &text,
+                text.len(),
                 reuse,
                 &mut |line, width, _| {
                     monospace_wrap(line, width, indent, &mut scratch, &widths, table)
@@ -671,7 +667,7 @@ fn fast_resize_matches_cold_wrapping_at_fractional_thresholds() {
             wrapper.update_lines(
                 &text,
                 &(0..text.len()),
-                &text,
+                text.len(),
                 reuse,
                 &mut |line, width, _| {
                     exact_fast_wrap(
@@ -734,7 +730,7 @@ fn a_second_pass_at_another_width_makes_no_shaping_call() {
         wrapper.update_lines(
             &text,
             &(0..text.len()),
-            &text,
+            text.len(),
             false,
             &mut |line, width, _| {
                 exact_fast_wrap(
@@ -776,7 +772,7 @@ fn production_wrapper_with_and_without_the_summed_width_path_agree(cx: &mut Test
         let mut build = |fast: bool| {
             let mut wrapper = TextWrapper::new(font("Menlo"), px(14.), Some(px(400.)));
             wrapper.set_fast_non_ascii(fast);
-            wrapper.update(&text, &(0..0), &text, cx);
+            wrapper.update(&text, &(0..0), text.len(), cx);
             wrapper
         };
         let mut fast = build(true);
@@ -819,7 +815,7 @@ fn summed_and_shaped_paths_agree_on_tabs_after_text_that_ends_on_a_stop(cx: &mut
                         TextWrapper::new(font("Menlo"), px(font_size), Some(px(400.)));
                     wrapper.tab_size = tab_size;
                     wrapper.set_fast_non_ascii(fast);
-                    wrapper.update(&text, &(0..0), &text, cx);
+                    wrapper.update(&text, &(0..0), text.len(), cx);
                     wrapper
                 };
                 let mut fast = build(true);
@@ -973,10 +969,10 @@ fn a_new_width_or_an_edit_midway_still_ends_as_a_full_wrap(cx: &mut TestAppConte
         // An edit that joins two lines and adds one, among lines still waiting.
         let start = text.line_start_offset(70) + 3;
         let end = text.line_start_offset(72) + 2;
-        let inserted = Rope::from("joined 中文 text\nand a new line long enough to wrap");
+        let inserted = "joined 中文 text\nand a new line long enough to wrap";
         let mut edited = text.clone();
-        edited.replace(start..end, &inserted.to_string());
-        wrapper.update(&edited, &(start..end), &inserted, cx);
+        edited.replace(start..end, inserted);
+        wrapper.update(&edited, &(start..end), inserted.len(), cx);
         assert!(wrapper.has_stale_rows());
 
         wrap_a_line_per_call(&mut wrapper, cx);

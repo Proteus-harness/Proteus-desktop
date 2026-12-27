@@ -346,3 +346,73 @@ fn native_codex_reasoning_uses_the_same_display_role() {
     assert_eq!(transcript.entries()[0].key, key);
     assert_eq!(&*transcript.entries()[0].text, "native thought");
 }
+
+#[test]
+fn reasoning_updates_first_duplicate_after_prepend_remove_and_snapshot() {
+    let thread = Uuid::from_u128(501);
+    let id = Uuid::from_u128(502);
+    let user = || row("user", Uuid::from_u128(503), "question");
+    let thought = || row("reasoning", id, "seed");
+    let mut transcript = Transcript::default();
+    transcript.set_root_thread(Some(thread));
+    transcript.replace_snapshot(vec![user(), thought(), thought()]);
+    let delta = |t: &mut Transcript, at, text| t.apply_runtime(thread, &reasoning(id, at, text));
+
+    assert_eq!(delta(&mut transcript, 4, "!"), Change::Updated(1));
+    assert_eq!(delta(&mut transcript, 5, "?"), Change::Updated(1));
+    assert_eq!(&*transcript.entries()[1].text, "seed!?");
+    assert_eq!(&*transcript.entries()[2].text, "seed");
+
+    // At the old ordinal there is now *another* row with the same id.
+    transcript.prepend(vec![thought(), thought()]);
+    assert_eq!(delta(&mut transcript, 4, "P"), Change::Updated(0));
+    assert_eq!(&*transcript.entries()[0].text, "seedP");
+    assert_eq!(&*transcript.entries()[1].text, "seed");
+
+    transcript.replace_snapshot(vec![user(), thought(), thought()]);
+    assert_eq!(delta(&mut transcript, 4, "R"), Change::Updated(1));
+    transcript.remove(0..1);
+    assert_eq!(delta(&mut transcript, 5, "M"), Change::Updated(0));
+    assert_eq!(&*transcript.entries()[0].text, "seedRM");
+    assert_eq!(&*transcript.entries()[1].text, "seed");
+
+    transcript.replace_snapshot(vec![user(), thought(), thought()]);
+    assert_eq!(delta(&mut transcript, 4, "X"), Change::Updated(1));
+    transcript.replace_snapshot(vec![thought(), thought()]);
+    assert_eq!(delta(&mut transcript, 4, "S"), Change::Updated(0));
+    assert_eq!(&*transcript.entries()[0].text, "seedS");
+    assert_eq!(&*transcript.entries()[1].text, "seed");
+}
+
+#[test]
+fn reasoning_target_survives_an_external_reader_prepend() {
+    use crate::agents::codex::{Item, ItemKind};
+    let thread = Uuid::from_u128(505);
+    let id = Uuid::from_u128(506);
+    let mut transcript = Transcript::default();
+    transcript.set_root_thread(Some(thread));
+    transcript.replace_snapshot(vec![
+        row("reasoning", id, "seed"),
+        row("reasoning", id, "seed"),
+    ]);
+    assert_eq!(
+        transcript.apply_runtime(thread, &reasoning(id, 4, "!")),
+        Change::Updated(0)
+    );
+    transcript.external_prepend(vec![Item {
+        turn_id: "turn".into(),
+        id: "archived".into(),
+        status: "completed".into(),
+        timestamp_ms: None,
+        kind: ItemKind::Reasoning {
+            text: "older".into(),
+        },
+    }]);
+    assert_eq!(
+        transcript.apply_runtime(thread, &reasoning(id, 5, "?")),
+        Change::Updated(1)
+    );
+    assert_eq!(&*transcript.entries()[0].text, "older");
+    assert_eq!(&*transcript.entries()[1].text, "seed!?");
+    assert_eq!(&*transcript.entries()[2].text, "seed");
+}

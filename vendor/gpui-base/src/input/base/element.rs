@@ -16,7 +16,7 @@ use gpui::{
     Styled as _, TextAlign, TextRun, TextStyle, TouchDragEvent, TouchPhase, UnderlineStyle, Window,
     fill, point, px, relative, size,
 };
-use ropey::Rope;
+use ropey::{Rope, RopeSlice};
 use smallvec::SmallVec;
 use std::{borrow::Cow, collections::BTreeSet, ops::Range, rc::Rc, time::Duration};
 use web_time::Instant;
@@ -42,6 +42,65 @@ use super::{
 #[cfg(test)]
 #[path = "diagnostic_tests.rs"]
 mod diagnostic_tests;
+
+// Ordinary input lines and unwrapped rows keep the direct contiguous path.
+// Bound the flattened scratch for long wrapped lines to one shaping window.
+struct LayoutLineText<'a> {
+    source: RopeSlice<'a>,
+    staged: Cow<'a, str>,
+    start: usize,
+}
+
+impl<'a> LayoutLineText<'a> {
+    const WINDOW_BYTES: usize = 32 * 1024;
+
+    fn new(source: RopeSlice<'a>, wrapped_rows: usize) -> Self {
+        let staged = if wrapped_rows > 1 && source.len() > Self::WINDOW_BYTES {
+            Cow::Borrowed(source.as_str().unwrap_or(""))
+        } else {
+            source.into()
+        };
+        Self {
+            source,
+            staged,
+            start: 0,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.source.len()
+    }
+
+    fn shaped_text(&mut self, bytes: Range<usize>) -> SharedString {
+        if bytes.start < self.start || bytes.end > self.start + self.staged.len() {
+            let end = self
+                .source
+                .floor_char_boundary((bytes.start + Self::WINDOW_BYTES).min(self.len()))
+                .max(bytes.end);
+            self.start = bytes.start;
+            self.staged = Cow::Borrowed("");
+            self.staged = self.source.slice(self.start..end).into();
+        }
+        SharedString::new(&self.staged[bytes.start - self.start..bytes.end - self.start])
+    }
+
+    // The indent ends after its last character, before any hint at the next one.
+    fn last_indent_char(&self, indent_chars: usize) -> Range<usize> {
+        if self.start == 0 && self.staged.len() == self.len() {
+            let end = self
+                .staged
+                .char_indices()
+                .nth(indent_chars)
+                .map_or(self.len(), |(ix, _)| ix);
+            self.staged.floor_char_boundary(end.saturating_sub(1))..end
+        } else {
+            let end = self
+                .source
+                .char_to_byte_idx(indent_chars.min(self.source.len_chars()));
+            self.source.floor_char_boundary(end.saturating_sub(1))..end
+        }
+    }
+}
 
 const UNNECESSARY_DIAGNOSTIC_FADE_OUT: f32 = 0.5;
 
@@ -3615,14 +3674,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 lines.push(line);
                 continue;
             }
-            // Borrow contiguous lines. Only a line spanning multiple rope
-            // chunks needs a temporary buffer before shaping its fragments.
-            let line_text: Cow<'_, str> = display_text.slice_line(buffer_line).into();
             let line_item = state
                 .display_map
                 .line(buffer_line)
                 .expect("line should exists in wrapper");
 
+            let mut line_text = LayoutLineText::new(
+                display_text.slice_line(buffer_line),
+                line_item.wrapped_lines.len(),
+            );
             debug_assert_eq!(line_item.len(), line_text.len());
 
             let mut wrapped_lines: SmallVec<[InputLine; 1]> = SmallVec::with_capacity(1);
@@ -3634,7 +3694,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .display_map
                 .buffer_line_to_display_row_range(buffer_line)
                 .map(|rows| rows.start);
-            let mut shape = |range: &Range<usize>, window: &mut Window| {
+            let mut shape = |range: &Range<usize>, sub_line: SharedString, window: &mut Window| {
                 let line_runs = run_cursor.for_range(run_offset, range);
                 let line_runs = if bg_segments.is_empty() {
                     line_runs
@@ -3646,7 +3706,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     )
                 };
 
-                let sub_line = SharedString::new(&line_text[range.clone()]);
                 let line_runs =
                     align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
                 let mut shaped_line = window
@@ -3673,8 +3732,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 let row_end = line_start + range.end + usize::from(is_last);
                 let from = inlays.partition_point(|inlay| inlay.offset < line_start + range.start);
                 let to = inlays.partition_point(|inlay| inlay.offset < row_end);
+                let row_text = line_text.shaped_text(range.clone());
                 if from == to {
-                    wrapped_lines.push(InputLine::from(shape(range, window)));
+                    wrapped_lines.push(InputLine::from(shape(range, row_text, window)));
                     continue;
                 }
 
@@ -3688,10 +3748,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     .chain([(range.end, None)]);
                 for (at, inlay) in stops {
                     if start < at {
-                        let text = shape(&(start..at), window);
+                        let local = start - range.start..at - range.start;
+                        let sub_line = SharedString::new(&row_text[local.clone()]);
+                        let text = shape(&(start..at), sub_line, window);
                         let width = text.width;
                         fragments.push(InlineFragment {
-                            range: start - range.start..at - range.start,
+                            range: local,
                             x,
                             width,
                             text: Some(text),
@@ -3725,25 +3787,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     });
                     x += width;
                 }
-                let row_text = SharedString::new(&line_text[range.clone()]);
                 wrapped_lines.push(InputLine::inline(row_text, fragments));
             }
 
             // Use the first visual line's indentation width for continuation lines.
             let wrap_indent = if line_item.indent > 0 && wrapped_lines.len() > 1 {
-                let indent_byte_len = line_text
-                    .char_indices()
-                    .nth(line_item.indent as usize)
-                    .map(|(ix, _)| ix)
-                    .unwrap_or(line_text.len());
-                // The indent ends after its last character, before any hint at the next one.
-                let last_char = line_text[..indent_byte_len]
-                    .char_indices()
-                    .next_back()
-                    .map_or(0, |(ix, _)| ix);
-                wrapped_lines[0]
-                    .x_range_for_chars(last_char..indent_byte_len)
-                    .1
+                let last_char = line_text.last_indent_char(line_item.indent as usize);
+                wrapped_lines[0].x_range_for_chars(last_char).1
             } else {
                 px(0.)
             };
@@ -5920,6 +5970,23 @@ mod tests {
         AppContext as _, Context, EntityInputHandler as _, ListAlignment, ListOffset, ListState,
         Render, TestAppContext, VisualTestContext, div, list,
     };
+
+    #[test]
+    fn wrapped_line_stages_utf8_windows_across_skipped_rows() {
+        let window = LayoutLineText::WINDOW_BYTES;
+        let text = format!(
+            " \u{3000}{}😀{}終",
+            "a".repeat(window - 5),
+            "b".repeat(window * 2)
+        );
+        let rope = Rope::from(text.as_str());
+        let mut line = LayoutLineText::new(rope.slice_line(0), 1000);
+        assert_eq!(&*line.shaped_text(0..4), " \u{3000}");
+        assert_eq!(line.staged.len(), window - 1);
+        assert_eq!(&*line.shaped_text(window - 1..window + 3), "😀");
+        assert_eq!(&*line.shaped_text(text.len() - 3..text.len()), "終");
+        assert_eq!(line.last_indent_char(2), 1..4);
+    }
 
     struct FontSizeHarness(Entity<crate::input::TextareaState>, Pixels);
 

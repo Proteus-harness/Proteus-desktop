@@ -20,6 +20,7 @@ struct OlderPage<'a> {
 
 impl Transcript {
     pub(crate) fn external_upsert(&mut self, item: Item) -> Change {
+        self.reasoning_row_hint = None;
         self.upsert_item(item, None)
     }
 
@@ -486,6 +487,7 @@ impl Transcript {
         if inserted == 0 {
             return Change::None;
         }
+        self.reasoning_row_hint = None;
         // Identities map to stable keys, not positions. Move the page once.
         // Keep up to one incoming page of spare room: the reader will trim
         // the far edge next, and a short page must not undo the reservation

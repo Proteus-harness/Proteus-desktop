@@ -376,20 +376,35 @@ impl Geometry {
         {
             let cache = self.cache.clone();
             cache.read(|map| {
-                self.prefix.clear();
-                self.prefix.push(0.);
+                // Traverse one estimate per span, but keep the original
+                // per-row accumulation order for exact scroll positions.
+                let mut values = self.heights.as_slice();
+                self.prefix.resize(values.len() + 1, 0.);
+                self.prefix[0] = 0.;
+                let mut prefixes = &mut self.prefix[1..];
                 let mut height = 0.;
                 self.resident_delta = 0.;
-                let estimates = map
-                    .estimates_from(range.start)
-                    .chain(std::iter::repeat(f64::from(f32::from(UNKNOWN_ROW_HEIGHT))));
-                for (value, estimate) in self.heights.iter().zip(estimates) {
-                    let value = value
-                        .map(|height| f64::from(f32::from(height)))
-                        .unwrap_or(estimate);
-                    height += value;
-                    self.resident_delta += value - estimate;
-                    self.prefix.push(height);
+                let fallback = (f64::from(f32::from(UNKNOWN_ROW_HEIGHT)), usize::MAX);
+                for (estimate, rows) in map
+                    .estimate_runs_from(range.start)
+                    .chain(std::iter::once(fallback))
+                {
+                    let count = rows.min(values.len());
+                    let (run, rest) = values.split_at(count);
+                    let (run_prefixes, rest_prefixes) = prefixes.split_at_mut(count);
+                    for (value, prefix) in run.iter().zip(run_prefixes) {
+                        let value = value
+                            .map(|height| f64::from(f32::from(height)))
+                            .unwrap_or(estimate);
+                        height += value;
+                        self.resident_delta += value - estimate;
+                        *prefix = height;
+                    }
+                    if rest.is_empty() {
+                        break;
+                    }
+                    values = rest;
+                    prefixes = rest_prefixes;
                 }
                 self.before = map.prefix(range.start);
                 self.document_pixels = map.total_height() + self.resident_delta;

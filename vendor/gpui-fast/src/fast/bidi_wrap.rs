@@ -73,6 +73,8 @@ struct Placed<'a> {
     advance: Pixels,
 }
 
+// Keep the LTR/no-wrap check independent of the bidi reflow work.
+#[inline(never)]
 fn rewrap(
     layout: &LineLayout,
     text: &str,
@@ -151,9 +153,26 @@ fn rewrap(
 
     // Each row's glyphs, in display order, rows laid end to end.
     let mut rows: Vec<Vec<&Placed<'_>>> = vec![Vec::new(); row_starts.len()];
-    for glyph in &placed {
-        let row = row_text_starts.partition_point(|start| *start <= glyph.glyph.index) - 1;
-        rows[row].push(glyph);
+    if row_text_starts.len() < 16 {
+        for glyph in &placed {
+            let row = row_text_starts.partition_point(|start| *start <= glyph.glyph.index) - 1;
+            rows[row].push(glyph);
+        }
+    } else {
+        // The glyphs can jump backwards in source order. Reuse the previous
+        // lookup only if its exact row boundaries still enclose this index.
+        let mut row = 0;
+        let mut start = row_text_starts[0];
+        let mut end = row_text_starts[1];
+        for glyph in &placed {
+            let index = glyph.glyph.index;
+            if index < start || index >= end {
+                row = row_text_starts.partition_point(|start| *start <= index) - 1;
+                start = row_text_starts[row];
+                end = row_text_starts.get(row + 1).copied().unwrap_or(usize::MAX);
+            }
+            rows[row].push(glyph);
+        }
     }
     let mut runs: Vec<ShapedRun> = Vec::new();
     let mut boundaries = SmallVec::new();

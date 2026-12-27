@@ -371,7 +371,11 @@ fn window_estimates_match_point_queries_across_span_boundaries() {
             let expected: Vec<_> = (start..map.total_rows())
                 .map(|row| map.estimate(row).unwrap())
                 .collect();
-            assert_eq!(map.estimates_from(start).collect::<Vec<_>>(), expected);
+            let runs = map.estimate_runs_from(start);
+            let actual: Vec<_> = runs
+                .flat_map(|(height, rows)| std::iter::repeat_n(height, rows))
+                .collect();
+            assert_eq!(actual, expected);
         }
     }
     let mut map = HeightMap::new(0, 80.);

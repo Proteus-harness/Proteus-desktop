@@ -568,12 +568,10 @@ impl SettingsView {
         {
             return;
         }
-        let value = self
-            .draft
-            .module_config(slot, module)
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Default::default()));
-        let text = serde_json::to_string_pretty(&value).unwrap_or_default();
+        let text = self.draft.module_config(slot, module).map_or_else(
+            || "{}".to_owned(),
+            |value| serde_json::to_string_pretty(value).unwrap_or_default(),
+        );
         let target = key.clone();
         let (input, subscription) =
             TextInput::area(text, "{}", window, cx, move |this, text, cx| {

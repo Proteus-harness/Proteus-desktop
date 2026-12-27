@@ -510,8 +510,20 @@ impl DisplayMap {
         new_text: &Rope,
         cx: &mut App,
     ) {
+        self.on_text_changed_bytes(changed_text, range, new_text.len(), cx);
+    }
+
+    // The wrap projection reads inserted rows from changed_text and only
+    // needs the replacement length to find their end.
+    pub(crate) fn on_text_changed_bytes(
+        &mut self,
+        changed_text: &Rope,
+        range: &Range<usize>,
+        new_text_len: usize,
+        cx: &mut App,
+    ) {
         self.wrap_map
-            .on_text_changed(changed_text, range, new_text, cx);
+            .on_text_changed(changed_text, range, new_text_len, cx);
         self.rebuild_fold_projection();
     }
 
