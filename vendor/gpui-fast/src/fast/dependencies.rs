@@ -4,6 +4,7 @@
 use std::{
     any::TypeId,
     cell::{Cell, RefCell},
+    hash::BuildHasher,
     ops::Range,
     rc::Rc,
 };
@@ -29,10 +30,10 @@ pub(crate) struct AppDependencies {
     /// version it was at.
     state_read_log: Rc<RefCell<Vec<StateRead>>>,
     pending: Rc<PendingReads>,
-    /// For each open recording, innermost last, the stretches of the logs that
-    /// recordings nested in it, or dependencies replayed into it, took up:
-    /// what it read through a nested subtree rather than itself.
-    nested: Vec<Vec<LogRanges>>,
+    /// Child and replay ranges of all open recordings. Each recording owns
+    /// the suffix starting at `nested_start` until it closes. Closing a child
+    /// replaces its suffix with one range for the parent, reusing the space.
+    nested: Vec<LogRanges>,
     /// Room to sort what a recording read in before it is interned, kept from
     /// one recording to the next.
     scratch_entities: Vec<EntityId>,
@@ -69,7 +70,7 @@ impl<T> Default for Interned<T> {
     }
 }
 
-impl<T: Eq + std::hash::Hash + Copy> Interned<T> {
+impl<T: ReadKey> Interned<T> {
     /// A leaf's own reads are all its reads. Sort and intern them only once.
     fn record<'a>(
         &mut self,
@@ -77,21 +78,16 @@ impl<T: Eq + std::hash::Hash + Copy> Interned<T> {
         range: &Range<usize>,
         nested: impl ExactSizeIterator<Item = &'a Range<usize>>,
         scratch: &mut Vec<T>,
-    ) -> (Rc<[T]>, Rc<[T]>)
-    where
-        T: Ord,
-    {
+    ) -> (Rc<[T]>, Rc<[T]>) {
         scratch.clear();
         scratch.extend_from_slice(&log[range.clone()]);
-        sort_unique(scratch);
-        let all = self.get(scratch);
+        let all = self.get(T::sorted_unique(scratch));
         if nested.len() == 0 || range.is_empty() {
             return (all.clone(), all);
         }
         scratch.clear();
         outside(log, range, nested, scratch);
-        sort_unique(scratch);
-        (all, self.get(scratch))
+        (all, self.get(T::sorted_unique(scratch)))
     }
 
     /// The shared list holding `items`, which are sorted without repeats.
@@ -112,10 +108,71 @@ impl<T: Eq + std::hash::Hash + Copy> Interned<T> {
     }
 }
 
-/// Sorts `items` and removes repeats.
-fn sort_unique<T: Ord>(items: &mut Vec<T>) {
-    items.sort_unstable();
-    items.dedup();
+/// Only scratch copies may be reordered: list and layout spans still refer
+/// to positions in the original logs.
+trait ReadKey: Ord + Copy + std::hash::Hash {
+    fn sorted_unique(items: &mut Vec<Self>) -> &[Self];
+}
+
+impl ReadKey for EntityId {
+    fn sorted_unique(items: &mut Vec<Self>) -> &[Self] {
+        if items.len() >= 128
+            && let Some(start) = covering_suffix(items)
+        {
+            return &items[start..];
+        }
+        items.sort_unstable();
+        items.dedup();
+        items
+    }
+}
+
+/// Replaying a subtree appends sorted ids, often a superset of everything
+/// read so far. Accept that suffix only after checking every earlier id,
+/// including its generation. Adjacent reads usually advance in lockstep.
+fn covering_suffix(items: &[EntityId]) -> Option<usize> {
+    let start = items
+        .windows(2)
+        .rposition(|pair| pair[0] >= pair[1])
+        .map_or(0, |i| i + 1);
+    let (earlier, sorted) = items.split_at(start);
+    // Don't trade a sort for many binary searches on a short, incidental run.
+    if sorted.len() < items.len() / 4 {
+        return None;
+    }
+    let mut next = 0;
+    for item in earlier {
+        if sorted.get(next) != Some(item) {
+            next = sorted.binary_search(item).ok()?;
+        }
+        next += 1;
+    }
+    Some(start)
+}
+
+impl ReadKey for TypeId {
+    fn sorted_unique(items: &mut Vec<Self>) -> &[Self] {
+        // Hundreds of global reads often name only a handful of types. Drop
+        // exact repeats before sorting. A collision only evicts a hint; the
+        // final dedup still handles repeats that survive this pass.
+        if items.len() >= 64 {
+            let mut last = [0usize; 64];
+            let mut kept = 1;
+            for i in 1..items.len() {
+                let item = items[i];
+                let slot = &mut last[gpui_util::TypeIdHashBuilder.hash_one(item) as usize % 64];
+                if items[*slot] != item {
+                    items[kept] = item;
+                    *slot = kept;
+                    kept += 1;
+                }
+            }
+            items.truncate(kept);
+        }
+        items.sort_unstable();
+        items.dedup();
+        items
+    }
 }
 
 /// Records, for any recording that is open, that whether a global of type `G`
@@ -286,9 +343,9 @@ impl App {
     /// while none of it changes. Recordings nest; each sees everything read
     /// while it is open, including what nested ones saw.
     pub(crate) fn begin_recording_dependencies(&mut self) -> DependencyRecording {
-        self.dependencies.nested.push(Vec::new());
         ReadLogs::share(&self.entities.access_log, &self.dependencies);
         DependencyRecording {
+            nested_start: self.dependencies.nested.len(),
             entities: self.entities.begin_recording(),
             globals: self.dependencies.global_read_log.borrow_mut().len(),
             states: self.dependencies.state_read_log.borrow_mut().len(),
@@ -306,7 +363,7 @@ impl App {
         recording: DependencyRecording,
     ) -> RecordedDependencies {
         let log = &mut self.dependencies;
-        let nested = log.nested.pop().unwrap_or_default();
+        let nested = &log.nested[recording.nested_start..];
         let ranges = LogRanges {
             entities: recording.entities..self.entities.access_log.len(),
             globals: recording.globals..log.global_read_log.borrow().len(),
@@ -350,12 +407,15 @@ impl App {
             (states, own_states)
         };
         self.entities.close_recording(recording.entities);
-        if let Some(parent) = self.dependencies.nested.last_mut() {
-            parent.push(ranges);
-        }
-        if !self.entities.is_recording() {
-            self.dependencies.global_read_log.borrow_mut().clear();
-            let log = &mut self.dependencies;
+        log.nested.truncate(recording.nested_start);
+        if self.entities.is_recording() {
+            log.nested.push(ranges);
+        } else {
+            // Don't pin a large allocation for a one-off, very wide subtree.
+            if log.nested.capacity() > 1024 {
+                log.nested = Vec::new();
+            }
+            log.global_read_log.borrow_mut().clear();
             let mut states = log.state_read_log.borrow_mut();
             if Rc::strong_count(&log.pending) > 1 {
                 // A child's prepaint can still invalidate its layout replay.
@@ -405,8 +465,7 @@ impl App {
         recording: &DependencyRecording,
     ) -> RenderDependencies {
         let log = &mut self.dependencies;
-        let empty = Vec::new();
-        let nested = log.nested.last().unwrap_or(&empty);
+        let nested = &log.nested[recording.nested_start..];
         let mut entities_range = recording.entities..self.entities.access_log.len();
         let mut globals_range = recording.globals..log.global_read_log.borrow().len();
         let mut states_range = recording.states..log.state_read_log.borrow().len();
@@ -436,8 +495,7 @@ impl App {
                 nested.iter().map(|n| &n.entities),
                 scratch,
             );
-            sort_unique(scratch);
-            log.interned_entities.get(scratch)
+            log.interned_entities.get(EntityId::sorted_unique(scratch))
         };
         let globals = {
             let globals_log = log.global_read_log.borrow();
@@ -449,8 +507,7 @@ impl App {
                 nested.iter().map(|n| &n.globals),
                 scratch,
             );
-            sort_unique(scratch);
-            log.interned_globals.get(scratch)
+            log.interned_globals.get(TypeId::sorted_unique(scratch))
         };
         let mut own_states = Vec::new();
         outside(
@@ -602,9 +659,7 @@ impl App {
                 states: start.states.start..self.dependencies.state_read_log.borrow_mut().len(),
                 offset_reads,
             };
-            if let Some(open) = self.dependencies.nested.last_mut() {
-                open.push(ranges);
-            }
+            self.dependencies.nested.push(ranges);
         }
     }
 
@@ -951,6 +1006,7 @@ pub(crate) fn query<T: 'static, R>(
 /// Where a recording started by [`App::begin_recording_dependencies`] begins.
 #[derive(Clone, Copy)]
 pub(crate) struct DependencyRecording {
+    nested_start: usize,
     entities: usize,
     globals: usize,
     states: usize,
@@ -1070,8 +1126,9 @@ impl App {
             let end = span.end.min(access_log.len());
             scratch.extend_from_slice(&access_log[span.start.min(end)..end]);
         }
-        sort_unique(scratch);
-        self.dependencies.interned_entities.get(scratch)
+        self.dependencies
+            .interned_entities
+            .get(EntityId::sorted_unique(scratch))
     }
 }
 

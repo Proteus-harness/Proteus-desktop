@@ -242,3 +242,112 @@ fn pruning_drops_released_entities_but_keeps_the_leased_owner() {
         });
     });
 }
+
+#[test]
+fn replayed_runs_match_sort_and_dedup_including_reused_entity_slots() {
+    use crate::{EntityId, TestAppContext};
+
+    TestAppContext::single().update(|cx| {
+        let sorted: Vec<_> = (1_u64..=192).map(EntityId::from).collect();
+        let mut check = |ids: &[EntityId]| {
+            let mut expected = ids.to_vec();
+            expected.sort_unstable();
+            expected.dedup();
+            let recording = cx.begin_recording_dependencies();
+            cx.entities.extend_accessed_recorded(ids);
+            let reads = cx.finish_recording_dependencies(recording);
+            assert_eq!(&*reads.all.entities, &expected);
+            assert!(Rc::ptr_eq(&reads.own.entities, &reads.all.entities));
+        };
+        for len in [0, 1, 63, 64, 127, 128, 129, 192] {
+            check(&sorted[..len]);
+            check(&sorted[..len].repeat(3));
+            check(&sorted[..len].iter().copied().rev().collect::<Vec<_>>());
+        }
+        let mut log = sorted.repeat(3);
+        // The middle run differs only in one generation. Neither id may be lost.
+        log[256] = EntityId::from(sorted[64].as_u64() + (2 << 32));
+        assert_ne!(log[256], sorted[64]);
+        check(&log);
+        log.extend_from_slice(&sorted[..8]);
+        check(&log);
+    });
+}
+
+#[test]
+fn global_reads_with_more_types_than_hint_slots_keep_every_type() {
+    use crate::{TestAppContext, fast::dependencies::note_global_read};
+    use std::any::TypeId;
+
+    // More than 64 types guarantees collisions irrespective of their hashes.
+    macro_rules! types {
+        ($($n:literal),*) => { [$(TypeId::of::<[u8; $n]>()),*] };
+    }
+    let mut globals = types!(
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64
+    );
+    TestAppContext::single().update(|cx| {
+        let recording = cx.begin_recording_dependencies();
+        for id in globals.iter().cycle().take(globals.len() * 4) {
+            note_global_read(cx, *id);
+            note_global_read(cx, *id);
+        }
+        let so_far = cx.dependencies_so_far(&recording);
+        let reads = cx.finish_recording_dependencies(recording);
+        globals.sort_unstable();
+        assert_eq!(&*reads.all.globals, &globals);
+        assert!(Rc::ptr_eq(&reads.all.globals, &so_far.globals));
+    });
+}
+
+#[test]
+fn nested_replays_preserve_own_reads_across_siblings_and_new_recordings() {
+    use crate::fast::dependencies::{StateVersion, note_global_read, note_state_read};
+    use crate::{AppContext as _, TestAppContext};
+    use std::any::TypeId;
+
+    TestAppContext::single().update(|cx| {
+        let root = cx.new(|_| ());
+        let child = cx.new(|_| ());
+        let model = cx.new(|_| ());
+        let state = StateVersion::default();
+        let leaf = cx.begin_recording_dependencies();
+        model.read(cx);
+        note_global_read(cx, TypeId::of::<bool>());
+        note_state_read(cx, &state);
+        let leaf = cx.finish_recording_dependencies(leaf).all;
+
+        for count in [2, 1025, 1] {
+            let outer = cx.begin_recording_dependencies();
+            root.read(cx);
+            for _ in 0..count {
+                let inner = cx.begin_recording_dependencies();
+                child.read(cx);
+                cx.replay_dependencies(&leaf);
+                note_global_read(cx, TypeId::of::<u32>());
+                let so_far = cx.dependencies_so_far(&inner);
+                let inner = cx.finish_recording_dependencies(inner);
+                assert_eq!(&*so_far.entities, &[child.entity_id()]);
+                assert_eq!(&*inner.own.globals, &[TypeId::of::<u32>()]);
+                assert_eq!(inner.all.state_read_count(&state), 1);
+                assert_eq!(inner.own.state_read_count(&state), 0);
+            }
+            root.read(cx);
+            let so_far = cx.dependencies_so_far(&outer);
+            let outer = cx.finish_recording_dependencies(outer);
+            assert_eq!(&*so_far.entities, &[root.entity_id()]);
+            assert_eq!(&*outer.own.entities, &[root.entity_id()]);
+            assert_eq!(outer.all.entities.len(), 3);
+            assert!(outer.own.globals.is_empty());
+            assert_eq!(outer.all.globals.len(), 2);
+            assert_eq!(outer.all.state_read_count(&state), count);
+            assert_eq!(outer.own.state_read_count(&state), 0);
+            assert!(!cx.dependencies_changed(&outer.all, false));
+            model.update(cx, |_, cx| cx.notify());
+            assert!(cx.dependencies_changed(&outer.all, false));
+            assert!(!cx.dependencies_changed(&outer.own, false));
+        }
+    });
+}

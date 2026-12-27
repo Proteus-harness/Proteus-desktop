@@ -124,6 +124,17 @@ Replay copies the existing slice into the log without a temporary vector.
 When a splice adds dependencies, pruning checks all entity IDs under one
 read lock; a leased entity still counts as live.
 
+Nested recordings share one stack of log ranges. Closing a child replaces
+its ranges with its own span, so the parent still distinguishes its own
+reads from those of children and replayed views. Original log positions
+must remain valid for lists and retries.
+
+For long entity logs a strictly sorted suffix can supply the complete set
+if every earlier ID, including its generation, is present. Otherwise use
+sort and dedup. The global-read scratch buffer filters repeated `TypeId`s
+by exact equality before sorting; collisions in the 64 hints are harmless.
+Tests in `fast::tests::dependencies` cover both paths and nested invalidation.
+
 `merge_sorted` checks only the possible superset. It compares equal-length
 sets directly, scans dense subsets in order and keeps binary search for
 sparse reads. `fast::tests::dependencies` checks the union and allocation
