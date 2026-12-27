@@ -3,9 +3,7 @@
 
 use super::*;
 use crate::text::inline::test_fonts::{BODY, MONO, WideMonoTextSystem};
-use gpui::{
-    Context, InteractiveElement as _, ParentElement as _, Render, TestApp, TestAppWindow, div,
-};
+use gpui::{Context, Render, TestApp, TestAppWindow, div};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Clone)]
@@ -44,6 +42,7 @@ impl Spec {
                     InlineHighlight {
                         font_family: Some(MONO.into()),
                         font_size_scale: Some(0.875),
+                        code_style: Some(Arc::default()),
                         ..Default::default()
                     },
                 )
@@ -53,7 +52,7 @@ impl Spec {
         let mut items = vec![InlineFlowItem::Text {
             state: self.state.clone(),
             text: self.text.clone(),
-            links: vec![],
+            links: Arc::default(),
             highlights,
             backgrounds: vec![],
             reveal: None,
@@ -63,6 +62,9 @@ impl Spec {
                 source: source.clone(),
                 link: None,
                 title: String::new(),
+                alt: SharedString::default(),
+                vertical_align: VerticalAlign::default(),
+                span: None,
                 width: None,
                 height: None,
             });
@@ -385,13 +387,13 @@ fn retained_inline_flow_records_hidden_fragments_and_their_link_targets() {
                         unreachable!()
                     };
                     let start = spec.text.find("target").unwrap();
-                    links.push((
+                    *links = Arc::from([(
                         start..start + 6,
                         LinkMark {
                             url: "test:target".into(),
                             ..Default::default()
                         },
-                    ));
+                    )]);
                     let clicks = clicks.clone();
                     div()
                         .w(px(220.))
@@ -730,12 +732,20 @@ fn newly_loaded_image_dimensions_invalidate_the_same_source_flow() {
     spec.image = Some(source);
     let mut window = open(&mut app, &[spec.clone()], false);
     let pending = draw(&mut window);
-    // Unspecified inline-image sizes preserve the intrinsic ratio in a box
-    // 0.75 times the logical line height (23px), rather than using raw pixels.
+    let image_size = |flow: &Geometry| {
+        flow.pieces
+            .iter()
+            .find(|piece| piece.kind == 1)
+            .unwrap()
+            .bounds
+            .size
+    };
+    // Only the pending placeholder uses three quarters of the 23px line height.
+    assert_eq!(image_size(&pending[0]), size(px(17.25), px(17.25)));
     for (index, expected_size) in [
-        (1, size(px(11.5), px(17.25))),
-        (2, size(px(34.5), px(17.25))),
-        (1, size(px(11.5), px(17.25))),
+        (1, size(px(2.), px(3.))),
+        (2, size(px(10.), px(5.))),
+        (1, size(px(2.), px(3.))),
     ] {
         let before = layouts();
         available.set(index);
@@ -746,14 +756,10 @@ fn newly_loaded_image_dimensions_invalidate_the_same_source_flow() {
             layouts() > before,
             "new intrinsic dimensions invalidate geometry"
         );
-        let image = actual[0]
-            .pieces
-            .iter()
-            .find(|piece| piece.kind == 1)
-            .unwrap();
         assert_eq!(
-            image.bounds.size, expected_size,
-            "the loaded intrinsic ratio sizes the compact inline image"
+            image_size(&actual[0]),
+            expected_size,
+            "an unsized image uses its intrinsic dimensions once loaded"
         );
         assert_ne!(actual, pending, "placeholder dimensions are replaced");
         assert_eq!(actual, fresh(&mut app, &[spec.clone()], false, 1.));

@@ -1,15 +1,15 @@
 # Proteus downstream component patches
 
-This directory contains `gpui-component` 0.9.0 from the crates.io registry,
+This directory contains `gpui-component` 1.1.0 from the crates.io registry,
 with downstream appearance and correctness patches. See `PROTEUS-PATCHES.md`
 for the current audit dispositions and verification limits. `Cargo.toml`
 selects the current backend and assets, and `Cargo.toml.orig` records the
 upstream workspace manifest. The original Apache-2.0 license is `LICENSE.upstream`.
 `LICENSE-APACHE` links to the repository's Apache-2.0 license.
 
-Registry source: `gpui-component` 0.9.0, crates.io archive
-`gpui-component-0.9.0.crate`, SHA-256
-`45bbfdba0efa392190f2fd446ec311325302eb047d5ce45dc1bcf189cb18f5eb`.
+Registry source: `gpui-component` 1.1.0, crates.io archive
+`gpui-component-1.1.0.crate`, SHA-256
+`fc086c257e6fe82d2b71bcd895ed95fe45439878b3bc4978ed1f5498188c7920`.
 
 The original appearance patch makes the menu's existing `popover_style` decoration optional;
 it defaults to enabled, so existing menus and submenus retain their native

@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-kit"
-version = "0.9.0"
+version = "1.1.0"
 build = false
 publish = true
 autolib = false
@@ -37,7 +37,10 @@ repository = "https://github.com/longbridge/gpui-kit"
 resolver = "2"
 
 [features]
-assets = ["dep:gpui-kit-assets", "gpui-kit-assets/bundled"]
+assets = [
+    "dep:gpui-kit-assets",
+    "gpui-kit-assets/bundled",
+]
 component = ["dep:gpui-component"]
 decimal = [
     "component",
@@ -47,7 +50,20 @@ default = [
     "gpui-pre",
     "component",
     "assets",
+    "x11",
+    "web-threads",
 ]
+driver = [
+    "test-support",
+    "dep:anyhow",
+    "dep:image",
+    "dep:serde_json",
+    "dep:smol",
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:windows",
+]
+driver-in-release = ["driver"]
 gpui-fast = [
     "dep:gpui-fast",
     "dep:gpui-fast-platform",
@@ -58,11 +74,16 @@ gpui-fast = [
 ]
 gpui-pre = [
     "dep:gpui",
+    "gpui-fast-platform?/windows-manifest-provided-by-host",
     "dep:gpui_platform",
     "dep:gpui_web",
     "gpui-base/gpui-pre",
     "gpui-component?/gpui-pre",
     "gpui-kit-assets?/gpui-pre",
+]
+hot-reload = [
+    "gpui?/hot-reload",
+    "gpui-fast?/hot-reload",
 ]
 inspector = [
     "gpui?/inspector",
@@ -242,10 +263,55 @@ tree-sitter-zig = [
     "component",
     "gpui-component/tree-sitter-zig",
 ]
+web-threads = [
+    "gpui_platform?/multithreaded",
+    "gpui_web?/multithreaded",
+    "gpui-fast-platform?/multithreaded",
+    "gpui-fast-web?/multithreaded",
+]
+x11 = [
+    "gpui_platform?/x11",
+    "gpui-fast-platform?/x11",
+]
 
 [lib]
 name = "gpui_kit"
 path = "src/lib.rs"
+
+[[example]]
+name = "data_table_workflows"
+path = "examples/data_table_workflows.rs"
+required-features = [
+    "component",
+    "assets",
+]
+
+[[example]]
+name = "driver_smoke"
+path = "examples/driver_smoke.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "driver_native"
+path = "tests/driver_native.rs"
+test = false
+harness = false
+required-features = [
+    "driver",
+    "component",
+    "assets",
+]
+
+[[test]]
+name = "driver_rendering"
+path = "tests/driver_rendering.rs"
+test = false
+harness = false
+required-features = [
+    "driver",
+    "component",
+    "assets",
+]
 
 [[test]]
 name = "integration"
@@ -276,19 +342,22 @@ required-features = [
     "component",
 ]
 
+[dependencies.anyhow]
+version = "1"
+optional = true
+
 [dependencies.gpui]
 version = "=0.3.0"
 optional = true
-package = "gpui"
 
 [dependencies.gpui-base]
-version = "0.9.0"
+version = "1.1.0"
 default-features = false
 
 [dependencies.gpui-component]
-version = "0.9.0"
-default-features = false
+version = "1.1.0"
 optional = true
+default-features = false
 
 [dependencies.gpui-fast]
 version = "0.1.24"
@@ -296,65 +365,122 @@ optional = true
 package = "gpui-fast"
 
 [dependencies.gpui-kit-assets]
-version = "=1.1.0"
-default-features = false
+version = "1.1.0"
 optional = true
+default-features = false
 
 [dependencies.gpui_macros]
 version = "=0.3.16"
 package = "gpui-pre-macros"
 
-[dev-dependencies.chrono]
-version = "0.4.38"
+[dependencies.image]
+version = "0.25"
+features = ["png"]
+optional = true
+default-features = false
+
+[dependencies.serde_json]
+version = "1"
+optional = true
+
+[dependencies.smol]
+version = "2"
+optional = true
 
 [dev-dependencies.gpui]
 version = "=0.3.0"
 features = ["test-support"]
-package = "gpui"
 
 [dev-dependencies.gpui-fast]
 version = "0.1.24"
-features = [
-    "test-support",
-]
+features = ["test-support"]
 package = "gpui-fast"
+
+[dev-dependencies.jiff]
+version = "1.0"
 
 [dev-dependencies.lsp-types]
 version = "0.97.0"
 features = ["proposed"]
 
+[dev-dependencies.serde_json]
+version = "1"
+
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies.gpui-fast-platform]
 version = "0.1.24"
 features = [
     "font-kit",
-    "x11",
     "wayland",
     "runtime_shaders",
-    "windows-manifest-provided-by-host",
 ]
 optional = true
+default-features = false
 package = "gpui-fast-platform"
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies.gpui_platform]
 version = "=0.3.0"
 features = [
     "font-kit",
-    "x11",
     "wayland",
     "runtime_shaders",
 ]
 optional = true
+default-features = false
 package = "gpui_platform"
 
 [target.'cfg(target_family = "wasm")'.dependencies.gpui-fast-web]
 version = "0.1.24"
 optional = true
+default-features = false
 package = "gpui-fast-web"
 
 [target.'cfg(target_family = "wasm")'.dependencies.gpui_web]
 version = "=0.3.0"
 optional = true
+default-features = false
 package = "gpui_platform_web"
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2]
+version = "0.6"
+optional = true
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-app-kit]
+version = "0.3"
+features = [
+    "NSApplication",
+    "NSResponder",
+    "NSRunningApplication",
+]
+optional = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies.objc2]
+version = "0.6"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies.objc2-app-kit]
+version = "0.3"
+features = [
+    "NSApplication",
+    "NSEvent",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSWorkspace",
+]
+
+[target.'cfg(target_os = "windows")'.dependencies.windows]
+version = "0.62"
+features = [
+    "Wdk",
+    "Wdk_System",
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+]
+optional = true
 
 [lints.clippy]
 almost_complete_range = "allow"
@@ -366,6 +492,7 @@ manual_is_multiple_of = "allow"
 map_entry = "allow"
 module_inception = "allow"
 non_canonical_partial_ord_impl = "allow"
+redundant_clone = "deny"
 reversed_empty_ranges = "allow"
 single_range_in_vec_init = "allow"
 todo = "deny"

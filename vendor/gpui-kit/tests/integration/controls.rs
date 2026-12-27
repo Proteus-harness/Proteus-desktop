@@ -463,7 +463,7 @@ fn radio_group_keeps_a_disabled_item_disabled(cx: &mut TestAppContext) {
     let selected = |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.selected);
 
     cx.update_window(window.into(), |_, window, cx| {
-        window.within("plan").click(1usize, cx)
+        window.within("plan").click("pro", cx)
     })
     .unwrap();
     assert_eq!(
@@ -473,7 +473,7 @@ fn radio_group_keeps_a_disabled_item_disabled(cx: &mut TestAppContext) {
     );
 
     cx.update_window(window.into(), |_, window, cx| {
-        window.within("plan").click(0usize, cx)
+        window.within("plan").click("free", cx)
     })
     .unwrap();
     assert_eq!(selected(cx), Some(0));
@@ -486,7 +486,7 @@ fn radio_group_keeps_a_disabled_item_disabled(cx: &mut TestAppContext) {
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.within("plan").click(0usize, cx);
+        window.within("plan").click("free", cx);
     })
     .unwrap();
     assert_eq!(
@@ -538,6 +538,31 @@ fn bool_settings_are_named_after_their_titles(cx: &mut TestAppContext) {
             labels,
             [Some("Autosave".to_owned()), Some("Line numbers".to_owned())]
         );
+    })
+    .unwrap();
+}
+
+/// The search box has a clear button once there is a query, like the search
+/// boxes of the list and the combobox.
+#[gpui_kit::test]
+fn settings_search_is_cleared_by_its_clear_button(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (handle, _) = common::open_window(cx, Some(size(px(800.), px(600.))), |_, cx| {
+        cx.new(|_| BoolSettings)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all("check").len(), 2);
+        assert!(window.try_find("clean").is_none(), "no query, no button");
+
+        // The search box is the page's only input.
+        window.click("input-state", cx);
+        window.input("auto", cx);
+        assert_eq!(window.find_all("check").len(), 1);
+
+        window.click("clean", cx);
+        assert_eq!(window.find_all("check").len(), 2);
+        assert!(window.try_find("clean").is_none());
     })
     .unwrap();
 }

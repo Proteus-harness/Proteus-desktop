@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use instant::Instant;
+use web_time::Instant;
 
 use gpui::{
     App, Axis, BorderStyle, Bounds, ContentMask, Edges, Element, ElementId, GlobalElementId,
@@ -357,7 +357,7 @@ fn corner_notch_path(
 ///
 /// Dominance is decided per gesture, not per event: a precise (trackpad) delta
 /// locks onto the axis its gesture started on, so mid-swipe wobble cannot flip
-/// which mask consumes the events. Line deltas keep the per-event comparison.
+/// which mask consumes the events. Discrete deltas keep the per-event comparison.
 ///
 /// At the scroll edge the two axes differ, matching platform scrollers:
 /// a vertical mask hands the event over to the ancestor scroller (CSS
@@ -372,7 +372,7 @@ pub struct ScrollableMask<H: ScrollbarHandle + Clone = ScrollHandle> {
     axis: Axis,
     id: ElementId,
     scroll_handle: H,
-    /// Only turn a plain wheel's vertical lines into horizontal scrolling,
+    /// Only turn a plain wheel's vertical steps into horizontal scrolling,
     /// leaving every other event to the scroller below.
     vertical_wheel: bool,
     debug: Option<Hsla>,
@@ -393,7 +393,7 @@ impl<H: ScrollbarHandle + Clone> ScrollableMask<H> {
 
     /// Create a mask over a native horizontal scroller — one with
     /// `overflow_x_scroll` and a locked scroll axis, such as a strip of tabs —
-    /// that scrolls it sideways with a plain mouse wheel's vertical lines, the
+    /// that scrolls it sideways with a plain mouse wheel's vertical steps, the
     /// only axis such a wheel has.
     ///
     /// Once the scroller cannot move that way, the wheel goes on to the parent,
@@ -566,9 +566,18 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
 
                     let mut delta = crate::event::wheel_pixels(event.delta, line_height, viewport);
 
+                    // With nothing to scroll sideways, a swipe that moves
+                    // vertically at all belongs to the parent scroller.
+                    if is_horizontal
+                        && !delta.y.is_zero()
+                        && scroll_handle.content_size().width <= viewport.width
+                    {
+                        return;
+                    }
+
                     // Lock the gesture to the axis it started on, so a diagonal
                     // trackpad swipe cannot flip which mask consumes it from one
-                    // event to the next. Line deltas carry no touch phase.
+                    // event to the next. Discrete deltas carry no touch phase.
                     if event.delta.precise() {
                         ongoing_scroll
                             .borrow_mut()
@@ -594,9 +603,8 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                         // transient overscroll would read as "room to scroll".
                         // `ScrollbarHandle` has no `max_offset`; recover it from
                         // the definition `content_size = viewport + max_offset`.
-                        let axis_max = (scroll_handle.content_size().height
-                            - scroll_handle.viewport_bounds().size.height)
-                            .max(px(0.));
+                        let axis_max =
+                            (scroll_handle.content_size().height - viewport.height).max(px(0.));
                         let current = offset.y.clamp(-axis_max, px(0.));
                         let new_offset = (current + delta.y).clamp(-axis_max, px(0.));
                         if new_offset == current {
@@ -616,9 +624,8 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
                     // is clamped for comparison only: the next offset must use
                     // the raw value, which may sit past the edge until prepaint.
                     if !delta.x.is_zero() {
-                        let axis_max = (scroll_handle.content_size().width
-                            - scroll_handle.viewport_bounds().size.width)
-                            .max(px(0.));
+                        let axis_max =
+                            (scroll_handle.content_size().width - viewport.width).max(px(0.));
                         let current = offset.x.clamp(-axis_max, px(0.));
                         let moved = (offset.x + delta.x).clamp(-axis_max, px(0.)) - current;
                         if moved.abs() >= CLAIM_EPSILON {
@@ -655,6 +662,8 @@ mod tests {
         TestAppContext, VisualTestContext, Window, div, list, point, px,
     };
 
+    // A built `Path` no longer exposes its bounds, so only check that every
+    // corner's notch builds.
     #[test]
     fn disclosure_cover_follows_only_the_bottom_and_preserves_the_border_box() {
         let content = Bounds::new(point(px(21.), px(31.)), gpui::size(px(198.), px(98.)));
@@ -695,12 +704,8 @@ mod tests {
         for (name, corner, x_dir, y_dir) in cases {
             let path = corner_notch_path(corner, x_dir, y_dir, radius)
                 .expect("the notch has a valid contour");
-            let painted = gpui::PaintedPath::new(
-                path,
-                1.,
-                content_mask.clone(),
-                gpui::rgb(0xffffff).into(),
-            );
+            let painted =
+                gpui::PaintedPath::new(path, 1., content_mask.clone(), gpui::rgb(0xffffff).into());
             let mut paints = Vec::new();
             painted.append_to(&mut paints, &mut Vec::new(), &mut Vec::new());
             let bounds = paints[0].bounds.map(|coordinate| px(coordinate.0));
@@ -753,9 +758,7 @@ mod tests {
         let scroll_handle = ScrollHandle::new();
         let (_, cx) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
-            move |_, _| HorizontalScrollAreaTest {
-                scroll_handle: scroll_handle.clone(),
-            }
+            move |_, _| HorizontalScrollAreaTest { scroll_handle }
         });
         let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
@@ -871,6 +874,53 @@ mod tests {
         assert_ne!((scroll_top.item_ix, scroll_top.offset_in_item), (0, px(0.)));
     }
 
+    /// A list whose first row is a horizontal scroll area with content that
+    /// fits, like a narrow Markdown table.
+    struct ListWithFittingAreaTest(ListState);
+
+    impl Render for ListWithFittingAreaTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(100.)).h(px(100.)).child(
+                list(self.0.clone(), |ix, _, _| {
+                    if ix == 0 {
+                        horizontal_scroll_area(
+                            "fitting-area",
+                            &ScrollHandle::new(),
+                            &Default::default(),
+                            div().w(px(50.)).h(px(40.)),
+                        )
+                        .into_any_element()
+                    } else {
+                        div().w(px(100.)).h(px(40.)).into_any_element()
+                    }
+                })
+                .w_full()
+                .h_full(),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn horizontal_scroll_area_that_fits_bubbles_horizontal_dominant_wheel(cx: &mut TestAppContext) {
+        let list_state = ListState::new(10, ListAlignment::Top, px(0.));
+        let (_, cx) = cx.add_window_view({
+            let list_state = list_state.clone();
+            move |_, _| ListWithFittingAreaTest(list_state)
+        });
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+
+        cx.simulate_event(ScrollEvent {
+            position: point(px(10.), px(10.)),
+            delta: ScrollDelta::Pixels(point(px(-40.), px(-10.))),
+            ..Default::default()
+        });
+        // Nothing to scroll sideways: the list takes the swipe.
+        let scroll_top = list_state.logical_scroll_top();
+        assert_ne!((scroll_top.item_ix, scroll_top.offset_in_item), (0, px(0.)));
+    }
+
     /// A `MessageScroller`-shaped nesting: a `gpui::list` with a vertical
     /// mask bound to its `ListState`, inside an ancestor vertical scroller.
     struct ListWithVerticalMaskTest {
@@ -916,7 +966,7 @@ mod tests {
             let list_state = list_state.clone();
             move |_, _| ListWithVerticalMaskTest {
                 outer_handle: outer_handle.clone(),
-                list_state: list_state.clone(),
+                list_state,
             }
         });
         cx.run_until_parked();
@@ -1038,9 +1088,7 @@ mod tests {
         let scroll_handle = ScrollHandle::new();
         let (_, cx) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
-            move |_, _| HorizontalScrollAreaTest {
-                scroll_handle: scroll_handle.clone(),
-            }
+            move |_, _| HorizontalScrollAreaTest { scroll_handle }
         });
         let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
@@ -1062,9 +1110,7 @@ mod tests {
         let scroll_handle = ScrollHandle::new();
         let (_, cx) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
-            move |_, _| HorizontalScrollAreaTest {
-                scroll_handle: scroll_handle.clone(),
-            }
+            move |_, _| HorizontalScrollAreaTest { scroll_handle }
         });
         let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
@@ -1127,9 +1173,7 @@ mod tests {
     ) -> &'a mut VisualTestContext {
         let (_, cx) = cx.add_window_view({
             let scroll_handle = scroll_handle.clone();
-            move |_, _| HorizontalScrollAreaTest {
-                scroll_handle: scroll_handle.clone(),
-            }
+            move |_, _| HorizontalScrollAreaTest { scroll_handle }
         });
         let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
@@ -1381,7 +1425,7 @@ mod tests {
             let list_state = list_state.clone();
             move |_, _| ListWithVerticalAreaTest {
                 scroll_handle: scroll_handle.clone(),
-                list_state: list_state.clone(),
+                list_state,
             }
         });
         cx.run_until_parked();
@@ -1494,6 +1538,23 @@ mod tests {
         // A delta that is no number does not move the strip.
         wheel(cx, ScrollDelta::Lines(point(0., f32::NAN)));
         assert_eq!(strip.offset().x, px(-200.));
+    }
+
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn page_wheel_uses_the_strip_width_before_chaining_to_the_parent(cx: &mut TestAppContext) {
+        let (cx, strip, page) = vertical_wheel_test(cx);
+        let down = ScrollDelta::Pages(point(0., -1.));
+
+        wheel(cx, down);
+        assert_eq!(strip.offset().x, px(-100.));
+        assert_eq!(page.offset().y, px(0.));
+        wheel(cx, down);
+        assert_eq!(strip.offset().x, px(-200.));
+        assert_eq!(page.offset().y, px(0.));
+        wheel(cx, down);
+        assert_eq!(strip.offset().x, px(-200.));
+        assert_eq!(page.offset().y, px(-60.));
     }
 
     #[gpui::test]

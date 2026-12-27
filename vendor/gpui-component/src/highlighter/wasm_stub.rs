@@ -460,6 +460,34 @@ impl LanguageRegistry {
 }
 
 #[cfg(test)]
+mod theme_style_tests {
+    use super::*;
+
+    #[test]
+    fn editor_keys_match_the_theme_format() {
+        let style: HighlightThemeStyle = serde_json::from_value(serde_json::json!({
+            "editor.background": "#101010",
+            "editor.foreground": "#202020",
+            "editor.active_line.background": "#303030",
+            "editor.line_number": "#404040",
+            "editor.active_line_number": "#505050",
+            "editor.invisible": "#606060",
+            "editor.gutter.background": "#707070",
+            "syntax": {},
+        }))
+        .unwrap();
+        assert!(style.editor_background.is_some());
+        assert!(style.editor_foreground.is_some());
+        assert!(style.editor_active_line.is_some());
+        assert!(style.editor_line_number.is_some());
+        assert!(style.editor_active_line_number.is_some());
+        assert!(style.editor_invisible.is_some());
+        assert!(style.editor_gutter_background.is_some());
+        assert_ne!(style.editor_background, style.editor_active_line);
+    }
+}
+
+#[cfg(test)]
 mod registry_compat_tests {
     use super::*;
 

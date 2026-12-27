@@ -1,7 +1,7 @@
 //! `Root` owns the window's overlay layers: a view that never mentions them
 //! still gets its dialogs, including when its content is cached.
 
-use crate::common;
+use crate::common::{self, ready};
 use gpui_kit::component::{Root, WindowExt as _, notification::Notification};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -58,13 +58,11 @@ fn open_window_wraps_the_view_in_a_root_and_returns_the_view(cx: &mut TestAppCon
         // This test checks layer hosting, independently of animation time.
         cx.set_reduce_motion(true);
     });
-    let window = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| PlainView))
     });
-    let (handle, view) = cx
-        .foreground_executor()
-        .block_test(window)
-        .expect("open_window");
+    cx.run_until_parked();
+    let (handle, view) = ready(opening).expect("open_window");
     let root = handle.downcast::<Root>().expect("the root view is a Root");
     let root_view = root.read_with(cx, |root, _| root.view().clone()).unwrap();
     assert_eq!(root_view.entity_id(), view.entity_id());
@@ -185,10 +183,11 @@ fn cached_content_does_not_duplicate_automatic_layers(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn base_startup_keeps_the_same_root_even_when_component_is_compiled(cx: &mut TestAppContext) {
     cx.update(gpui_kit::base::init);
-    let window = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| PlainView))
     });
-    let (window, content) = cx.foreground_executor().block_test(window).unwrap();
+    cx.run_until_parked();
+    let (window, content) = ready(opening).unwrap();
     window
         .downcast::<gpui_kit::base::Root>()
         .unwrap()

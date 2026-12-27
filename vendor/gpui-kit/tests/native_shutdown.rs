@@ -1,5 +1,5 @@
 //! Exercise actual native application teardown in bounded child processes.
-//! Run with `cargo test -p gpui-kit --no-default-features --features gpui-fast --test native_shutdown`.
+//! Run with `cargo test -p gpui-kit --no-default-features --test native_shutdown`.
 //! A desktop session is required; no TestAppContext or test scheduler is used.
 
 use gpui_kit::{
@@ -52,15 +52,12 @@ fn run_application(case: &str) {
                 )
             });
             cx.spawn(async move |cx| {
-                let window = match window {
-                    Some(task) => Some(task.await.expect("open native text window").0),
-                    None => None,
-                };
                 // Poll initialization tasks before the ordinary quit request.
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
-                if let Some(window) = window {
+                if let Some(opening) = window {
+                    let window = opening.await.expect("open native text window").0;
                     window
                         .update(cx, |_, window, cx| {
                             // Hidden windows still shape and retain real text.

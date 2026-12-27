@@ -209,14 +209,18 @@ python3 scripts/check_licenses.py
 `scripts/test_vendor.py`. Ограничения указаны в `PROTEUS-PATCHES.md` каждого крейта.
 
 В Desktop используется GPUI Fast 0.1.24 с локальными правками. Виджеты
-Kit, Base и Component остаются на 0.9.0, каталог иконок — `gpui-kit-assets`
-1.1.0. При смене движка проверяйте список, ввод Linux (Wayland и X11)
-и WGPU отдельно. Для проверки шейдеров нужна та же версия `naga`, что и у WGPU.
+`gpui-kit`, `gpui-base`, `gpui-component` и каталог `gpui-kit-assets`
+закреплены на 1.1.0. Поддержку X11 включает флаг `x11` в Kit, Wayland —
+платформенная зависимость. При смене движка проверяйте список, ввод Linux
+(Wayland и X11) и WGPU отдельно. Для проверки шейдеров нужна та же версия
+`naga`, что и у WGPU. Проверки сворачивания кода в `gpui-component`
+используют грамматики JSON, Rust и SQL.
 
 ```sh
 ../Proteus-core/scripts/with-forge python3 scripts/test_vendor.py gpui-fast --filter fast::tests::layers_lists
 ../Proteus-core/scripts/with-forge python3 scripts/test_vendor.py gpui-fast-linux --full
 ../Proteus-core/scripts/with-forge python3 scripts/test_vendor.py gpui-fast-wgpu --full
+../Proteus-core/scripts/with-forge python3 scripts/test_vendor.py gpui-base gpui-component --full
 ```
 
 Для правок документации проверьте ссылки и `git diff --check`. Для UI

@@ -3,12 +3,12 @@ use gpui::Bounds;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window, canvas, ease_in_out, px,
-    relative,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Window, canvas, ease_in_out, px, relative,
 };
 use gpui_base::{Progress as BaseProgress, Transition, transition};
-use instant::Duration;
 use std::f32::consts::TAU;
+use std::time::Duration;
 
 use crate::plot::shape::{Arc, ArcData};
 
@@ -20,6 +20,7 @@ pub struct ProgressCircle {
     color: Option<Hsla>,
     value: f32,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     size: Size,
     children: Vec<AnyElement>,
     loading: bool,
@@ -34,6 +35,7 @@ impl ProgressCircle {
             value: Default::default(),
             color: None,
             accessibility_label: None,
+            accessibility_id: None,
             style: None,
             size: Size::default(),
             children: Vec::new(),
@@ -65,15 +67,26 @@ impl ProgressCircle {
 
     /// Set the percentage value of the progress circle.
     ///
-    /// The value should be between 0.0 and 100.0.
+    /// The value should be between 0.0 and 100.0. Values outside the range are
+    /// clamped, and `NaN` is treated as `0.0`.
     pub fn value(mut self, value: f32) -> Self {
-        self.value = value.clamp(0., 100.);
+        self.value = if value.is_nan() {
+            0.
+        } else {
+            value.clamp(0., 100.)
+        };
         self
     }
 
     /// Set the accessible name exposed by the progress indicator.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -180,6 +193,7 @@ impl RenderOnce for ProgressCircle {
             .when_some(accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .flex()
             .items_center()
             .justify_center()
@@ -226,6 +240,21 @@ mod tests {
         let mut circle = circle.w(px(18.)).opacity(0.6);
         assert_eq!(circle.style().size.width, Some(px(18.).into()));
         assert_eq!(circle.style().opacity, Some(0.6));
+    }
+
+    #[test]
+    fn non_finite_values_clamp_to_the_range() {
+        assert_eq!(ProgressCircle::new("progress").value(f32::NAN).value, 0.);
+        assert_eq!(
+            ProgressCircle::new("progress").value(f32::INFINITY).value,
+            100.
+        );
+        assert_eq!(
+            ProgressCircle::new("progress")
+                .value(f32::NEG_INFINITY)
+                .value,
+            0.
+        );
     }
 
     #[test]

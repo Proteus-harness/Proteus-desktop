@@ -2,7 +2,8 @@ use std::{rc::Rc, time::Duration};
 
 use crate::{
     ActiveTheme, Disableable, IconName, RoleOverride, Selectable, Sizable, Size, Theme,
-    icon::IconNamed, readable_on, text::Text, tooltip::ComponentTooltip, v_flex,
+    icon::IconNamed, readable_on, styled::is_focus_visible, text::Text, tooltip::ComponentTooltip,
+    v_flex,
 };
 use crate::{StyleSized as _, StyledExt as _, ThemeStyled as _};
 use gpui::{
@@ -10,9 +11,15 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, black,
     div, prelude::FluentBuilder as _, px, relative, rems, svg, white,
 };
-use gpui_base::{CheckboxIndicator, spring};
+use gpui_base::{CheckboxIndicator, CheckboxState, LogicalStyledExt as _, spring};
 
 /// A Checkbox element.
+///
+/// [`Styled`] methods, including `.bg(...)`, style the outer row containing the
+/// indicator and label. The indicator uses the theme's `input_background` when
+/// unchecked and `primary` when checked or indeterminate. For custom indicator
+/// colors, compose [`gpui_base::Checkbox`] and [`gpui_base::CheckboxIndicator`]
+/// directly.
 #[derive(IntoElement)]
 pub struct Checkbox {
     id: ElementId,
@@ -24,6 +31,7 @@ pub struct Checkbox {
     accessibility_label: Option<SharedString>,
     children: Vec<AnyElement>,
     checked: bool,
+    indeterminate: bool,
     disabled: bool,
     size: Size,
     tab_stop: bool,
@@ -46,6 +54,7 @@ impl Checkbox {
             accessibility_label: None,
             children: Vec::new(),
             checked: false,
+            indeterminate: false,
             disabled: false,
             size: Size::default(),
             on_click: None,
@@ -95,6 +104,17 @@ impl Checkbox {
     /// Set the checked state for the checkbox.
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
+        self
+    }
+
+    /// Show the mixed state, for example on a checkbox that selects a group
+    /// whose items are only partly checked. Default is false.
+    ///
+    /// While set, the checkbox draws a dash instead of the check mark and
+    /// reports the mixed state to assistive technology, whatever
+    /// [`checked`](Self::checked) says. Activating it requests `true`.
+    pub fn indeterminate(mut self, indeterminate: bool) -> Self {
+        self.indeterminate = indeterminate;
         self
     }
 
@@ -200,7 +220,12 @@ pub(crate) fn indicator_colors(theme: &Theme, checked: bool, disabled: bool) -> 
         let fill = if disabled { fill.opacity(0.5) } else { fill };
         (fill, fill)
     } else {
-        let outline = readable_on(theme.input, &backgrounds, theme.foreground, 3.);
+        let outline = readable_on(
+            unchecked_border_color(theme),
+            &backgrounds,
+            theme.foreground,
+            3.,
+        );
         let outline = if disabled {
             outline.opacity(0.5)
         } else {
@@ -210,21 +235,36 @@ pub(crate) fn indicator_colors(theme: &Theme, checked: bool, disabled: bool) -> 
     }
 }
 
+/// Draws the mark inside a checkbox or radio indicator.
+///
+/// `mark` is the icon to show, or `None` to fade the last shown one out.
 pub(crate) fn checkbox_check_icon(
     id: ElementId,
     size: Size,
-    checked: bool,
+    mark: Option<IconName>,
     disabled: bool,
     fill: Hsla,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
+    let mark = mark.map(IconNamed::path);
+    let shown = window.use_keyed_state(
+        ElementId::NamedChild(id.clone().into(), "mark-icon".into()),
+        cx,
+        |_, _| mark.clone().unwrap_or_else(|| IconName::Check.path()),
+    );
+    if let Some(mark) = &mark
+        && shown.read(cx) != mark
+    {
+        shown.update(cx, |shown, _| *shown = mark.clone());
+    }
+    let path = shown.read(cx).clone();
     // The mark keeps its path while the spring is still fading it out. Guarding
     // the path on `checked` alone unmounted the glyph the moment the box was
     // cleared, so only the fade-in was ever visible.
     let opacity = spring(
         (id, "mark"),
-        if checked { 1. } else { 0. },
+        if mark.is_some() { 1. } else { 0. },
         cx.theme().motion_tokens().spring_control,
         window,
         cx,
@@ -249,22 +289,41 @@ pub(crate) fn checkbox_check_icon(
                 3.,
             );
             let color = if disabled { color.opacity(0.5) } else { color };
-            this.path(crate::resolve_icon_path(IconName::Check.path(), cx))
+            this.path(crate::resolve_icon_path(path, cx))
                 .opacity(opacity)
                 .text_color(color)
         })
 }
 
+pub(crate) fn unchecked_border_color(theme: &Theme) -> Hsla {
+    theme.muted_foreground
+}
+
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let checked = self.checked;
+        let state = if self.indeterminate {
+            CheckboxState::Indeterminate
+        } else if self.checked {
+            CheckboxState::Checked
+        } else {
+            CheckboxState::Unchecked
+        };
+        let filled = state != CheckboxState::Unchecked;
         let has_content = self.label.is_some() || !self.children.is_empty();
-        let indicator_size = rems(match self.size {
-            Size::XSmall => 0.75,
-            Size::Small => 0.875,
-            Size::Large => 1.125,
-            _ => 1.,
-        });
+        // The indicator and the label text come from different ladders: at
+        // Medium a 1rem indicator sits beside 0.875rem text. Center the
+        // indicator on the label's first 1.25em line from both sizes instead
+        // of assuming the indicator is one em of text.
+        let (indicator_rem, label_rem) = match self.size {
+            Size::XSmall => (0.75, 0.75),
+            Size::Small => (0.875, 0.875),
+            Size::Medium => (1., 0.875),
+            Size::Large => (1.125, 1.),
+            // A custom size sets no text size, so keep its previous gap.
+            Size::Size(_) => (1., 1.),
+        };
+        let indicator_size = rems(indicator_rem);
+        let indicator_offset = rems(((label_rem * 1.25 - indicator_rem) * 0.5).max(0.));
 
         let base = self.base;
         let children = self.children;
@@ -276,14 +335,14 @@ impl RenderOnce for Checkbox {
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let is_focused = focus_handle.is_focused(window);
+        let focus_visible = is_focus_visible(&focus_handle, window);
 
-        let (outline, fill) = indicator_colors(cx.theme(), checked, self.disabled);
+        let (outline, fill) = indicator_colors(cx.theme(), filled, self.disabled);
         let radius = cx.theme().radius.min(px(4.));
         let disabled_text_color = cx.theme().muted_foreground;
         let instance_style = self.style.clone();
         base.role(self.role)
-            .checked(checked)
+            .state(state)
             .disabled(self.disabled)
             .styles(|styles| {
                 styles.disabled(|style| {
@@ -299,12 +358,14 @@ impl RenderOnce for Checkbox {
                 this.accessibility_label(label)
             })
             .when_some(on_click, |this, on_click| {
-                this.on_change(move |_, _, window, cx| {
+                this.on_change(move |next, _, window, cx| {
                     window.prevent_default();
-                    on_click(&!checked, window, cx);
+                    on_click(&(next == CheckboxState::Checked), window, cx);
                 })
             })
             .h_flex()
+            // The indicator leads, on the start edge.
+            .flex_row_dir(cx)
             .gap_2()
             .items_start()
             .line_height(relative(1.))
@@ -314,18 +375,18 @@ impl RenderOnce for Checkbox {
                 size => this.input_text_size(size),
             })
             .rounded(cx.theme().radius * 0.5)
-            .when(is_focused && self.focus_ring_enabled, |this| {
+            .when(focus_visible && self.focus_ring_enabled, |this| {
                 this.focus_ring_style(window, cx)
             })
             .refine_style(&self.style)
             .child(
                 CheckboxIndicator::new()
-                    .checked(checked)
+                    .state(state)
                     .disabled(self.disabled)
                     .relative()
                     .size(indicator_size)
                     // Center on the first 1.25em line, including when the label wraps.
-                    .when(has_content, |this| this.mt(indicator_size * 0.125))
+                    .when(has_content, |this| this.mt(indicator_offset))
                     .flex_shrink_0()
                     .border_1()
                     .rounded(radius)
@@ -334,7 +395,11 @@ impl RenderOnce for Checkbox {
                     .child(checkbox_check_icon(
                         self.id,
                         self.size,
-                        checked,
+                        match state {
+                            CheckboxState::Checked => Some(IconName::Check),
+                            CheckboxState::Indeterminate => Some(IconName::Minus),
+                            CheckboxState::Unchecked => None,
+                        },
                         self.disabled,
                         fill,
                         window,
@@ -402,6 +467,15 @@ mod tests {
         for background in [theme.group_box, theme.accordion, fill] {
             assert!(crate::contrast_ratio(outline, background) >= 3.);
         }
+    }
+
+    #[test]
+    fn unchecked_control_border_uses_muted_foreground() {
+        let mut theme = crate::Theme::default();
+        theme.input = gpui::red();
+        theme.muted_foreground = gpui::blue();
+
+        assert_eq!(unchecked_border_color(&theme), gpui::blue());
     }
 
     #[test]
@@ -566,5 +640,188 @@ mod tests {
             asked.borrow().contains(&IconName::Check.path().to_string()),
             "the check mark must be drawn from the resolved path"
         );
+    }
+
+    #[gpui::test]
+    fn an_indeterminate_checkbox_draws_a_dash(cx: &mut TestAppContext) {
+        struct MixedHarness;
+
+        impl Render for MixedHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Checkbox::new("mixed").checked(true).indeterminate(true)
+            }
+        }
+
+        let asked = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+            let asked = asked.clone();
+            crate::set_icon_resolver(cx, move |path, _| {
+                asked.borrow_mut().push(path.to_string());
+                None
+            });
+        });
+        let (_, cx) = cx.add_window_view(|_, _| MixedHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let asked = asked.borrow();
+        assert!(asked.contains(&IconName::Minus.path().to_string()));
+        assert!(
+            !asked.contains(&IconName::Check.path().to_string()),
+            "the mixed state replaces the check mark"
+        );
+    }
+
+    #[gpui::test]
+    fn activating_an_indeterminate_checkbox_requests_checked(cx: &mut TestAppContext) {
+        struct MixedHarness {
+            requested: Rc<Cell<Option<bool>>>,
+        }
+
+        impl Render for MixedHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let requested = self.requested.clone();
+                div().size(px(100.)).child(
+                    Checkbox::new("mixed")
+                        .size_full()
+                        .checked(true)
+                        .indeterminate(true)
+                        .on_change(move |checked, _, _| requested.set(Some(*checked))),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let requested = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let requested = requested.clone();
+            move |_, _| MixedHarness { requested }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+
+        assert_eq!(requested.get(), Some(true));
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn indeterminate_reports_the_mixed_state_over_checked(cx: &mut TestAppContext) {
+        struct MixedHarness;
+
+        impl Render for MixedHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .child(
+                        Checkbox::new("mixed")
+                            .label("All files")
+                            .checked(true)
+                            .indeterminate(true),
+                    )
+                    .child(
+                        Checkbox::new("cleared")
+                            .label("One file")
+                            .checked(true)
+                            .indeterminate(false),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| MixedHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.update(|window, _| {
+            let find = |id: &'static str| {
+                gpui_base::test_support::find(window, &[], &ElementId::from(id))
+                    .expect("the checkbox is observed")
+            };
+            let mixed = find("mixed");
+            assert_eq!(mixed.indeterminate(), Some(true));
+            assert_eq!(mixed.checked(), Some(false));
+            let cleared = find("cleared");
+            assert_eq!(cleared.indeterminate(), Some(false));
+            assert_eq!(cleared.checked(), Some(true));
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_checkbox_row_is_no_taller_than_its_label_line(cx: &mut TestAppContext) {
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .child(
+                        div()
+                            .debug_selector(|| "line-xs".into())
+                            .text_xs()
+                            .line_height(relative(1.25))
+                            .child("Remember me"),
+                    )
+                    .child(
+                        Checkbox::new("xs")
+                            .label("Remember me")
+                            .with_size(Size::XSmall),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "line-sm".into())
+                            .text_sm()
+                            .line_height(relative(1.25))
+                            .child("Remember me"),
+                    )
+                    .child(
+                        Checkbox::new("sm")
+                            .label("Remember me")
+                            .with_size(Size::Small),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "line-md".into())
+                            .text_sm()
+                            .line_height(relative(1.25))
+                            .child("Remember me"),
+                    )
+                    .child(Checkbox::new("md").label("Remember me"))
+                    .child(
+                        div()
+                            .debug_selector(|| "line-lg".into())
+                            .text_base()
+                            .line_height(relative(1.25))
+                            .child("Remember me"),
+                    )
+                    .child(
+                        Checkbox::new("lg")
+                            .label("Remember me")
+                            .with_size(Size::Large),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // The indicator centers on the first line of the label, so a one-line
+        // row must be exactly that line tall. Measure the line from a text
+        // element with the same size rather than assuming the engine's rounding.
+        for (control, line) in [
+            ("xs", "line-xs"),
+            ("sm", "line-sm"),
+            ("md", "line-md"),
+            ("lg", "line-lg"),
+        ] {
+            let row = cx.update(|window, _| {
+                gpui_base::test_support::find(window, &[], &ElementId::from(control))
+                    .expect("the checkbox is observed")
+                    .bounds()
+            });
+            let line = cx
+                .debug_bounds(line)
+                .expect("the reference line is laid out");
+            assert_eq!(row.size.height, line.size.height, "{control} row height");
+        }
     }
 }

@@ -111,10 +111,3 @@ style. Standalone buttons build only active state overrides; a final
 `render_with` decorator can still switch either state. Icons and circular
 progress indicators allocate their optional style on first use. Reading an
 empty icon style leaves its layout equivalent to the unstyled default.
-
-## GPUI Fast 0.1.24 compatibility
-
-Keep the local 0.9.0 widgets. Viewport-relative wheel conversion follows the
-corresponding `gpui-component` 1.1.0 source files in Longbridge's gpui-kit
-(Apache-2.0). The fallback `gpui-pre` feature now selects the stable GPUI
-0.3.0 types used by the 1.1.0 assets. The facade macros remain on 0.3.16.

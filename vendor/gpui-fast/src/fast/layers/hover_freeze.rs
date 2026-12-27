@@ -274,7 +274,11 @@ pub(crate) fn note_wheel(window: &mut Window, cx: &mut App, event: &ScrollEvent)
                             return Some(remaining);
                         }
                         freeze.last_wheel = None;
-                        window.invalidator.set_dirty(true);
+                        window.invalidator.set_dirty(
+                            true,
+                            #[cfg(feature = "profiler")]
+                            || window.window_profiler.now(),
+                        );
                     }
                     freeze.thaw_pending = false;
                     None

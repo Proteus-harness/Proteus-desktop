@@ -1,5 +1,4 @@
-GPUI Kit 0.9.0, by Longbridge, distributed under Apache-2.0.
-Source package: https://crates.io/crates/gpui-kit/0.9.0
-Proteus keeps the patched 0.9.0 widgets with GPUI Fast 0.1.24,
-gpui_sum_tree 0.3.0 and the bundled icons from gpui-kit-assets 1.1.0.
-Compatibility updates follow Longbridge's gpui-kit 1.1.0 under Apache-2.0.
+GPUI Kit 1.1.0, by Longbridge, distributed under Apache-2.0.
+Source: https://crates.io/crates/gpui-kit/1.1.0
+Archive SHA-256: 431e4389c1a6e6b03f0b0f594c23e414071e800cf7a4b0c5c9ae44de20ac2ce7
+Proteus selects GPUI Fast with Wayland and X11 in the desktop manifest.

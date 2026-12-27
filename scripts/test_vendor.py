@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 FEATURES = {
     "ghostty-vt": [],
     "gpui-base": ["gpui-fast", "test-support"],
-    "gpui-component": ["gpui-fast", "test-support", "tree-sitter"],
+    # 1.1's fold-range tests parse SQL and Rust as well as the default JSON.
+    "gpui-component": ["gpui-fast", "test-support", "tree-sitter-rust", "tree-sitter-sql"],
     "gpui-fast": ["test-support"],
     "gpui-fast-linux": ["test-support"],
     "gpui-fast-wgpu": ["test-support"],

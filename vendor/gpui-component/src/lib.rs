@@ -5,6 +5,7 @@ use gpui::App;
 use std::ops::Deref;
 use std::sync::LazyLock;
 
+mod beyond_window;
 mod component_traits;
 mod element_ext;
 pub mod global_state;
@@ -24,6 +25,21 @@ mod window_ext;
 
 pub(crate) mod actions {
     pub use gpui_base::actions::*;
+
+    /// Key-down listener that keeps an unmodified Enter for the element it is
+    /// on, so an enclosing dialog does not also confirm on it.
+    ///
+    /// Mirrors the Base helper for elements built on a bare `on_click`, which
+    /// GPUI clicks when Enter is released.
+    pub(crate) fn claim_enter(
+        event: &gpui::KeyDownEvent,
+        window: &mut gpui::Window,
+        _: &mut gpui::App,
+    ) {
+        if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+            window.prevent_default();
+        }
+    }
 }
 
 pub mod accordion;
@@ -48,6 +64,7 @@ pub mod diff;
 pub mod dock;
 pub mod empty;
 pub mod form;
+pub mod grid_layout;
 pub mod group_box;
 pub mod highlighter;
 pub mod history;
@@ -57,6 +74,7 @@ pub mod kbd;
 pub mod label;
 pub mod link;
 pub mod list;
+pub mod live_region;
 pub mod marker;
 pub mod menu;
 pub mod message;
@@ -102,7 +120,7 @@ pub use gpui_base::Root;
 pub use gpui_base::animation;
 pub use gpui_base::{
     AxisExt, Edges, FocusTrapElement, InteractiveElementExt, LengthExt, Measure, OngoingScrollExt,
-    Placement, Side, measure, measure_if,
+    Placement, SelectionChange, SelectionEvents, SelectionKey, Side, measure, measure_if,
 };
 pub use gpui_component_macros::icon_named;
 pub use icon::*;
@@ -119,7 +137,7 @@ pub use theme::*;
 pub use time::{calendar, date_picker, time_field};
 pub use title_bar::*;
 pub use virtual_list::{VirtualList, VirtualListScrollHandle, h_virtual_list, v_virtual_list};
-pub use window_border::{WindowBorder, window_border, window_paddings};
+pub use window_border::{WindowBorder, window_border, window_corner_radii, window_paddings};
 pub use window_ext::WindowExt;
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -139,6 +157,7 @@ pub fn init(cx: &mut App) {
     date_picker::init(cx);
     dock::init(cx);
     sheet::init(cx);
+    dialog::init(cx);
     list::init(cx);
     command::init(cx);
     carousel::init(cx);
@@ -168,4 +187,13 @@ pub fn set_locale(locale: &str) {
 pub(crate) fn measure_enable() -> bool {
     static MEASURE_ENABLED: LazyLock<bool> = LazyLock::new(gpui_base::measurement_enabled);
     *MEASURE_ENABLED
+}
+
+/// Draws a frame that re-renders every view. GPUI Fast replays retained
+/// subtrees when nothing was invalidated, so a bare `window.draw` in a test
+/// would skip `render`/`paint` and any side-channel recording they do.
+#[cfg(test)]
+pub(crate) fn test_redraw(window: &mut gpui::Window, cx: &mut gpui::App) {
+    window.refresh();
+    window.draw(cx).clear(cx);
 }

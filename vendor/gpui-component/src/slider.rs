@@ -3,16 +3,24 @@
 use std::sync::Arc;
 
 use crate::{ActiveTheme, AxisExt, StyledExt, ThemeStyled as _};
+pub use gpui_base::ValueMapping;
+#[allow(deprecated)]
 pub use gpui_base::slider::{SliderEvent, SliderScale, SliderState, SliderValue};
-use gpui_base::{Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack, spring};
+use gpui_base::{
+    LogicalStyledExt as _, Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack, spring,
+};
 
 use gpui::{
     App, Axis, Background, Corners, DefiniteLength, Div, ElementId, Entity, EntityId, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Rems,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+    div, prelude::FluentBuilder as _, px, relative, rems,
 };
 
+/// Offset that centers the 1rem thumb across the 0.375rem bar.
+const THUMB_CROSS_OFFSET: Rems = rems(-0.3125);
+/// Offset that centers the 1rem thumb on its value along the bar.
+const THUMB_MAIN_OFFSET: Rems = rems(-0.5);
 /// Width of the translucent ring that grows outside a hovered thumb.
 const THUMB_RING_WIDTH: Pixels = px(3.);
 /// Opacity of the fully grown thumb ring.
@@ -42,10 +50,12 @@ impl ThumbInteraction {
 }
 
 impl ThumbRing {
-    /// Samples the ring for the `start` or end thumb of the slider `id`.
+    /// Samples the ring for the `start` or end thumb of the slider `id`. The ring
+    /// also shows while the thumb is `focused`: the one the keys move.
     fn new(
         id: EntityId,
         start: bool,
+        focused: bool,
         color: Hsla,
         compact: bool,
         window: &mut Window,
@@ -59,7 +69,7 @@ impl ThumbRing {
         );
         let progress = spring(
             (("slider-thumb-ring", id), channel),
-            if interaction.read(cx).is_active() {
+            if focused || interaction.read(cx).is_active() {
                 1.
             } else {
                 0.
@@ -102,8 +112,11 @@ pub struct Slider {
     style: StyleRefinement,
     disabled: bool,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     reverse: bool,
     compact: bool,
+    tab_stop: bool,
+    tab_index: isize,
 }
 
 impl Slider {
@@ -115,8 +128,11 @@ impl Slider {
             style: StyleRefinement::default(),
             disabled: false,
             accessibility_label: None,
+            accessibility_id: None,
             reverse: false,
             compact: false,
+            tab_stop: true,
+            tab_index: 0,
         }
     }
 
@@ -148,6 +164,24 @@ impl Slider {
     /// Sets the label exposed to accessibility clients.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
+        self
+    }
+
+    /// Set the tab stop for the slider, default is true.
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
+        self
+    }
+
+    /// Set the tab index for the slider, default is 0.
+    pub fn tab_index(mut self, tab_index: isize) -> Self {
+        self.tab_index = tab_index;
         self
     }
 
@@ -189,7 +223,14 @@ impl RenderOnce for Slider {
         let compact_thumb = rem_size * (14. / 16.);
         let compact_marker = rem_size * (3. / 16.);
         let compact_track = rem_size * (4. / 16.);
-        let compact_offset = (compact_track - compact_hit) / 2.;
+        let (cross_offset, main_offset) = if self.compact {
+            ((compact_track - compact_hit) / 2., -compact_hit / 2.)
+        } else {
+            (
+                THUMB_CROSS_OFFSET.to_pixels(rem_size),
+                THUMB_MAIN_OFFSET.to_pixels(rem_size),
+            )
+        };
 
         let bar_color = self
             .style
@@ -242,105 +283,112 @@ impl RenderOnce for Slider {
             cx.theme().ring
         };
         let entity_id = self.state.entity_id();
-        let start_ring =
-            is_range.then(|| ThumbRing::new(entity_id, true, ring_color, self.compact, window, cx));
-        let end_ring = ThumbRing::new(entity_id, false, ring_color, self.compact, window, cx);
+        let focus_handle = window
+            .use_keyed_state(("slider-focus", entity_id), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let is_focused = focus_handle.is_focused(window);
+        let start_ring = is_range
+            .then(|| ThumbRing::new(entity_id, true, false, ring_color, self.compact, window, cx));
+        // The keys move the end thumb, so it carries the focus ring.
+        let end_ring = ThumbRing::new(
+            entity_id,
+            false,
+            is_focused,
+            ring_color,
+            self.compact,
+            window,
+            cx,
+        );
 
         let thumb = |position: DefiniteLength, start: bool, ring: ThumbRing| {
             SliderThumb::new(&self.state)
                 .axis(axis)
                 .start(start)
                 .disabled(self.disabled)
+                .absolute()
+                .when(axis.is_horizontal(), |this| {
+                    this.top(cross_offset)
+                        .inset_s(position, cx)
+                        .ms(main_offset, cx)
+                })
+                .when(axis.is_vertical(), |this| {
+                    this.bottom(position).left(cross_offset).mb(main_offset)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .rounded_full_style(cx)
+                .when(self.compact, |this| this.size(compact_hit))
+                .when(!self.compact, |this| {
+                    this.bg(bar_color.opacity(0.5)).size_4().p(px(1.))
+                })
+                // A disabled thumb stands on its value and keeps its look; only
+                // the pointer state that the hover ring and the drag need is
+                // dropped.
                 .when(!self.disabled, |this| {
-                    this.absolute()
+                    this.on_hover({
+                        let interaction = ring.interaction.clone();
+                        move |entered, _, cx| {
+                            let entered = *entered;
+                            interaction.update(cx, |interaction, cx| {
+                                if interaction.hovered != entered {
+                                    interaction.hovered = entered;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    // The base thumb stops propagation on mouse down to own
+                    // the drag, so the press is read in the capture phase.
+                    .capture_any_mouse_down(ring.press_listener(true))
+                    .capture_any_mouse_up(ring.press_listener(false))
+                    .on_mouse_up_out(MouseButton::Left, ring.press_listener(false))
+                })
+                .when(!self.compact, |this| this.child(thumb_ring(&ring, cx)))
+                .child(if self.compact {
+                    // Only the visual thumb is painted; the transparent
+                    // surrounding target retains comfortable dragging.
+                    div()
+                        .relative()
+                        .flex_none()
                         .when(axis.is_horizontal(), |this| {
-                            this.top(if self.compact {
-                                compact_offset
-                            } else {
-                                px(-5.)
-                            })
-                            .left(position)
-                            .ml(if self.compact {
-                                -compact_hit / 2.
-                            } else {
-                                -px(8.)
-                            })
+                            this.w(compact_marker).h(compact_thumb)
                         })
                         .when(axis.is_vertical(), |this| {
-                            this.bottom(position)
-                                .left(if self.compact {
-                                    compact_offset
-                                } else {
-                                    px(-5.)
-                                })
-                                .mb(if self.compact {
-                                    -compact_hit / 2.
-                                } else {
-                                    -px(8.)
-                                })
+                            this.h(compact_marker).w(compact_thumb)
                         })
-                        .flex()
-                        .items_center()
-                        .justify_center()
+                        .rounded(compact_marker / 2.)
+                        .bg(cx.theme().foreground)
+                        .child(thumb_ring(&ring, cx).rounded(compact_marker / 2. + ring.width))
+                        .into_any_element()
+                } else {
+                    div()
                         .flex_shrink_0()
+                        .size_full()
                         .rounded_full_style(cx)
-                        .when(self.compact, |this| this.size(compact_hit))
-                        .when(!self.compact, |this| {
-                            this.bg(bar_color.opacity(0.5)).size_4().p(px(1.))
-                        })
-                        .on_hover({
-                            let interaction = ring.interaction.clone();
-                            move |entered, _, cx| {
-                                let entered = *entered;
-                                interaction.update(cx, |interaction, cx| {
-                                    if interaction.hovered != entered {
-                                        interaction.hovered = entered;
-                                        cx.notify();
-                                    }
-                                });
-                            }
-                        })
-                        // The base thumb stops propagation on mouse down to own
-                        // the drag, so the press is read in the capture phase.
-                        .capture_any_mouse_down(ring.press_listener(true))
-                        .capture_any_mouse_up(ring.press_listener(false))
-                        .on_mouse_up_out(MouseButton::Left, ring.press_listener(false))
-                        .when(!self.compact, |this| this.child(thumb_ring(&ring, cx)))
-                        .child(if self.compact {
-                            // Only the visual thumb is painted; the transparent
-                            // surrounding target retains comfortable dragging.
-                            div()
-                                .relative()
-                                .flex_none()
-                                .when(axis.is_horizontal(), |this| {
-                                    this.w(compact_marker).h(compact_thumb)
-                                })
-                                .when(axis.is_vertical(), |this| {
-                                    this.h(compact_marker).w(compact_thumb)
-                                })
-                                .rounded(compact_marker / 2.)
-                                .bg(cx.theme().foreground)
-                                .child(
-                                    thumb_ring(&ring, cx).rounded(compact_marker / 2. + ring.width),
-                                )
-                                .into_any_element()
-                        } else {
-                            div()
-                                .flex_shrink_0()
-                                .size_full()
-                                .rounded_full_style(cx)
-                                .bg(thumb_bg)
-                                .into_any_element()
-                        })
+                        .bg(thumb_bg)
+                        .into_any_element()
                 })
         };
 
         BaseSlider::new(&self.state)
             .axis(axis)
             .disabled(self.disabled)
+            // Keep the current focus in the dispatch tree when the slider is
+            // disabled while focused, so Tab can still leave in either direction.
+            .when(!self.disabled || is_focused, |this| {
+                this.track_focus(
+                    &focus_handle
+                        .tab_index(self.tab_index)
+                        .tab_stop(self.tab_stop && !self.disabled),
+                )
+            })
             .when_some(self.accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .flex()
             .flex_1()
             .items_center()
@@ -385,7 +433,8 @@ impl RenderOnce for Slider {
                                 div()
                                     .absolute()
                                     .when(axis.is_horizontal(), |this| {
-                                        this.h_full().left(bar_start).right(bar_end)
+                                        // The fill runs from the start edge: the right in RTL.
+                                        this.h_full().inset_s(bar_start, cx).inset_e(bar_end, cx)
                                     })
                                     .when(axis.is_vertical(), |this| {
                                         this.w_full().bottom(bar_start).top(bar_end)
@@ -443,8 +492,17 @@ mod tests {
         disabled: bool,
         compact: bool,
     ) -> (&mut gpui::VisualTestContext, Entity<SliderState>) {
+        harness_at(cx, disabled, compact, 0.)
+    }
+
+    fn harness_at(
+        cx: &mut TestAppContext,
+        disabled: bool,
+        compact: bool,
+        value: f32,
+    ) -> (&mut gpui::VisualTestContext, Entity<SliderState>) {
         cx.update(crate::theme::init);
-        let state = cx.new(|_| SliderState::new());
+        let state = cx.new(|_| SliderState::new().default_value(value));
         let result = state.clone();
         let (_, cx) = cx.add_window_view(move |_, _| Harness {
             state,
@@ -455,11 +513,71 @@ mod tests {
         (cx, result)
     }
 
+    /// The end thumb's size, and how far its center stands from the slider
+    /// root's left edge.
+    #[cfg(feature = "test-support")]
+    fn end_thumb(window: &Window, state: &Entity<SliderState>) -> (gpui::Size<Pixels>, Pixels) {
+        use gpui_base::test_support as observation;
+
+        let root = observation::find(window, &[], &("slider", state.entity_id()).into())
+            .expect("the slider root is observed");
+        let thumb = observation::find(window, &[], &("slider-thumb", 0u32).into())
+            .expect("the end thumb is observed");
+        (
+            thumb.bounds().size,
+            thumb.bounds().center().x - root.bounds().left(),
+        )
+    }
+
+    // The observation helpers come from gpui-base's `test_support` module,
+    // which exists only with the `test-support` feature.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn disabled_slider_keeps_its_thumb_on_the_value(cx: &mut TestAppContext) {
+        let enabled = {
+            let (cx, state) = harness_at(cx, false, false, 40.);
+            cx.update(|window, _| end_thumb(window, &state))
+        };
+        let disabled = {
+            let (cx, state) = harness_at(cx, true, false, 40.);
+            cx.update(|window, _| end_thumb(window, &state))
+        };
+        assert_eq!(
+            disabled, enabled,
+            "disabling a slider changes its interaction, not where its thumb stands"
+        );
+    }
+
     #[gpui::test]
     fn pointer_updates_the_migrated_state(cx: &mut TestAppContext) {
         let (cx, state) = harness(cx, false, false);
         cx.simulate_click(point(px(50.), px(12.)), Modifiers::default());
         cx.update(|_, cx| assert!((state.read(cx).value().end() - 50.).abs() < 1.));
+    }
+
+    /// Moves focus as Tab does, then presses `keys`.
+    fn tab_then_press(cx: &mut gpui::VisualTestContext, keys: &str) {
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes(keys);
+    }
+
+    #[gpui::test]
+    fn tab_reaches_the_slider_and_keys_step_it(cx: &mut TestAppContext) {
+        let (cx, state) = harness(cx, false, false);
+        tab_then_press(cx, "right right");
+        cx.update(|_, cx| assert_eq!(state.read(cx).value(), SliderValue::Single(2.)));
+        cx.simulate_keystrokes("end");
+        cx.update(|_, cx| assert_eq!(state.read(cx).value(), SliderValue::Single(100.)));
+    }
+
+    #[gpui::test]
+    fn tab_skips_a_disabled_slider(cx: &mut TestAppContext) {
+        let (cx, state) = harness(cx, true, false);
+        tab_then_press(cx, "right end");
+        cx.update(|_, cx| assert_eq!(state.read(cx).value(), SliderValue::Single(0.)));
     }
 
     #[gpui::test]

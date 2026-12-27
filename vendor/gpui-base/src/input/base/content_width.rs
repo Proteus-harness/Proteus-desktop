@@ -3,7 +3,7 @@
 use gpui::{Font, Pixels, TextRun, Window, px};
 
 use super::{
-    InputBaseState, InputModeKind, RopeExt as _,
+    InputBaseState, InputExtras as _, InputModeKind, RopeExt as _,
     element::{RIGHT_MARGIN, TextElement},
     tab_stops::{expanded_width, tab_stop_width},
 };
@@ -22,6 +22,8 @@ struct GutterKey {
     minimum_digits: usize,
     line_numbers: bool,
     folding: bool,
+    icon_line_height: Option<Pixels>,
+    decoration_width: Option<Pixels>,
 }
 
 pub(super) struct ContentWidthCache {
@@ -47,7 +49,7 @@ impl ContentWidthCache {
 impl<M: InputModeKind> InputBaseState<M> {
     /// Measure the unwrapped source width, capped at `max_width`.
     ///
-    /// Includes the current line-number/folding gutter and the editor's small
+    /// Includes the default renderer's gutter (numbers, folds, icons and decorations) and the small
     /// trailing text margin, but excludes input frame padding. `font` and
     /// `text_size` must match the rendered input. Soft wrapping and the current
     /// viewport do not affect this measurement.
@@ -90,6 +92,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             minimum_digits: self.mode.min_line_number_digits(),
             line_numbers: self.mode.line_number(),
             folding: self.mode.is_folding(),
+            icon_line_height: (self.mode.line_number() && self.extras.has_gutter_icons())
+                .then(|| window.line_height()),
+            decoration_width: self.extras.gutter_decorations_width(),
         };
         let gutter = match cache.gutter.as_ref() {
             Some((key, width)) if *key == gutter_key => *width,

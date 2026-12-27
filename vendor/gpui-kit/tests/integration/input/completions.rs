@@ -22,8 +22,8 @@ use gpui_kit::{
     test::{TestEventExt, TestWindowExt},
 };
 use lsp_types::{
-    CodeAction, CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit,
-    CompletionTriggerKind, Position, Range, TextEdit,
+    CodeAction, CodeActionDisabled, CompletionContext, CompletionItem, CompletionResponse,
+    CompletionTextEdit, CompletionTriggerKind, Position, Range, TextEdit,
 };
 
 use crate::common;
@@ -146,6 +146,8 @@ struct CompletionEditor {
     other: Entity<InputState>,
     readonly: bool,
     disabled: bool,
+    docked_to_bottom: bool,
+    docked_to_right: bool,
 }
 
 impl Render for CompletionEditor {
@@ -155,12 +157,21 @@ impl Render for CompletionEditor {
             .p_4()
             .flex()
             .flex_col()
+            .when(self.docked_to_bottom, |this| this.justify_end())
+            .when(self.docked_to_right, |this| this.items_end())
             .child(Input::new(&self.other).id("other"))
             .child(
                 Editor::new(&self.state)
                     .readonly(self.readonly)
                     .disabled(self.disabled)
-                    .flex_1(),
+                    .map(|this| {
+                        if self.docked_to_bottom {
+                            this.h(px(60.))
+                        } else {
+                            this.flex_1()
+                        }
+                    })
+                    .when(self.docked_to_right, |this| this.w(px(60.))),
             )
     }
 }
@@ -201,6 +212,8 @@ impl Fixture {
                 cx.new(|cx| CompletionEditor {
                     readonly: false,
                     disabled: false,
+                    docked_to_bottom: false,
+                    docked_to_right: false,
                     other: cx.new(|cx| InputState::new(window, cx)),
                     state: cx.new(|cx| {
                         let mut state = EditorState::new(window, cx).language("plaintext");
@@ -248,6 +261,36 @@ impl Fixture {
             cx.notify();
         });
         self.settle(cx);
+    }
+
+    fn dock_to_bottom(&self, cx: &mut TestAppContext) {
+        self.view.update(cx, |view, cx| {
+            view.docked_to_bottom = true;
+            cx.notify();
+        });
+        self.settle(cx);
+    }
+
+    fn dock_to_right(&self, cx: &mut TestAppContext) {
+        self.view.update(cx, |view, cx| {
+            view.docked_to_right = true;
+            cx.notify();
+        });
+        self.settle(cx);
+    }
+
+    /// The completion popup and the painted caret's top and bottom edges.
+    fn completion_and_caret(&self, cx: &mut TestAppContext) -> (Bounds<Pixels>, Pixels, Pixels) {
+        let popup = cx
+            .update_window(self.handle.into(), |_, window, _| {
+                window.find("completion-menu").bounds()
+            })
+            .unwrap();
+        self.state.read_with(cx, |state, _| {
+            let (caret, line_height) = state.cursor_layout().expect("painted caret");
+            let top = caret.origin.y + state.scroll_offset().y;
+            (popup, top, top + line_height)
+        })
     }
 
     fn settle(&self, cx: &mut TestAppContext) {
@@ -700,6 +743,62 @@ fn completion_popup_follows_caret_on_first_frame(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn completion_popup_opens_above_the_caret_when_it_does_not_fit_below(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.dock_to_bottom(cx);
+    fixture.start_completion(cx);
+
+    let (popup, caret_top, _) = fixture.completion_and_caret(cx);
+    let viewport = cx
+        .update_window(fixture.handle.into(), |_, window, _| window.viewport_size())
+        .unwrap();
+    assert!(
+        popup.bottom() <= viewport.height,
+        "popup {popup:?} must stay inside the {viewport:?} viewport"
+    );
+    assert!(
+        (popup.bottom() - (caret_top - px(4.))).abs() < px(2.),
+        "popup {popup:?} must sit just above the caret top {caret_top:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn completion_popup_shifts_left_when_it_does_not_fit_right(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.dock_to_right(cx);
+    fixture.start_completion(cx);
+
+    let (popup, _, _) = fixture.completion_and_caret(cx);
+    let viewport = cx
+        .update_window(fixture.handle.into(), |_, window, _| window.viewport_size())
+        .unwrap();
+    assert!(
+        popup.right() <= viewport.width,
+        "popup {popup:?} must stay inside the {viewport:?} viewport"
+    );
+    let caret_x = fixture.state.read_with(cx, |state, _| {
+        let (caret, _) = state.cursor_layout().expect("painted caret");
+        caret.origin.x
+    });
+    assert!(
+        popup.origin.x < caret_x - px(4.),
+        "popup {popup:?} must start left of the caret at {caret_x:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn completion_popup_stays_below_the_caret_when_it_fits(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.start_completion(cx);
+
+    let (popup, _, caret_bottom) = fixture.completion_and_caret(cx);
+    assert!(
+        (popup.origin.y - (caret_bottom + px(4.))).abs() < px(2.),
+        "popup {popup:?} must sit just below the caret bottom {caret_bottom:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn ordinary_input_schedules_no_followup_frame(cx: &mut TestAppContext) {
     // The caret-anchored popup fix must not cost ordinary inputs an extra
     // frame: geometry changes notify during paint, but nothing may schedule
@@ -715,8 +814,12 @@ fn ordinary_input_schedules_no_followup_frame(cx: &mut TestAppContext) {
     })
     .unwrap();
 
+    // A moved caret is reported to the platform's IME on the next frame; run
+    // those reports, then draw a frame in which nothing moves.
     let callbacks = cx
         .update_window(fixture.handle.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
             window.simulate_next_frame(cx)
         })
         .unwrap();
@@ -776,10 +879,14 @@ fn completion_popup_anchors_to_wrapped_and_scrolled_caret_on_first_frame(cx: &mu
                 );
             }
             assert!((popup.origin.x - (caret.origin.x - px(4.))).abs() < px(2.));
-            assert!(
-                (popup.origin.y - (caret.origin.y + scroll.y + line_height + px(4.))).abs()
-                    < px(2.)
-            );
+            let caret_top = caret.origin.y + scroll.y;
+            // Scrolled to the end, the caret is on the window's last line, so
+            // the popup opens above it.
+            if scrolled {
+                assert!((popup.bottom() - (caret_top - px(4.))).abs() < px(2.));
+            } else {
+                assert!((popup.origin.y - (caret_top + line_height + px(4.))).abs() < px(2.));
+            }
         });
     }
 }
@@ -1357,6 +1464,112 @@ fn requesting_code_actions_again_replaces_the_open_menu(cx: &mut TestAppContext)
     assert_eq!(*provider.performed.borrow(), vec!["3..5".to_string()]);
 }
 
+/// Offers the titled actions; a title with a reason is disabled, as a server
+/// marks an action that cannot be applied now.
+struct DisabledActions {
+    actions: Vec<(&'static str, Option<&'static str>)>,
+    performed: RefCell<Vec<String>>,
+}
+
+impl DisabledActions {
+    fn new(actions: Vec<(&'static str, Option<&'static str>)>) -> Rc<Self> {
+        Rc::new(Self {
+            actions,
+            performed: RefCell::new(Vec::new()),
+        })
+    }
+}
+
+impl CodeActionProvider for DisabledActions {
+    fn id(&self) -> SharedString {
+        "disabled".into()
+    }
+
+    fn code_actions(
+        &self,
+        _: Entity<EditorState>,
+        _: std::ops::Range<usize>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<Vec<CodeAction>>> {
+        Task::ready(Ok(self
+            .actions
+            .iter()
+            .map(|(title, reason)| CodeAction {
+                title: (*title).into(),
+                disabled: reason.map(|reason| CodeActionDisabled {
+                    reason: reason.into(),
+                }),
+                ..Default::default()
+            })
+            .collect()))
+    }
+
+    fn perform_code_action(
+        &self,
+        _: Entity<EditorState>,
+        action: CodeAction,
+        _: bool,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<()>> {
+        self.performed.borrow_mut().push(action.title);
+        Task::ready(Ok(()))
+    }
+}
+
+fn disabled_action_fixture(cx: &mut TestAppContext, provider: Rc<DisabledActions>) -> Fixture {
+    let fixture = Fixture::new(cx);
+    fixture.state.update(cx, |state, _| {
+        state.lsp_mut().completion_provider = None;
+        state.lsp_mut().code_action_providers = vec![provider];
+    });
+    fixture.input("value", cx);
+    fixture
+}
+
+#[gpui_kit::test]
+fn disabled_code_actions_are_passed_over_and_never_performed(cx: &mut TestAppContext) {
+    let provider = DisabledActions::new(vec![
+        ("Extract function", Some("Select an expression to extract")),
+        ("Rename", None),
+        ("Inline variable", Some("No variable at the cursor")),
+        ("Organize imports", None),
+    ]);
+    let fixture = disabled_action_fixture(cx, provider.clone());
+
+    // The menu opens on the first action that can be performed.
+    fixture.press(CODE_ACTIONS, cx);
+    fixture.press("enter", cx);
+    assert_eq!(*provider.performed.borrow(), vec!["Rename".to_string()]);
+
+    // Down passes over the disabled action below it.
+    fixture.press(CODE_ACTIONS, cx);
+    fixture.press("down", cx);
+    fixture.press("enter", cx);
+    assert_eq!(
+        *provider.performed.borrow(),
+        vec!["Rename".to_string(), "Organize imports".to_string()]
+    );
+    fixture.assert_editor("value", cx);
+}
+
+#[gpui_kit::test]
+fn enter_performs_nothing_when_every_code_action_is_disabled(cx: &mut TestAppContext) {
+    let provider = DisabledActions::new(vec![
+        ("Extract function", Some("Select an expression to extract")),
+        ("Inline variable", Some("No variable at the cursor")),
+    ]);
+    let fixture = disabled_action_fixture(cx, provider.clone());
+
+    fixture.press(CODE_ACTIONS, cx);
+    fixture.press("down", cx);
+    fixture.press("enter", cx);
+    assert!(provider.performed.borrow().is_empty());
+    fixture.press("escape", cx);
+    fixture.assert_editor("value", cx);
+}
+
 #[gpui_kit::test]
 fn escape_dismisses_code_actions_without_performing_them(cx: &mut TestAppContext) {
     let provider = Actions::new("Action", false);
@@ -1805,4 +2018,183 @@ fn second_keyboard_definition_cancels_older_request_at_same_caret(cx: &mut TestA
     fixture.settle(cx);
     fixture.assert_editor("source target", cx);
     cx.update(|cx| assert_eq!(fixture.state.read(cx).selected_range(), 6..6));
+}
+
+/// Rest the pointer on `source` until its hover popover shows, then press
+/// the secondary modifier and click without moving: the press outside the
+/// popover closes it but leaves the armed definition, so the click follows
+/// it (#4491).
+#[gpui_kit::test]
+fn secondary_click_follows_definition_while_a_hover_popover_is_showing(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        InputEvent, Modifiers, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    };
+    use lsp_types::{Hover, HoverContents, MarkedString};
+
+    let (fixture, provider) = definition_fixture(cx, DefinitionResponse::Location);
+    let at = cx.update(|cx| {
+        fixture
+            .state
+            .read(cx)
+            .range_to_bounds(&(2..3))
+            .expect("source is laid out")
+            .center()
+    });
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture.settle(cx);
+    cx.update(|cx| {
+        fixture.state.update(cx, |state, cx| {
+            state.present_hover(
+                0..6,
+                Hover {
+                    contents: HoverContents::Scalar(MarkedString::String(
+                        "Documentation for source.".into(),
+                    )),
+                    range: None,
+                },
+                cx,
+            )
+        })
+    });
+    fixture.settle(cx);
+    cx.update(|cx| assert!(fixture.state.read(cx).hover_popover().is_some()));
+
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            ModifiersChangedEvent {
+                modifiers: secondary,
+                capslock: window.capslock(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture.settle(cx);
+    assert_eq!(provider.requests.borrow().len(), 1);
+
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: secondary,
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: secondary,
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture.settle(cx);
+    cx.update(|cx| {
+        let state = fixture.state.read(cx);
+        assert!(
+            state.hover_popover().is_none(),
+            "the press closes the popover"
+        );
+        assert_eq!(state.selected_value(), "target");
+    });
+}
+
+/// Point at `source` with no modifier, then press the secondary modifier and
+/// click without moving: the click follows the definition (#4318).
+#[gpui_kit::test]
+fn secondary_click_follows_definition_when_modifier_is_pressed_after_the_pointer_rests(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{
+        InputEvent, Modifiers, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    };
+
+    let (fixture, provider) = definition_fixture(cx, DefinitionResponse::Location);
+    let at = cx.update(|cx| {
+        fixture
+            .state
+            .read(cx)
+            .range_to_bounds(&(2..3))
+            .expect("source is laid out")
+            .center()
+    });
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture.settle(cx);
+    assert!(provider.requests.borrow().is_empty());
+
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            ModifiersChangedEvent {
+                modifiers: secondary,
+                capslock: window.capslock(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture.settle(cx);
+    assert_eq!(provider.requests.borrow().len(), 1);
+
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: secondary,
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: secondary,
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture.settle(cx);
+    cx.update(|cx| {
+        assert_eq!(fixture.state.read(cx).selected_value(), "target");
+    });
 }

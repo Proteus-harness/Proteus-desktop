@@ -17,7 +17,8 @@ font for prose marks; explicit code keeps the configured monospace family.
 Focused regressions cover literal source fidelity, body-font changes and
 recorded link-open actions without launching a browser.
 
-Source: crates.io `gpui-base` 0.9.0, upstream https://github.com/longbridge/gpui-kit.
+Source: crates.io `gpui-base` 1.1.0, upstream https://github.com/longbridge/gpui-kit.
+Archive SHA-256: `3de2f30a2c48143ede7656e7aab45684e39734f2f9eb087f4df2c71ac520c594`.
 The upstream source and manifest are retained under Apache-2.0.
 
 Image-only text paragraphs honor both authored width and height, matching
@@ -258,10 +259,3 @@ document or a changed width remains synchronous.
 Button stores a semantic override only for each configured state. Repeated
 calls refine the same layer; the instance → selected → disabled order stays
 unchanged. Rows using only instance styles have no semantic allocation.
-
-## GPUI Fast 0.1.24 compatibility
-
-Keep the local 0.9.0 widgets. Viewport-relative wheel conversion follows the
-corresponding `gpui-base` 1.1.0 source files in Longbridge's gpui-kit
-(Apache-2.0). The fallback `gpui-pre` feature now selects the stable GPUI
-0.3.0 types used by the 1.1.0 assets. The facade macros remain on 0.3.16.
