@@ -133,6 +133,7 @@ fn a_view_drawn_around_a_rebuilt_view_keeps_no_state_of_its_removed_elements() {
                 .rendered_frame
                 .element_states
                 .keys()
+                .map(|key| key.as_ref())
                 .filter(|(id, _)| id.last() == Some(&ElementId::from("leaf")))
                 .count()
         })

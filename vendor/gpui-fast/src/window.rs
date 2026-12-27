@@ -1071,11 +1071,16 @@ pub(crate) struct DeferredDraw {
     pub(crate) fast_beyond_window: crate::fast::beyond_window::DeferredBeyond,
 }
 
+/// The same state access can occur at several drawing phases and in several
+/// retained subtrees. Share one key locally instead of copying the full path
+/// handle and type id (and updating the atomic path count) for each record.
+pub(crate) type ElementStateKey = Rc<(GlobalElementId, TypeId)>;
+
 pub(crate) struct Frame {
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
-    pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
-    pub(crate) accessed_element_states: Vec<(GlobalElementId, TypeId)>,
+    pub(crate) element_states: FxHashMap<ElementStateKey, ElementStateBox>,
+    pub(crate) accessed_element_states: Vec<ElementStateKey>,
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
@@ -1248,13 +1253,18 @@ impl Frame {
     }
 
     pub(crate) fn finish(&mut self, prev_frame: &mut Self) {
-        for element_state_key in &self.accessed_element_states {
-            if let Some((element_state_key, element_state)) =
-                prev_frame.element_states.remove_entry(element_state_key)
-            {
-                self.element_states.insert(element_state_key, element_state);
+        // Direct draws update the existing table. Retained subtrees only replay
+        // their keys, potentially several times across layout, prepaint and paint.
+        // Keep the access log intact: splice ranges use its exact indices.
+        debug_assert!(self.element_states.is_empty());
+        self.element_states = mem::take(&mut prev_frame.element_states);
+        for key in &self.accessed_element_states {
+            if let Some(state) = self.element_states.get_mut(key) {
+                state.live = true;
             }
         }
+        self.element_states
+            .retain(|_, state| mem::take(&mut state.live));
 
         self.scene.finish();
     }
@@ -1933,6 +1943,9 @@ struct PendingInput {
 }
 
 pub(crate) struct ElementStateBox {
+    // Direct writes survive even if Window::transact rolls back their log
+    // entries. Replayed reads mark a state only when the frame commits.
+    live: bool,
     pub(crate) inner: Box<dyn Any>,
     #[cfg(debug_assertions)]
     pub(crate) type_name: &'static str,
@@ -5033,7 +5046,7 @@ impl Window {
             self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index
                 ..range.end.accessed_element_states_index]
                 .iter()
-                .map(|(id, type_id)| (id.clone(), *type_id)),
+                .cloned(),
         );
         self.text_system
             .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
@@ -5121,7 +5134,7 @@ impl Window {
             self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index
                 ..range.end.accessed_element_states_index]
                 .iter()
-                .map(|(id, type_id)| (id.clone(), *type_id)),
+                .cloned(),
         );
         self.next_frame.tab_stops.replay(
             &self.rendered_frame.tab_stops.insertion_history
@@ -5431,6 +5444,7 @@ impl Window {
         if let Some(any) = state {
             let ElementStateBox {
                 inner,
+                live: _,
                 #[cfg(debug_assertions)]
                 type_name,
             } = any;
@@ -5465,6 +5479,7 @@ impl Window {
             self.insert_element_state(
                 key,
                 ElementStateBox {
+                    live: true,
                     inner: state_box,
                     #[cfg(debug_assertions)]
                     type_name,
@@ -5476,6 +5491,7 @@ impl Window {
             self.insert_element_state(
                 key,
                 ElementStateBox {
+                    live: true,
                     inner: Box::new(Some(state)),
                     #[cfg(debug_assertions)]
                     type_name: std::any::type_name::<S>(),
@@ -8673,24 +8689,26 @@ impl Window {
         &mut self,
         global_id: &GlobalElementId,
         state_type: TypeId,
-    ) -> ((GlobalElementId, TypeId), Option<ElementStateBox>) {
-        let key = (global_id.clone(), state_type);
+    ) -> (ElementStateKey, Option<ElementStateBox>) {
+        let path = (global_id.clone(), state_type);
+        // An equal path may have been rebuilt since this state was retained.
+        // In that case use the new allocation: subsequent lookups can then
+        // compare pointers rather than walking every ancestor of the element.
+        let (key, state) = match self.rendered_frame.element_states.remove_entry(&path) {
+            Some((key, state)) if Arc::ptr_eq(&key.0.ids, &global_id.ids) => (key, Some(state)),
+            entry => (Rc::new(path), entry.map(|(_, state)| state)),
+        };
         self.next_frame.accessed_element_states.push(key.clone());
-        let state = self
-            .next_frame
-            .element_states
-            .remove(&key)
-            .or_else(|| self.rendered_frame.element_states.remove(&key));
         (key, state)
     }
 
     #[inline(never)]
     fn insert_element_state(
         &mut self,
-        key: (GlobalElementId, TypeId),
+        key: ElementStateKey,
         state: ElementStateBox,
     ) -> Option<ElementStateBox> {
-        self.next_frame.element_states.insert(key, state)
+        self.rendered_frame.element_states.insert(key, state)
     }
 
     #[inline(never)]
@@ -9256,6 +9274,76 @@ mod tests {
         WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
         prelude::FluentBuilder as _, px, size,
     };
+
+    #[gpui::test]
+    fn element_state_survives_replay_but_not_removal(cx: &mut TestAppContext) {
+        use super::{DrawPhase, GlobalElementId};
+        use std::any::TypeId;
+
+        let handle = cx.add_window(|_, _| EmptyView);
+        handle
+            .update(cx, |_, window, _| {
+                let finish = |window: &mut Window| {
+                    window.next_frame.finish(&mut window.rendered_frame);
+                    std::mem::swap(&mut window.rendered_frame, &mut window.next_frame);
+                    window.next_frame.clear();
+                };
+                window.invalidator.set_phase(DrawPhase::Prepaint);
+                let id = GlobalElementId::new(&["row".into()]);
+                let mut collision = GlobalElementId::new(&["other".into()]);
+                collision.hash = id.hash;
+                let key = (id.clone(), TypeId::of::<usize>());
+                let other = (collision.clone(), TypeId::of::<usize>());
+                let label = (id.clone(), TypeId::of::<String>());
+                window.with_element_state(&id, |s, _| (assert_eq!(s, None), 1usize));
+                window.with_element_state(&id, |s, _| (assert_eq!(s, Some(1)), 2usize));
+                assert!(Rc::ptr_eq(
+                    &window.next_frame.accessed_element_states[0],
+                    &window.next_frame.accessed_element_states[1]
+                ));
+                window.with_element_state(&collision, |_, _| ((), 3usize));
+                window.with_element_state(&id, |_, _| ((), String::from("text")));
+                finish(window);
+
+                // A prepaint retry rolls back replayed keys but not direct writes.
+                let retry: Result<(), ()> = window.transact(|window| {
+                    window
+                        .next_frame
+                        .accessed_element_states
+                        .push(Rc::new(other.clone()));
+                    window.with_element_state(&id, |s: Option<String>, _| {
+                        (
+                            assert_eq!(s.as_deref(), Some("text")),
+                            String::from("updated"),
+                        )
+                    });
+                    Err(())
+                });
+                assert!(retry.is_err());
+                window
+                    .next_frame
+                    .accessed_element_states
+                    .extend([Rc::new(key.clone()), Rc::new(key.clone())]);
+                finish(window);
+                let states = &window.rendered_frame.element_states;
+                assert!(!states.contains_key(&other));
+                assert!(states.contains_key(&label));
+                assert!(states.contains_key(&key));
+                // A newly created path equal to a retained one is a state hit,
+                // but subsequent reads must reuse the new path's allocation.
+                let renewed = GlobalElementId::new(&["row".into()]);
+                window.with_element_state(&renewed, |s, _| (assert_eq!(s, Some(2)), 4usize));
+                let last = window.next_frame.accessed_element_states.last().unwrap();
+                assert!(Arc::ptr_eq(&last.0.ids, &renewed.ids));
+                finish(window);
+                assert!(!window.rendered_frame.element_states.contains_key(&label));
+                finish(window);
+                window.with_element_state(&id, |s, _| (assert_eq!(s, None), 0usize));
+                finish(window);
+                window.invalidator.set_phase(DrawPhase::None);
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     async fn test_focus_handle_release(cx: &mut TestAppContext) {

@@ -3053,6 +3053,7 @@ mod tests {
                     .rendered_frame
                     .element_states
                     .keys()
+                    .map(|key| key.as_ref())
                     .filter_map(|(global_id, _)| {
                         let ElementId::NamedInteger(name, element_id) = global_id.last()? else {
                             return None;

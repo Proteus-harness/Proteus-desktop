@@ -21,6 +21,7 @@ use crate::fast::dependencies::{
     DependencyRecording, RecordedDependencies, RenderDependencies, StateReadSpan,
 };
 use crate::fast::splice::{Prebuilt, Rebuild, Splice, SplicedPrepaint};
+use crate::window::ElementStateKey;
 use crate::window::{PaintIndex, PrepaintStateIndex};
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, ElementId, EntityId, GlobalElementId,
@@ -30,7 +31,7 @@ use crate::{
 use gpui_util::collections::{FxHashMap, FxHashSet};
 use refineable::Refineable;
 use smallvec::SmallVec;
-use std::{any::TypeId, cell::RefCell, mem, ops::Range, rc::Rc};
+use std::{cell::RefCell, mem, ops::Range, rc::Rc};
 
 /// Starts drawing a window's roots: its phase timing, and the views marked
 /// dirty for what they read. See [`Window::mark_changed_retained_views_dirty`].
@@ -188,7 +189,7 @@ pub(crate) struct RetainedLayout {
     pub(crate) keys: Vec<u64>,
     /// The element states its content used while its layout was requested,
     /// kept for as long as it is not built.
-    pub(crate) element_states: Vec<(GlobalElementId, TypeId)>,
+    pub(crate) element_states: Vec<ElementStateKey>,
     pub(crate) text_style: TextStyle,
     pub(crate) rem_size: Pixels,
     /// The layout key of the element the view hangs off, which keys the

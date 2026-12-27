@@ -29,6 +29,7 @@ use crate::fast::retained::{
 };
 use crate::fast::text_style::TextStyleStack;
 use crate::key_dispatch::{DispatchNodeId, DispatchTree};
+use crate::window::ElementStateKey;
 use crate::window::{DeferredDraw, PaintIndex, PrepaintStateIndex};
 use crate::{
     AnyView, App, Bounds, ContentMask, ElementId, EntityId, FocusId, GlobalElementId, HitboxId,
@@ -36,7 +37,7 @@ use crate::{
 };
 use gpui_util::collections::FxHashSet;
 use smallvec::SmallVec;
-use std::{any::TypeId, mem, ops::Range, rc::Rc};
+use std::{mem, ops::Range, rc::Rc};
 
 /// The view a [`ViewElement`] renders, kept so that it can be built again on
 /// its own. Empty for a view that is not an entity or an [`AnyView`].
@@ -137,7 +138,7 @@ pub(crate) struct Gap {
     /// The element states it used and what it read while its layout was
     /// requested, which the view around it takes over if it is built after
     /// all.
-    element_states: Vec<(GlobalElementId, std::any::TypeId)>,
+    element_states: Vec<ElementStateKey>,
     dependencies: RenderDependencies,
     /// Its dispatch node and what its prepaint left, once prepainted.
     prepainted: Option<(DispatchNodeId, ViewPrepaintState)>,
@@ -159,7 +160,7 @@ pub(crate) struct PrebuiltGap {
     prebuilt: Prebuilt,
     layout_id: LayoutId,
     claimed: Vec<u64>,
-    element_states: Vec<(GlobalElementId, std::any::TypeId)>,
+    element_states: Vec<ElementStateKey>,
     dependencies: RenderDependencies,
 }
 
@@ -1512,27 +1513,30 @@ fn copy_splice_state_accesses(
 /// prepaint. Only the actual accesses prove that a copied stretch needs no
 /// filtering. Copy its clean prefix in bulk, then filter after the first match.
 fn copy_state_accesses(
-    states: &[(GlobalElementId, TypeId)],
-    target: &mut Vec<(GlobalElementId, TypeId)>,
+    states: &[ElementStateKey],
+    target: &mut Vec<ElementStateKey>,
     start: usize,
     in_gap: impl Fn(&GlobalElementId) -> bool,
 ) -> Vec<usize> {
-    let Some(first) = states.iter().position(|(id, _)| in_gap(id)) else {
+    let Some(first) = states.iter().position(|key| in_gap(&key.0)) else {
         target.extend_from_slice(states);
         return Vec::new();
     };
     target.extend_from_slice(&states[..first]);
     let mut removed = vec![start + first];
-    target.extend(states[first + 1..].iter().enumerate().filter_map(
-        |(offset, state @ (id, _))| {
-            if in_gap(id) {
-                removed.push(start + first + 1 + offset);
-                None
-            } else {
-                Some(state.clone())
-            }
-        },
-    ));
+    target.extend(
+        states[first + 1..]
+            .iter()
+            .enumerate()
+            .filter_map(|(offset, state)| {
+                if in_gap(&state.0) {
+                    removed.push(start + first + 1 + offset);
+                    None
+                } else {
+                    Some(state.clone())
+                }
+            }),
+    );
     removed
 }
 
@@ -1646,10 +1650,10 @@ impl OpenDispatchCopy {
 /// of an element it no longer has, is dropped at the end of the frame, as
 /// upstream drops the state of every element a frame does not draw.
 pub(crate) fn kept_element_states<'a>(
-    element_states: &[(GlobalElementId, std::any::TypeId)],
-    gaps: impl Iterator<Item = &'a [(GlobalElementId, std::any::TypeId)]>,
-) -> Vec<(GlobalElementId, std::any::TypeId)> {
-    let in_gaps: FxHashSet<&(GlobalElementId, std::any::TypeId)> = gaps.flatten().collect();
+    element_states: &[ElementStateKey],
+    gaps: impl Iterator<Item = &'a [ElementStateKey]>,
+) -> Vec<ElementStateKey> {
+    let in_gaps: FxHashSet<&ElementStateKey> = gaps.flatten().collect();
     element_states
         .iter()
         .filter(|state| !in_gaps.contains(state))

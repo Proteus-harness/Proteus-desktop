@@ -2334,6 +2334,7 @@ fn new_layout_nodes_in_a_spliced_gap_survive_idle_frames() {
                     .rendered_frame
                     .element_states
                     .keys()
+                    .map(|key| key.as_ref())
                     .all(|(id, _)| id.last() != Some(&crate::ElementId::from("extra"))),
                 "removed element state must not be replayed by the parent"
             );

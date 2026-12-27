@@ -38,6 +38,7 @@
 //! paint, `WindowLayers::painting` is set, as for a div's layer, so that
 //! nested views and scroll containers are painted into the layer.
 
+use crate::window::ElementStateKey;
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, ElementId, EntityId, GlobalElementId,
     Hitbox, HitboxId, PaintIndex, PathHash, Pixels, Point, PrepaintStateIndex, Rgba, ScaledPixels,
@@ -61,7 +62,6 @@ use crate::{
 use gpui_util::collections::FxHashMap;
 use smallvec::SmallVec;
 use std::{
-    any::TypeId,
     collections::{BTreeMap, BTreeSet},
     mem,
     ops::Range,
@@ -269,7 +269,7 @@ struct Row {
     /// The element states rendering and laying the row out used, which lie
     /// outside its prepaint records: kept while the row keeps its element
     /// states, as the list keeps them while it renders the row.
-    layout_states: Vec<(GlobalElementId, TypeId)>,
+    layout_states: Vec<ElementStateKey>,
     /// The entities laying the row out, prepainting and painting it read,
     /// as of when it was rendered: when one of them changes, the row is
     /// rendered again, alone (see [`changed_rows`]). What the list read
@@ -439,7 +439,7 @@ struct RowLayout {
     writes: (u64, u64),
     /// The element states rendering the row, when the list rendered it just
     /// before, and laying it out used.
-    states: Vec<(GlobalElementId, TypeId)>,
+    states: Vec<ElementStateKey>,
 }
 
 /// What prepainting a row added to the frame, and the masks of its hitboxes
@@ -453,7 +453,7 @@ struct RowPrepaint {
     layout_keys: Vec<u64>,
     /// The element states rendering and laying the row out used outside its
     /// prepaint. See [`RowLayout::states`].
-    layout_states: Vec<(GlobalElementId, TypeId)>,
+    layout_states: Vec<ElementStateKey>,
     /// Where in the log of the entities read what laying the row out and
     /// prepainting it read lies, and, once the prepaint ends, those
     /// entities.

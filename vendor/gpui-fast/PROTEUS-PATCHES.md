@@ -131,3 +131,18 @@ text fade use Fast's layer path; a fade still clips its own atlas sprites.
 
 Page wheel events retain their units through Desktop's speed adjustment.
 The receiving widget resolves the distance against its own viewport.
+
+# Element state across frames
+
+Layout, prepaint and paint record `Rc` handles to the same `(GlobalElementId,
+TypeId)` key on the UI thread. This costs one allocation for a new key, but
+replaying a retained subtree no longer copies both fields or increments the
+atomic path count for each access. If the path was rebuilt, keep its new
+allocation after matching by value so later comparisons can use pointer equality.
+
+One table moves to the next frame. Direct writes mark their entries immediately;
+replayed reads count only if they remain in the access log at frame end. This
+preserves `Window::transact` retries: rolling back prepaint truncates the log
+without reverting a state written by the element itself. The final sweep drops
+unused states and resets the marks. The log keeps duplicates and their order
+because retained layout and paint ranges refer to its original indices.
