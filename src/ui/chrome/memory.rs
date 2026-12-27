@@ -11,7 +11,9 @@ use crate::ui::kit::ButtonLabel as _;
 use crate::ui::tip::Tip as _;
 use crate::ui::{kit, motion, prefs};
 
+mod peaks;
 mod sample;
+use peaks::{Reading, Readings, View};
 use sample::{Group, Row, Snapshot};
 
 const INTERVAL: Duration = Duration::from_secs(2);
@@ -20,9 +22,7 @@ struct Shared(WeakEntity<Tracker>);
 impl Global for Shared {}
 
 struct Tracker {
-    current: Option<Snapshot>,
-    peak_kib: u64,
-    proteus_peak_kib: u64,
+    readings: Readings,
     sampled: bool,
     _task: Task<()>,
 }
@@ -36,15 +36,17 @@ impl Tracker {
             let executor = cx.background_executor().clone();
             let task = cx.spawn(async move |this, cx| {
                 loop {
-                    let next = executor.spawn(async { sample::collect() }).await;
+                    let next = executor
+                        .spawn(async {
+                            sample::collect().map(|snapshot| Reading {
+                                at: chrono::Local::now(),
+                                snapshot,
+                            })
+                        })
+                        .await;
                     if this
                         .update(cx, |tracker, cx| {
-                            if let Some(snapshot) = &next {
-                                tracker.peak_kib = tracker.peak_kib.max(snapshot.total_kib);
-                                tracker.proteus_peak_kib =
-                                    tracker.proteus_peak_kib.max(snapshot.proteus_kib());
-                            }
-                            tracker.current = next;
+                            tracker.readings.record(next);
                             tracker.sampled = true;
                             cx.notify();
                         })
@@ -56,9 +58,7 @@ impl Tracker {
                 }
             });
             Self {
-                current: None,
-                peak_kib: 0,
-                proteus_peak_kib: 0,
+                readings: Readings::default(),
                 sampled: false,
                 _task: task,
             }
@@ -71,6 +71,7 @@ impl Tracker {
 struct Meter {
     tracker: Entity<Tracker>,
     _subscription: Subscription,
+    view: View,
     expanded: Option<Group>,
 }
 
@@ -83,6 +84,7 @@ pub(super) fn readout(window: &mut Window, cx: &mut App) -> impl IntoElement + u
             cx.new(|cx| Meter {
                 _subscription: cx.observe(&tracker, |_, _, cx| cx.notify()),
                 tracker,
+                view: View::Live,
                 expanded: Some(Group::Module),
             })
         })
@@ -93,14 +95,22 @@ pub(super) fn readout(window: &mut Window, cx: &mut App) -> impl IntoElement + u
 impl Render for Meter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tracker = self.tracker.read(cx);
-        let label = match &tracker.current {
-            Some(s) => meter_label(s),
+        let label = match tracker.readings.get(View::Live) {
+            Some(s) => meter_label(&s.snapshot),
             None if tracker.sampled => "ОЗУ —".to_owned(),
             None => "ОЗУ …".to_owned(),
         };
         let owner = cx.entity();
+        let handle = owner.downgrade();
         Popover::new("memory-popover")
-            .anchor(Anchor::TopRight)
+            .on_open_change(move |open, _, cx| {
+                if !open {
+                    _ = handle.update(cx, |this, cx| this.select(View::Live, cx));
+                }
+            })
+            // A command can change the width of the title-bar label while the
+            // menu is open. Keep the menu centered under the same point.
+            .anchor(Anchor::TopCenter)
             .offset(px(5.))
             .trigger(
                 kit::button("memory-button")
@@ -148,6 +158,53 @@ fn size_label(kib: u64, detailed: bool) -> String {
 }
 
 impl Meter {
+    fn select(&mut self, view: View, cx: &mut Context<Self>) {
+        if self.view == view {
+            return;
+        }
+        self.view = view;
+        self.expanded = Some(match view {
+            View::Total => Group::Command,
+            View::Live | View::Proteus => Group::Module,
+        });
+        cx.notify();
+    }
+
+    fn tabs(&self, owner: WeakEntity<Self>, cx: &App) -> Div {
+        h_flex()
+            .w_full()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .flex_wrap()
+            .children(
+                [
+                    (View::Live, "Сейчас", "Последний замер"),
+                    (
+                        View::Proteus,
+                        "Пик Proteus",
+                        "Максимум без команд из shell и терминала",
+                    ),
+                    (View::Total, "Общий пик", "Максимум вместе с командами"),
+                ]
+                .into_iter()
+                .map(|(view, title, hint)| {
+                    let owner = owner.clone();
+                    kit::button(("memory-view", view as usize))
+                        .quiet(cx)
+                        .small()
+                        .selected(self.view == view)
+                        .label(title)
+                        .accessibility_label(title)
+                        .tip_text(hint)
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            _ = owner.update(cx, |this, cx| this.select(view, cx));
+                        })
+                }),
+            )
+    }
+
     fn panel(&self, owner: WeakEntity<Self>, window: &Window, cx: &App) -> Div {
         let tracker = self.tracker.read(cx);
         let width = prefs::scaled(396.)
@@ -159,55 +216,85 @@ impl Meter {
             .max(px(0.)),
         );
         let muted = cx.theme().muted_foreground;
-        let mut body = v_flex().w_full().p_2().text_sm();
+        let readings = &tracker.readings;
         let panel = kit::popup_surface(cx).w(width);
-        let Some(s) = &tracker.current else {
-            return panel.child(body.p_3().child(if tracker.sampled {
+        let panel = if readings.get(View::Total).is_some() {
+            panel.child(self.tabs(owner.clone(), cx))
+        } else {
+            panel
+        };
+        let Some(reading) = readings.get(self.view) else {
+            return panel.child(div().p_3().text_sm().child(if tracker.sampled {
                 "Не удалось прочитать данные о памяти в /proc."
             } else {
                 "Измеряю память…"
             }));
         };
-        let summary = |title: &'static str, current, peak| {
+        let s = &reading.snapshot;
+        let live = self.view == View::Live;
+        let mark = if s.partial { "≥" } else { "" };
+        let summary = |title: &'static str, current, peak: Option<(u64, bool)>| {
             h_flex()
                 .gap_2()
                 .child(div().flex_1().font_semibold().child(title))
+                .when_some(peak, |line, (peak, partial)| {
+                    let mark = if partial { "≥" } else { "" };
+                    line.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("Пик: {mark}{}", size_label(peak, true))),
+                    )
+                })
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!("Пик: {}", size_label(peak, true))),
+                        .font_semibold()
+                        .child(format!("{mark}{}", size_label(current, true))),
                 )
-                .child(div().font_semibold().child(size_label(current, true)))
         };
-        body = body.child(
+        let peak = |view| {
+            readings
+                .get(view)
+                .filter(|_| live)
+                .map(|p| (view.total_kib(&p.snapshot), p.snapshot.partial))
+        };
+        let proteus_peak = peak(View::Proteus);
+        let total_peak = peak(View::Total);
+        let mut body = v_flex().w_full().px_2().pb_2().text_sm().child(
             v_flex()
                 .px_2()
-                .py_2()
+                .py_1()
                 .gap_1()
-                .child(summary(
-                    "Proteus",
-                    s.proteus_kib(),
-                    tracker.proteus_peak_kib,
-                ))
+                .child(summary("Proteus", s.proteus_kib(), proteus_peak))
                 .when(
-                    s.commands_kib != 0 || tracker.peak_kib != tracker.proteus_peak_kib,
-                    |body| body.child(summary("Всего", s.total_kib, tracker.peak_kib)),
+                    self.view == View::Total
+                        || (live && (s.commands_kib != 0 || total_peak != proteus_peak)),
+                    |body| body.child(summary("Всего", s.total_kib, total_peak)),
                 )
                 .child(
-                    div()
+                    h_flex()
+                        .gap_2()
                         .text_xs()
                         .text_color(muted)
-                        .child(format!("Swap: {}", size_label(s.swap_kib, true))),
+                        .child(format!("Swap: {}", size_label(self.view.swap_kib(s), true)))
+                        .child(div().flex_1())
+                        .child(reading.at.format("%d.%m · %H:%M:%S").to_string()),
                 ),
         );
-        for (group, title) in GROUPS {
+        let mut groups = GROUPS;
+        if self.view == View::Total && s.commands_kib != 0 {
+            groups.sort_by_key(|(group, _)| *group != Group::Command);
+        }
+        for (group, title) in groups {
+            if !self.view.includes(group) {
+                continue;
+            }
             let mut rows: Vec<_> = s.rows.iter().filter(|r| r.group == group).collect();
             if rows.is_empty() {
                 continue;
             }
             let total = rows.iter().map(|r| r.pss_kib).sum::<u64>();
-            let share = (total as f32 / s.total_kib.max(1) as f32).min(1.);
+            let share = (total as f32 / self.view.total_kib(s).max(1) as f32).min(1.);
             let open = self.expanded == Some(group);
             let handle = owner.clone();
             body = body.child(
@@ -280,14 +367,20 @@ impl Meter {
                 .when(s.partial, |foot| {
                     foot.child("Часть процессов недоступна. Показан минимум.")
                 })
-                .child("После «+» — команды из shell и терминала. В «Всего» они уже учтены.")
+                .child(match self.view {
+                    View::Live => {
+                        "После «+» — команды из shell и терминала. В «Всего» они уже учтены."
+                    }
+                    View::Proteus => "Процессы на пике Proteus без команд из shell и терминала.",
+                    View::Total => "Процессы на общем пике, включая команды из shell и терминала.",
+                })
                 .child("PSS · Общие страницы учтены пропорционально, swap — отдельно.")
                 .child("Внешние серверы не учитываются. Обновление каждые 2 с."),
         );
         panel.child(kit::contain_scroll(
             div()
-                .id("memory-scroll")
-                .max_h(height)
+                .id(("memory-scroll", self.view as usize))
+                .max_h((height - prefs::scaled(40.).to_pixels(window.rem_size())).max(px(0.)))
                 .overflow_y_scroll()
                 .child(body),
         ))
