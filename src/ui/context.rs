@@ -50,8 +50,17 @@ pub(crate) struct ContextMenu {
 
 enum Trigger {
     Element(AnyElement),
-    Button(Button, bool),
-    Split(Button, Button, Hsla, bool),
+    // A timeline marker only holds an element. Don't carry two full buttons
+    // through every builder and arena move just to fit the split variant.
+    Button(Box<Button>, bool),
+    Split(Box<[Button; 2]>, Hsla, bool),
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn menu_trigger_stays_small_for_non_button_rows() {
+    // Leave room for a pointer, color and flags, but no inline button styles.
+    assert!(size_of::<Trigger>() <= 64);
 }
 
 /// A dropdown anchored to the entire button, sharing context-menu motion.
@@ -61,7 +70,7 @@ pub(crate) fn menu_button(
     caret: bool,
     build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
 ) -> ContextMenu {
-    ContextMenu::new(id.into(), Trigger::Button(button, caret), build)
+    ContextMenu::new(id.into(), Trigger::Button(Box::new(button), caret), build)
 }
 
 /// Joined action and dropdown halves. Either the chevron or a right click
@@ -76,7 +85,7 @@ pub(crate) fn split_button(
 ) -> ContextMenu {
     ContextMenu::new(
         id.into(),
-        Trigger::Split(main, arrow, chevron_color, disabled),
+        Trigger::Split(Box::new([main, arrow]), chevron_color, disabled),
         build,
     )
 }
@@ -155,7 +164,7 @@ impl RenderOnce for ContextMenu {
         let pressed = state.clone();
         let build = self.build;
         let menu_open = state.read(cx).popup.is_open();
-        let disabled = matches!(&self.trigger, Trigger::Split(_, _, _, true));
+        let disabled = matches!(&self.trigger, Trigger::Split(_, _, true));
         let align_end = self.align_end || matches!(&self.trigger, Trigger::Split(..));
         let at_pointer = self.at_pointer;
         let right_click_filter = self.right_click_filter;
@@ -181,7 +190,8 @@ impl RenderOnce for ContextMenu {
                 .when(caret, |b| b.child(chevron(cx.theme().muted_foreground)))
                 .on_click(on_click)
                 .into_any_element(),
-            Trigger::Split(main, arrow, chevron_color, disabled) => {
+            Trigger::Split(buttons, chevron_color, disabled) => {
+                let [main, arrow] = *buttons;
                 let arrow_icon = chevron(chevron_color);
                 h_flex()
                     .min_w_0()
