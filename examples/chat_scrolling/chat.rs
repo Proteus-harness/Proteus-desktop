@@ -10,6 +10,8 @@ use gpui_kit::{component::*, prelude::FluentBuilder as _, *};
 
 #[path = "../../src/ui/chat/composer/gap.rs"]
 mod composer;
+#[path = "../../src/ui/chat/history_probe.rs"]
+mod history_probe;
 #[path = "probe.rs"]
 mod probe;
 #[path = "../../src/ui/chat/scroller.rs"]
