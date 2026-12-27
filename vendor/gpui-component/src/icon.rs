@@ -133,7 +133,7 @@ impl gpui::Global for IconColorPolicy {}
 #[derive(Clone, IntoElement)]
 pub struct Icon {
     tone: IconTone,
-    style: StyleRefinement,
+    style: Option<Box<StyleRefinement>>,
     source: IconSource,
     text_color: Option<Hsla>,
     size: Option<Size>,
@@ -144,7 +144,7 @@ impl Default for Icon {
     fn default() -> Self {
         Self {
             tone: IconTone::Normal,
-            style: StyleRefinement::default(),
+            style: None,
             source: IconSource::Path("".into()),
             text_color: None,
             size: None,
@@ -198,7 +198,11 @@ impl Icon {
     /// Whether `other` takes up exactly the same space as this icon. The
     /// source, color and transformation change only what it paints.
     pub(crate) fn same_layout(&self, other: &Self) -> bool {
-        self.style == other.style && self.size == other.size
+        self.size == other.size
+            && match (self.style.as_deref(), other.style.as_deref()) {
+                (Some(style), None) | (None, Some(style)) => *style == StyleRefinement::default(),
+                (a, b) => a == b,
+            }
     }
 
     /// Select the glyph role used by the application's optional icon color policy.
@@ -246,11 +250,14 @@ impl Icon {
 
     fn into_svg(self, text_size: Pixels, fallback_color: Hsla) -> Svg {
         let text_color = self.text_color.unwrap_or(fallback_color);
-        let has_base_size = self.style.size.width.is_some() || self.style.size.height.is_some();
+        let has_base_size = self
+            .style
+            .as_ref()
+            .is_some_and(|style| style.size.width.is_some() || style.size.height.is_some());
 
         svg()
-            .map(|mut this| {
-                *this.style() = self.style;
+            .when_some(self.style, |mut this, style| {
+                *this.style() = *style;
                 this
             })
             .flex_shrink_0()
@@ -275,7 +282,7 @@ impl Icon {
 
 impl Styled for Icon {
     fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
+        self.style.get_or_insert_default()
     }
 
     fn text_color(mut self, color: impl Into<Hsla>) -> Self {
@@ -322,6 +329,23 @@ mod tests {
     use gpui::{px, size};
 
     const SVG: &[u8] = include_bytes!(concat!(env!("GPUI_KIT_DEFAULT_ICONS_DIR"), "/arrow-up.svg"));
+
+    #[test]
+    fn touching_an_empty_style_keeps_icon_layout_and_clones_are_independent() {
+        let plain = Icon::default().text_color(gpui::red());
+        assert!(plain.style.is_none());
+        let mut touched = plain.clone();
+        let _ = touched.style();
+        assert!(plain.same_layout(&touched));
+        assert!(touched.same_layout(&plain));
+        let wide = touched.clone().w(px(21.));
+        assert!(!wide.same_layout(&touched));
+        let mut svg = wide.into_svg(px(13.), gpui::blue());
+        assert_eq!(svg.style().size.width, Some(px(21.).into()));
+        let mut default_svg = touched.into_svg(px(13.), gpui::blue());
+        assert_eq!(default_svg.style().size.width, Some(px(13.).into()));
+        assert_eq!(default_svg.style().text.color, Some(gpui::red()));
+    }
 
     #[test]
     fn test_icon_builder_preserves_owned_data_and_transform_on_clone() {

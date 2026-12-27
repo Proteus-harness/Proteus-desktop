@@ -103,3 +103,11 @@ range operations, sorting and destruction remain synchronous units, so this
 is not a hard wall-time limit. Regressions use the real JSON grammar to cover
 complete-result equivalence, already-cancelled work, a query with no matches,
 cancellation inside a layer parser and during fold traversal.
+
+## Optional button and icon styles
+
+Buttons without compound presentation no longer carry an empty content
+style. Standalone buttons build only active state overrides; a final
+`render_with` decorator can still switch either state. Icons and circular
+progress indicators allocate their optional style on first use. Reading an
+empty icon style leaves its layout equivalent to the unstyled default.

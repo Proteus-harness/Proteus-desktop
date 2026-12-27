@@ -149,8 +149,14 @@ impl Button {
         crate::state_style::resolve_style(
             &self.style,
             [
-                self.selected.then_some(&self.semantic_styles.selected),
-                self.disabled.then_some(&self.semantic_styles.disabled),
+                self.semantic_styles
+                    .selected
+                    .as_deref()
+                    .filter(|_| self.selected),
+                self.semantic_styles
+                    .disabled
+                    .as_deref()
+                    .filter(|_| self.disabled),
             ]
             .into_iter()
             .flatten(),
@@ -171,14 +177,17 @@ impl Selectable for Button {
 /// Semantic styles supported by [`Button`].
 #[derive(Default)]
 pub struct ButtonStyles {
-    selected: StyleRefinement,
-    disabled: StyleRefinement,
+    // The default button has no state overrides. Keep the two independent
+    // layers out of every row that only supplies the instance style.
+    selected: Option<Box<StyleRefinement>>,
+    disabled: Option<Box<StyleRefinement>>,
 }
 
 impl ButtonStyles {
     /// Refines the root style when the button is selected.
     pub fn selected(mut self, build: impl FnOnce(StateStyle) -> StateStyle) -> Self {
         self.selected
+            .get_or_insert_default()
             .refine(&build(StateStyle::default()).into_refinement());
         self
     }
@@ -186,6 +195,7 @@ impl ButtonStyles {
     /// Refines the root style when the button is disabled.
     pub fn disabled(mut self, build: impl FnOnce(StateStyle) -> StateStyle) -> Self {
         self.disabled
+            .get_or_insert_default()
             .refine(&build(StateStyle::default()).into_refinement());
         self
     }
@@ -562,6 +572,20 @@ mod tests {
             .hover(|style| style.opacity(0.9))
             .active(|style| style.opacity(0.8))
             .focus_visible(|style| style.opacity(0.7));
+    }
+
+    #[test]
+    fn repeated_overrides_share_one_layer_and_keep_unrelated_fields() {
+        let button = Button::new("row")
+            .opacity(0.9)
+            .styles(|s| s.selected(|style| style.opacity(0.6)))
+            .styles(|s| s.selected(|style| style.bg(gpui::red())))
+            .selected(true)
+            .disabled(true);
+        assert!(button.semantic_styles.disabled.is_none());
+        let style = button.resolved_style();
+        assert_eq!(style.opacity, Some(0.6));
+        assert_eq!(style.background, Some(gpui::red().into()));
     }
 
     #[test]

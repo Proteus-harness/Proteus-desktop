@@ -254,3 +254,7 @@ loaded image geometry. Its work counter counts full flow layouts, not FPS.
 The separate native audit checks public TextView source, selection and copy
 and actual Cosmic fallback-to-installed font metrics. Cold layout of a new
 document or a changed width remains synchronous.
+
+Button stores a semantic override only for each configured state. Repeated
+calls refine the same layer; the instance → selected → disabled order stays
+unchanged. Rows using only instance styles have no semantic allocation.

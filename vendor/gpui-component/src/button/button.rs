@@ -243,7 +243,7 @@ pub struct Button {
     hover_group: Option<SharedString>,
     hover_group_held: bool,
     size: Size,
-    content_style: StyleRefinement,
+    content_style: Option<Box<StyleRefinement>>,
     icon_size: Option<Size>,
     compact: bool,
     tooltip: Option<(
@@ -298,7 +298,7 @@ impl Button {
             },
             border_edges: Edges::all(true),
             size: Size::Medium,
-            content_style: StyleRefinement::default(),
+            content_style: None,
             icon_size: None,
             tooltip: None,
             tooltip_placement: None,
@@ -339,7 +339,7 @@ impl Button {
     /// Presentation supplied by a styled compound control. Standalone buttons
     /// retain their normal size-derived content style.
     pub(crate) fn content_style(mut self, style: StyleRefinement, icon_size: Size) -> Self {
-        self.content_style = style;
+        self.content_style = Some(Box::new(style));
         self.icon_size = Some(icon_size);
         self
     }
@@ -713,8 +713,10 @@ impl RenderOnce for Button {
         let children = self.children;
         let instance_style = base.style().clone();
         let normal_style = style.normal(self.outline, cx);
-        let selected_style = style.selected(self.outline, cx);
-        let disabled_style = style.disabled(self.outline, cx);
+        // A decorator gets the Base button last and may change either state.
+        // Otherwise the inactive layers can never affect this frame.
+        let selected_style = (selected || decorated).then(|| style.selected(self.outline, cx));
+        let disabled_style = (disabled || decorated).then(|| style.disabled(self.outline, cx));
         let icon_size = self.icon_size.unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
             _ => self.size,
@@ -877,16 +879,14 @@ impl RenderOnce for Button {
                 Size::Small => this.gap_1(),
                 _ => this.gap_2(),
             })
-            .refine_style(&self.content_style)
+            .when_some(self.content_style, |this, style| this.refine_style(&style))
             .when_some(self.icon, |this, icon| {
                 let icon = if matches!(style, ButtonVariant::Primary) {
-                    let foreground = if disabled {
-                        disabled_style.fg
-                    } else if selected {
-                        selected_style.fg
-                    } else {
-                        normal_style.fg
-                    };
+                    let foreground = disabled_style
+                        .as_ref()
+                        .filter(|_| disabled)
+                        .or_else(|| selected_style.as_ref().filter(|_| selected))
+                        .map_or(normal_style.fg, |style| style.fg);
                     icon.tone(crate::IconTone::Custom(foreground))
                 } else if disabled && cx.has_global::<crate::IconColorPolicy>() {
                     icon.tone(crate::IconTone::Muted)
@@ -926,16 +926,20 @@ impl RenderOnce for Button {
         .disabled(disabled)
         // Base layers semantic states over the builder chain, so the caller's
         // own style is replayed inside each state to keep it the closest layer.
-        .styles(|styles| {
-            styles
-                .selected(|style| {
+        .when_some(selected_style, |this, selected_style| {
+            this.styles(|styles| {
+                styles.selected(|style| {
                     style
                         .bg(selected_style.bg)
                         .border_color(selected_style.border)
                         .text_color(selected_style.fg)
                         .refine_style(&instance_style)
                 })
-                .disabled(|style| {
+            })
+        })
+        .when_some(disabled_style, |this, disabled_style| {
+            this.styles(|styles| {
+                styles.disabled(|style| {
                     style
                         .bg(disabled_style.bg)
                         .text_color(disabled_style.fg)
@@ -943,6 +947,7 @@ impl RenderOnce for Button {
                         .shadow_none()
                         .refine_style(&instance_style)
                 })
+            })
         })
         .when_some(accessibility_label, |this, label| {
             this.accessibility_label(label)

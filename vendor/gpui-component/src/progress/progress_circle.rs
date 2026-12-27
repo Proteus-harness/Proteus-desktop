@@ -16,7 +16,7 @@ use crate::plot::shape::{Arc, ArcData};
 #[derive(IntoElement)]
 pub struct ProgressCircle {
     id: ElementId,
-    style: StyleRefinement,
+    style: Option<Box<StyleRefinement>>,
     color: Option<Hsla>,
     value: f32,
     accessibility_label: Option<SharedString>,
@@ -34,7 +34,7 @@ impl ProgressCircle {
             value: Default::default(),
             color: None,
             accessibility_label: None,
-            style: StyleRefinement::default(),
+            style: None,
             size: Size::default(),
             children: Vec::new(),
             loading: false,
@@ -137,7 +137,7 @@ impl ProgressCircle {
 
 impl Styled for ProgressCircle {
     fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
+        self.style.get_or_insert_default()
     }
 }
 
@@ -191,7 +191,7 @@ impl RenderOnce for ProgressCircle {
                 Size::Large => this.size_5(),
                 Size::Size(s) => this.size(s * 0.75),
             })
-            .refine_style(&self.style)
+            .when_some(self.style, |this, style| this.refine_style(&style))
             .children(self.children)
             .map(|this| {
                 if loading {
@@ -216,6 +216,17 @@ impl RenderOnce for ProgressCircle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_as_a_button_icon_only_needs_a_style_for_explicit_overrides() {
+        let circle = ProgressCircle::new("upload")
+            .value(0.5)
+            .with_size(Size::Small);
+        assert!(circle.style.is_none());
+        let mut circle = circle.w(px(18.)).opacity(0.6);
+        assert_eq!(circle.style().size.width, Some(px(18.).into()));
+        assert_eq!(circle.style().opacity, Some(0.6));
+    }
 
     #[test]
     fn stores_an_explicit_accessibility_label() {
