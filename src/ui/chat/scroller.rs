@@ -881,6 +881,26 @@ impl ChatScroller {
         true
     }
 
+    pub(super) fn following_visible_tail(&self, row: usize) -> bool {
+        self.following
+            && self.autoscroll
+            && !self.archived
+            && self.hold.is_none()
+            && row + 1 == self.row_count()
+            && !self.list.is_scrollbar_dragging()
+            && self.list.bounds_for_item(row).is_some_and(|bounds| {
+                let viewport = self.list.viewport_bounds();
+                bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()
+            })
+    }
+
+    /// The old pixels are still visible, but their size is no longer a fact
+    /// for a history seek. Keep the native scroll anchor until the renderer
+    /// publishes the new tree; a change in height emits LayoutChanged.
+    pub(super) fn pending_reply(&self, row: usize) {
+        self.scrollbar.invalidate(row..row + 1);
+    }
+
     /// Text, footer and renderer layout changes leave row roles unchanged.
     pub(super) fn remeasure_geometry(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.remeasure_rows(range, false, cx);

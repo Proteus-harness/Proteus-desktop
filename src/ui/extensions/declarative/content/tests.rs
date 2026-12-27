@@ -646,6 +646,125 @@ impl ContentView {
 }
 
 #[::core::prelude::v1::test]
+fn a_formatted_reply_publishes_each_append_without_redrawing_the_previous_prefix() {
+    use super::*;
+    use crate::declarative::widget::Node;
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    let language = "text/markdown";
+    let (body, runtime) = window.update(|window, cx| {
+        let context = populate_context(&serde_json::Value::Null, cx).into_owned();
+        let (body, runtime) = unstarted_content(
+            Content {
+                language: language.into(),
+                source: "a".into(),
+                context: Arc::new(context),
+                source_revision: Some(0),
+            },
+            window,
+            cx,
+        );
+        body.update(cx, |body, _| {
+            body.body = true;
+            body.body_layout = Some(Rc::default());
+        });
+        (body, runtime)
+    });
+    runtime.update(window, |runtime, _| runtime.error = None);
+    let view = body.read_with(window, |body, _| body.rendered.clone());
+    let notices = Rc::new(Cell::new(0));
+    let _sub = window.update(|_, cx| {
+        let count = notices.clone();
+        cx.observe(&body, move |_, _| count.set(count.get() + 1))
+    });
+    let draw = |window: &mut ::gpui::VisualTestContext| {
+        window.draw(point(px(0.), px(0.)), size(px(420.), px(300.)), |_, _| {
+            body.clone().into_any_element()
+        });
+        notices.set(0);
+    };
+    let publish = |window: &mut ::gpui::VisualTestContext, revision, text: &str| {
+        view.update(window, |view, cx| {
+            view.show_with_revision(
+                serde_json::from_value::<Node>(json!({"type": "text", "text": text})).unwrap(),
+                0,
+                Default::default(),
+                Some(revision),
+                false,
+                cx,
+            )
+        })
+    };
+    let edit = |window: &mut ::gpui::VisualTestContext, revision, text: &'static str| {
+        notices.set(0);
+        body.update(window, |body, cx| {
+            body.set_source(language, text, cx);
+            assert_eq!(body.test_payload(), (text, Some(revision)));
+        });
+    };
+
+    // No accepted tree yet: every edit must refresh the source fallback.
+    draw(window);
+    edit(window, 1, "ab");
+    assert_ne!(notices.get(), 0);
+    assert!(publish(window, 1, "ab"));
+    draw(window);
+    for (revision, text) in [(2, "abc"), (3, "abc…")] {
+        edit(window, revision, text);
+        assert_eq!(
+            notices.get(),
+            0,
+            "an unchanged formatted prefix was redrawn"
+        );
+        assert!(view.read_with(window, |view, cx| view.ready(cx) && view.layout_pending(cx)));
+    }
+    assert!(!publish(window, 2, "abc"));
+    assert_eq!(notices.get(), 0);
+    assert!(publish(window, 3, "abc…"));
+    assert_ne!(notices.get(), 0);
+    draw(window);
+
+    // A correction, an empty renderer response, or an error cannot coast
+    // on the previously formatted text.
+    edit(window, 4, "edited");
+    assert_ne!(notices.get(), 0);
+    assert!(!view.read_with(window, |view, cx| view.ready(cx)));
+    view.update(window, |view, cx| {
+        view.show(
+            serde_json::from_value(json!({"type": "stack", "children": []})).unwrap(),
+            0,
+            Default::default(),
+            cx,
+        );
+    });
+    draw(window);
+    edit(window, 5, "edited!");
+    assert_ne!(notices.get(), 0);
+    assert!(publish(window, 5, "edited!"));
+    draw(window);
+    edit(window, 6, "edited!!");
+    assert_eq!(notices.get(), 0);
+    view.update(window, |view, cx| {
+        view.fail_with_revision("offline".into(), 0, Some(6), cx)
+    });
+    assert_ne!(notices.get(), 0);
+    draw(window);
+    edit(window, 7, "edited!!!");
+    assert_ne!(notices.get(), 0);
+
+    assert!(publish(window, 7, "edited!!!"));
+    body.update(window, |body, _| body.show_source = true);
+    draw(window);
+    edit(window, 8, "edited!!! raw");
+    assert_ne!(notices.get(), 0, "the visible source must refresh");
+}
+
+#[::core::prelude::v1::test]
 fn completed_body_keeps_its_provisional_height_until_source_timeout() {
     use super::*;
     use crate::declarative::widget::Node;

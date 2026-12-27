@@ -84,6 +84,16 @@ impl Chat {
                         if self.scroller.read(cx).defer_hidden_tail(row) {
                             continue;
                         }
+                        // The renderer can keep an accepted prefix until the
+                        // next tree arrives. Still publish every delta below.
+                        if self.scroller.read(cx).following_visible_tail(row)
+                            && self
+                                .replies
+                                .extend_stream(&self.session.transcript.entries()[row], cx)
+                        {
+                            self.scroller.read(cx).pending_reply(row);
+                            continue;
+                        }
                     }
                     // A visible edit syncs the renderer and notifies the
                     // list through remeasure_geometry, even for plain text.

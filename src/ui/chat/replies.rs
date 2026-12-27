@@ -144,14 +144,14 @@ impl Reply {
         true
     }
 
-    fn set_text(&mut self, text: &Arc<str>, media_type: &str, cx: &mut Context<Chat>) {
+    fn set_text(&mut self, text: &Arc<str>, media_type: &str, cx: &mut Context<Chat>) -> bool {
         if Arc::ptr_eq(&self.text, text) {
-            return;
+            return false;
         }
         self.text = text.clone();
         self.view.update(cx, |view, cx| {
-            view.set_source(media_type, Arc::clone(text), cx);
-        });
+            view.set_source(media_type, Arc::clone(text), cx)
+        })
     }
 }
 
@@ -295,6 +295,17 @@ impl Replies {
         } else if page.refresh(entry) {
             self.mounted.remove(&entry.key);
         }
+    }
+
+    /// Only a single mounted reply can keep its current presentation. A
+    /// page change, including crossing the paging threshold, needs layout.
+    pub(super) fn extend_stream(&mut self, entry: &Entry, cx: &mut Context<Chat>) -> bool {
+        entry.role == Role::Assistant
+            && !page::needed(entry)
+            && !self.pages.contains_key(&entry.key)
+            && self.mounted.get_mut(&entry.key).is_some_and(|reply| {
+                reply.role == entry.role && reply.set_text(&entry.text, MARKDOWN, cx)
+            })
     }
 
     pub(super) fn sync_entry(&mut self, entry: &Entry, cx: &mut Context<Chat>) {

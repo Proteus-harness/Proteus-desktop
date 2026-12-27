@@ -1039,6 +1039,31 @@ fn following_from_measured_anchor() -> ChatScroller {
 }
 
 #[test]
+fn waiting_for_a_formatted_tail_keeps_the_native_measurement_and_reading_anchor() {
+    let mut state = following_from_measured_anchor();
+    let last = state.row_count() - 1;
+    assert!(!state.following_visible_tail(last), "below the viewport");
+    state.list.scroll_to(ListOffset {
+        item_ix: last - 1,
+        offset_in_item: px(0.),
+    });
+    assert!(state.following_visible_tail(last));
+    assert!(!state.following_visible_tail(last - 1));
+    let anchor = state.list.logical_scroll_top();
+    let before = state.list.bounds_for_item(last).unwrap();
+    state.pending_reply(last);
+    assert_eq!(state.list.bounds_for_item(last), Some(before));
+    assert_eq!(state.list.logical_scroll_top(), anchor);
+    assert!(!state.dirty);
+
+    state.autoscroll = false;
+    assert!(!state.following_visible_tail(last));
+    state.autoscroll = true;
+    state.user_scroll(point(px(0.), px(12.)));
+    assert!(!state.following_visible_tail(last), "the wheel took over");
+}
+
+#[test]
 fn a_smaller_prefix_with_the_same_anchor_keeps_following() {
     let mut state = following_from_measured_anchor();
     let anchor = state.list.logical_scroll_top();

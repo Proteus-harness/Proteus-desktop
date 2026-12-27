@@ -388,12 +388,14 @@ impl DeclarativeView {
         )
     }
 
+    /// Update the desired revision and return whether it extends the same
+    /// source. The enclosing content shell decides whether to notify now.
     pub(super) fn set_content(
         &mut self,
         content: Arc<Content>,
         markdown_body: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.source_revision = content.source_revision;
         self.failure = None;
         let id = self.view.clone();
@@ -405,7 +407,7 @@ impl DeclarativeView {
         if markdown_body && !append {
             self.accepted_source_revision = None;
         }
-        cx.notify();
+        append
     }
 
     pub(super) fn show_with_revision(

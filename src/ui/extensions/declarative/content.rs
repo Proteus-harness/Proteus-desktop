@@ -654,17 +654,19 @@ impl ContentView {
         element
     }
 
+    /// Return true only when the old formatted prefix remains on screen.
+    /// The new revision has already been sent to the renderer in that case.
     pub(in crate::ui) fn set_source(
         &mut self,
         language: &str,
         source: impl AsRef<str> + Into<Arc<str>>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let context = populate_context(&self.content.context, cx);
         let next = updated_content(&self.content, language, source, context, |context| {
             Arc::new(context.into_owned())
         });
-        self.update_payload(next, cx);
+        self.update_payload(next, cx)
     }
 
     /// Only nested views seed these contexts; producer-specific body data
@@ -688,16 +690,38 @@ impl ContentView {
         self.update_payload(next, cx);
     }
 
-    fn update_payload(&mut self, content: Option<Arc<Content>>, cx: &mut Context<Self>) {
+    fn update_payload(&mut self, content: Option<Arc<Content>>, cx: &mut Context<Self>) -> bool {
         let Some(content) = content else {
-            return;
+            return false;
         };
         self.layout_ready.set_ready(false);
         let markdown_body = self.body && content.language == "text/markdown";
         self.content = content.clone();
-        self.rendered
-            .update(cx, |view, cx| view.set_content(content, markdown_body, cx));
-        cx.notify();
+        let keep_prefix = self.rendered.update(cx, |view, cx| {
+            // Check the old presentation before replacing its revision and
+            // clearing errors. A raw or disabled body needs the source now.
+            let formatted = markdown_body
+                && self
+                    .body_layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.get().is_some())
+                && !self.show_source
+                && self
+                    .lifetime
+                    .allowed(crate::ui::extensions::is_enabled(self.extension, cx))
+                && view.ready(cx);
+            let append = view.set_content(content, markdown_body, cx);
+            if formatted && append {
+                // Accepted trees and errors notify this shell via _rendered.
+                return true;
+            }
+            cx.notify();
+            false
+        });
+        if !keep_prefix {
+            cx.notify();
+        }
+        keep_prefix
     }
 
     pub(in crate::ui) fn refresh_source_context(&mut self, cx: &mut Context<Self>) {
