@@ -257,11 +257,8 @@ fn glyph_bounds_cache_answers_only_the_glyph_it_holds() {
     assert_eq!(cache.get(&glyph(9_999, 2)), Some(device_bounds(9_999)));
 }
 
-/// A glyph's tile in the sprite atlas is kept for the frame it was looked up
-/// in only, since the atlas may be cleared between frames; its raster bounds
-/// and its tile's size are kept on.
 #[test]
-fn glyph_bounds_cache_keeps_a_tile_for_its_frame() {
+fn invalidating_glyph_tiles_preserves_bounds_and_sprite_size() {
     let tile = crate::AtlasTile {
         texture_id: crate::AtlasTextureId {
             index: 1,
@@ -288,12 +285,59 @@ fn glyph_bounds_cache_keeps_a_tile_for_its_frame() {
     );
     assert_eq!(cache.lookup(&glyph(7, 1)), None);
 
-    cache.finish_frame();
+    cache.invalidate_tiles();
     assert_eq!(
         cache.lookup(&glyph(7, 0)),
         Some((device_bounds(5), None, Some(tile.bounds.size))),
-        "the tile's size outlives its frame"
+        "the tile's size outlives its atlas entry"
     );
+}
+
+#[crate::test]
+fn line_glyph_tiles_survive_redraws_but_not_atlas_removal(cx: &mut crate::TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| crate::EmptyView);
+    cx.update(|window, cx| {
+        let params = RenderGlyphParams {
+            scale_factor: window.scale_factor() + 1.,
+            ..glyph(7, 0)
+        };
+        let key = crate::AtlasKey::Glyph(params.clone());
+        let bounds = device_bounds(5);
+        let mut insert = || Ok(Some((bounds.size, std::borrow::Cow::Owned(vec![255; 60]))));
+        let atlas = window.sprite_atlas.clone();
+        let tile = atlas
+            .get_or_insert_with(key.clone(), &mut insert)
+            .unwrap()
+            .unwrap();
+        window.fast_glyph_bounds.insert(&params, bounds);
+        window.fast_glyph_bounds.insert_tile(&params, tile);
+        for _ in 0..2 {
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.fast_glyph_bounds.lookup(&params).unwrap().1,
+                Some(tile)
+            );
+        }
+        atlas.remove(&key);
+        window.draw(cx).clear(cx);
+        assert_eq!(
+            window.fast_glyph_bounds.lookup(&params),
+            Some((bounds, None, Some(bounds.size)))
+        );
+        let next = atlas.get_or_insert_with(key, &mut insert).unwrap().unwrap();
+        window.fast_glyph_bounds.insert_tile(&params, next);
+        window.draw(cx).clear(cx);
+        assert_eq!(
+            window.fast_glyph_bounds.lookup(&params).unwrap().1,
+            Some(next)
+        );
+
+        // The new scale matches this tile. Even if no glyph is removed, the
+        // scale transition must reset both window caches.
+        window.set_scale_factor(params.scale_factor);
+        window.draw(cx).clear(cx);
+        assert_eq!(window.fast_glyph_bounds.lookup(&params).unwrap().1, None);
+    });
 }
 
 /// A line tests its glyphs against its mask pushed out by their reach once a

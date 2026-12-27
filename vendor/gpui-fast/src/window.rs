@@ -4432,18 +4432,21 @@ impl Window {
                 .as_mut()
                 .unwrap()
                 .clear_if_scale_factor_changed(self.scale_factor);
-            if self.scale_factor != self.last_atlas_scale_factor && self.refreshing {
+            let scale_changed = self.scale_factor != self.last_atlas_scale_factor && self.refreshing;
+            if scale_changed {
                 let scale_factor = self.scale_factor;
                 self.sprite_atlas.remove_where(&mut |key| match key {
                     AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
                     AtlasKey::Svg(_) => true,
                     AtlasKey::Image(_) => false,
                 });
-                self.sprite_atlas.take_glyphs_invalidated();
-                self.glyph_cache.clear();
                 self.last_atlas_scale_factor = scale_factor;
-            } else if self.sprite_atlas.take_glyphs_invalidated() {
+            }
+            // Consume the atlas notification exactly once, even on scale changes.
+            // Both the individual-glyph and shaped-line paths keep tile addresses.
+            if self.sprite_atlas.take_glyphs_invalidated() || scale_changed {
                 self.glyph_cache.clear();
+                self.fast_glyph_bounds.invalidate_tiles();
             }
             self.draw_roots(cx);
             #[cfg(feature = "profiler")]

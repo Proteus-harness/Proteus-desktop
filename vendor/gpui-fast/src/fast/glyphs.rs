@@ -374,21 +374,17 @@ const GLYPH_BOUNDS_SLOT_BITS: u32 = 12;
 /// the text system's own. Each glyph has one slot it can be kept in; a glyph
 /// that needs a slot another holds takes it over.
 ///
-/// A glyph's slot also keeps where the glyph is in the window's sprite atlas,
-/// for the rest of the frame it was looked up in: the same digits are painted
-/// in hundreds of places a frame, and each lookup locks the atlas and hashes
-/// the glyph's description again. A tile is only kept for the frame, since
-/// the atlas may be cleared when the frame is presented (after a run of GPU
-/// errors, or when the device is lost), but glyphs are never removed from it
-/// while a frame is painted.
+/// Like the window's cache for individual glyphs, keep tiles while the
+/// atlas is valid. A repeated line then needs no atlas lock or map lookup
+/// even for the first occurrence of each glyph in a new frame. The window
+/// invalidates both caches before painting if the atlas changed.
 ///
 /// The bounding boxes of the fonts lines were painted in lately, at the sizes
 /// they were painted at, are kept here too. See [`bounding_box`].
 pub(crate) struct GlyphBoundsCache {
     slots: Box<[Option<GlyphSlot>]>,
-    /// Counts the frames the window finished painting, telling a tile looked
-    /// up in this one from one looked up before.
-    frame: u64,
+    /// Bumped only on invalidation; no scan of all slots is needed.
+    atlas_epoch: u64,
     bounding_boxes: Vec<(FontId, Pixels, Bounds<Pixels>)>,
 }
 
@@ -397,8 +393,7 @@ pub(crate) struct GlyphBoundsCache {
 struct GlyphSlot {
     params: RenderGlyphParams,
     raster_bounds: Bounds<DevicePixels>,
-    /// The glyph's tile, and the frame it was looked up in; kept past that
-    /// frame for its size.
+    /// The atlas epoch and tile. Its size is still useful for culling after invalidation.
     tile: Option<(u64, AtlasTile)>,
 }
 
@@ -406,7 +401,7 @@ impl Default for GlyphBoundsCache {
     fn default() -> Self {
         Self {
             slots: vec![None; 1 << GLYPH_BOUNDS_SLOT_BITS].into_boxed_slice(),
-            frame: 0,
+            atlas_epoch: 0,
             bounding_boxes: Vec::new(),
         }
     }
@@ -441,8 +436,8 @@ impl GlyphBoundsCache {
         self.lookup(params).map(|(bounds, _, _)| bounds)
     }
 
-    /// The glyph's raster bounds, if kept, its tile, if it was looked up this
-    /// frame, and the size of its sprite, if its tile was ever looked up: a
+    /// The glyph's raster bounds, if kept, its tile, if still valid,
+    /// and its sprite size, if its tile was ever looked up: a
     /// glyph's rasterization, and so its tile's size, only depends on its
     /// description, whether or not the atlas still holds it.
     pub(crate) fn lookup(
@@ -457,7 +452,7 @@ impl GlyphBoundsCache {
             Some(slot) if slot.params == *params => Some((
                 slot.raster_bounds,
                 slot.tile
-                    .and_then(|(frame, tile)| (frame == self.frame).then_some(tile)),
+                    .and_then(|(epoch, tile)| (epoch == self.atlas_epoch).then_some(tile)),
                 slot.tile.map(|(_, tile)| tile.bounds.size),
             )),
             _ => None,
@@ -472,19 +467,18 @@ impl GlyphBoundsCache {
         });
     }
 
-    /// Keeps the tile the glyph was found at in the sprite atlas this frame,
-    /// if the glyph is kept.
+    /// Remember a tile only if this slot still holds its glyph.
     pub(crate) fn insert_tile(&mut self, params: &RenderGlyphParams, tile: AtlasTile) {
         if let Some(slot) = &mut self.slots[Self::slot(params)]
             && slot.params == *params
         {
-            slot.tile = Some((self.frame, tile));
+            slot.tile = Some((self.atlas_epoch, tile));
         }
     }
 
-    /// Ends the frame the tiles kept were looked up in.
-    pub(crate) fn finish_frame(&mut self) {
-        self.frame += 1;
+    /// Forget tile addresses, not font metrics or the last known sprite size.
+    pub(crate) fn invalidate_tiles(&mut self) {
+        self.atlas_epoch += 1;
     }
 }
 

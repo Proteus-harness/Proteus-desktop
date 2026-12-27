@@ -4,6 +4,13 @@
 avoid a heap allocation. Highlighted lines grow on demand, preserving every
 UTF-8 boundary and style.
 
+Shaped lines reuse glyph tiles across frames. The window consumes the atlas
+invalidation flag once before drawing and invalidates both the line and the
+individual-glyph caches on tile removal, atlas reset or a scale change.
+The line cache keeps raster bounds and sprite sizes for culling; it does not
+own GPU textures. Keep `fast::tests::text_shaping` and the window scale-change
+checks together when updating the atlas backend.
+
 The list reports both edges of a moving tile region. A tile outside the new
 region has lost its content hash, so the renderer can recycle its texture.
 Returning to that coordinate requires fresh pixels.
