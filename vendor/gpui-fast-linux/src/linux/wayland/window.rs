@@ -867,6 +867,11 @@ impl Drop for WaylandWindow {
     fn drop(&mut self) {
         self.0.frame_loop.set(FrameLoop::Parked);
 
+        // Popups must go before their parent xdg_surface. Hiding each popup
+        // also borrows the client to remove its input route, so do this before
+        // drop_window takes the client borrow to remove the window itself.
+        crate::fast::popup_host::wayland::window_closed(&self.0);
+
         let mut state = self.0.state.borrow_mut();
         let surface_id = state.surface.id();
 
