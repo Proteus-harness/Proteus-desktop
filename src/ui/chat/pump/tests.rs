@@ -237,7 +237,10 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
     let visual = app.add_empty_window();
     visual.simulate_resize(size(px(920.), px(620.)));
     let id = Uuid::from_u128;
+    let composer_builds = Rc::new(std::cell::Cell::new(0));
     let chat = visual.update(|window, cx| {
+        window.set_view_retention(true);
+        let builds = composer_builds.clone();
         let mut session = Session::new("/synthetic/paused-stream".into());
         session.stream_connected();
         let baseline = AppServerEvent::SessionSnapshot {
@@ -274,7 +277,12 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
                 None,
                 WeakEntity::new_invalid(),
                 session,
-                Rc::new(|_, _, _| None),
+                Rc::new(move |_, slot, _| {
+                    if slot == crate::ui::chat::ComposerSlot::ControlsStart {
+                        builds.set(builds.get() + 1);
+                    }
+                    None
+                }),
                 window,
                 cx,
             );
@@ -303,7 +311,13 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
             }
         })
     });
+    let list_changed = Rc::new(std::cell::Cell::new(false));
+    let _scroll = visual.update(|_, cx| {
+        let changed = list_changed.clone();
+        cx.observe(&scroller, move |_, _| changed.set(true))
+    });
     let send = |visual: &mut ::gpui::VisualTestContext, number, message, offset, text: &str| {
+        list_changed.set(false);
         chat.update(visual, |chat, cx| {
             let envelope = EventEnvelope::new(
                 EventContext::new(id(1), id(10), Some(id(3))),
@@ -315,16 +329,16 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
                     text: text.into(),
                 },
             );
-            let shown = chat.apply_batch(
+            let notify_chat = chat.apply_batch(
                 ReadyBatch::One(PumpItem::Event(Box::new(AppServerEvent::Runtime {
                     envelope: Box::new(envelope),
                 }))),
                 cx,
             );
-            if shown {
+            if notify_chat {
                 cx.notify();
             }
-            shown
+            notify_chat
         })
     };
     assert!(send(visual, 2, 159, 5, "…"));
@@ -333,7 +347,9 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
     let anchor = visual.update(|_, cx| scroller.read(cx).visible_rows());
     assert!(anchor.contains(&5) && !anchor.contains(&59));
     assert!(!send(visual, 3, 159, 8, " старый ответ"));
+    assert!(!list_changed.get());
     assert!(!send(visual, 4, 159, 8, " новый"));
+    assert!(!list_changed.get());
     assert_eq!(
         visual.update(|_, cx| scroller.read(cx).visible_rows()),
         anchor
@@ -341,17 +357,29 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
     scroller.update(visual, |state, cx| state.scroll_to_end_immediately(cx));
     settle(visual);
     assert!(visual.update(|_, cx| scroller.read(cx).visible_rows().contains(&59)));
-    assert!(send(visual, 5, 159, "start… новый".len(), " ответ"));
+    // The tail is visible again. Measure and paint the reply immediately,
+    // without re-rendering the composer or dropping a projection event.
+    let settled = composer_builds.get();
+    assert_ne!(settled, 0);
+    assert!(!send(visual, 5, 159, "start… новый".len(), " ответ"));
+    assert!(list_changed.get());
     settle(visual);
     visual.update(|_, cx| {
         let entries = chat.read(cx).session.transcript.entries();
         assert_eq!(entries.len(), 60);
         assert_eq!(&*entries[59].text, "start… новый ответ");
     });
+    assert_eq!(composer_builds.get(), settled);
     assert_eq!(&*events.borrow(), &[Change::Updated(59); 4]);
 
+    // Emptying or restarting the answer changes the activity footer, even
+    // if the run is still in the writing phase. Both require the whole chat.
+    assert!(send(visual, 6, 159, 0, ""));
+    assert!(send(visual, 7, 159, 0, "Снова"));
+    assert!(composer_builds.get() > settled);
+
     // A fresh row at the visible edge need not wait for its opacity to rise.
-    assert!(send(visual, 6, 160, 0, "Сразу"));
+    assert!(send(visual, 8, 160, 0, "Сразу"));
     chat.read_with(visual, |chat, _| {
         let first = chat.session.transcript.entries().last().unwrap();
         assert_eq!(first.text.as_ref(), "Сразу");

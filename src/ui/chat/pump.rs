@@ -38,10 +38,7 @@ pub(super) fn start(events: async_channel::Receiver<PumpItem>, cx: &mut Context<
         while let Ok(first) = events.recv().await {
             let batch = ready_batch(first, &events);
             let applied = this.update(cx, |this, cx| {
-                let shown = this.apply_batch(batch, cx);
-                // Copies of other sessions' activity and runtime events
-                // without a trace in the chat leave it as drawn.
-                if shown {
+                if this.apply_batch(batch, cx) {
                     Window::record_frame_pump_notification();
                     cx.notify();
                 }
@@ -56,34 +53,41 @@ pub(super) fn start(events: async_channel::Receiver<PumpItem>, cx: &mut Context<
 
 impl Chat {
     /// Partition only the already-ready batch; no timer delays incoming text.
+    /// Return whether the chat itself needs a notification. The list can
+    /// redraw a streaming reply independently of the composer and footer.
     pub(super) fn apply_batch(&mut self, batch: ReadyBatch, cx: &mut Context<Self>) -> bool {
-        let mut shown = false;
+        let mut notify_chat = false;
         batch.for_each(|item| match item {
-            BatchItem::Barrier(item) => shown |= self.apply(item, cx),
+            BatchItem::Barrier(item) => notify_chat |= self.apply(item, cx),
             BatchItem::Text(run) => {
-                let was_streaming = self
+                let streaming_tail = self
                     .session
                     .transcript
                     .entries()
                     .last()
-                    .is_some_and(|entry| entry.streaming);
+                    .is_some_and(|entry| entry.streaming && !entry.text.is_empty());
                 let outcome = self.session.apply_text_run(run);
-                let mut deferred = false;
+                let mut row_only = false;
                 for change in outcome.layout_changes() {
-                    // Continue publishing every event. Only a stable, hidden
-                    // assistant tail can wait until its next materialization.
+                    // A run edits at most one assistant row. Entering or
+                    // leaving an empty reply can change Session::activity
+                    // even when the feedback phase stays the same.
                     if let Change::Updated(row) = change
-                        && was_streaming
+                        && streaming_tail
                         && !outcome.feedback_changed
                         && row + 1 == self.session.transcript.entries().len()
+                        && !self.session.transcript.entries()[row].text.is_empty()
                         && !self.history.archived()
                         && !self.history.request_pending()
-                        && self.scroller.read(cx).defer_hidden_tail(row)
                     {
-                        deferred = true;
-                    } else {
-                        self.apply_live_change(change, RowUpdate::AssistantDelta, cx);
+                        row_only = true;
+                        if self.scroller.read(cx).defer_hidden_tail(row) {
+                            continue;
+                        }
                     }
+                    // A visible edit syncs the renderer and notifies the
+                    // list through remeasure_geometry, even for plain text.
+                    self.apply_live_change(change, RowUpdate::AssistantDelta, cx);
                 }
                 for (position, change) in outcome.event_changes().enumerate() {
                     // All deltas already share the final parent transcript.
@@ -93,11 +97,11 @@ impl Chat {
                         position == 0,
                     ));
                 }
-                shown |= outcome.shown() && !deferred;
+                notify_chat |= outcome.shown() && !row_only;
             }
         });
         self.schedule_generation_metrics(cx);
-        shown
+        notify_chat
     }
 
     // One timer per active session. A ReadyBatch never waits for the timer,
