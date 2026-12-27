@@ -59,6 +59,8 @@ struct LoadedFontKey {
 
 pub(crate) struct CosmicTextSystemState {
     pub(crate) font_system: FontSystem,
+    /// Invalidates active width probes even for direct platform font loads.
+    font_generation: u64,
     scratch: ShapeBuffer,
     swash_scale_context: ScaleContext,
     pending_glyph_images: FxHashMap<RenderGlyphParams, swash::scale::image::Image>,
@@ -242,6 +244,7 @@ impl CosmicTextSystem {
             preferred_emoji_font: None,
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            font_generation: 0,
         }))
     }
 
@@ -264,6 +267,7 @@ impl CosmicTextSystem {
             preferred_emoji_font: None,
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            font_generation: 0,
         }))
     }
 }
@@ -466,6 +470,7 @@ impl CosmicTextSystemState {
 
     #[profiling::function]
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        self.font_generation = self.font_generation.wrapping_add(1);
         self.font_ids_by_family_cache.clear();
         self.preferred_emoji_font = None;
         let db = self.font_system.db_mut();

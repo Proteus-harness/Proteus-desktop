@@ -1,9 +1,10 @@
 //! Reuse complete word measurements within a single editor wrapping pass.
 //! No source text, shaped runs or font decisions live past that pass.
-use super::{CosmicTextSystem, FontId, FontRun, Pixels, PlatformTextSystem};
-use smallvec::SmallVec;
+use super::{CosmicTextSystem, CosmicTextSystemState, FontId, FontRun, Pixels};
+use cosmic_text::{AttrsList, ShapeSpan, Shaping};
+use smallvec::{SmallVec, smallvec};
 use std::collections::HashMap;
-use unicode_bidi::{BidiClass, bidi_class};
+use unicode_bidi::{BidiClass, Level, bidi_class};
 use unicode_linebreak::linebreaks;
 use unicode_segmentation::GraphemeCursor;
 
@@ -19,33 +20,93 @@ pub(super) fn probe(
     {
         return None;
     }
-    let mut cache = HashMap::<Box<str>, Pixels>::new();
+    let generation = state.font_generation;
+    let props = state.font_match_properties(font)?;
+    let attrs = AttrsList::new(&props.attributes(font, &props.primary_family_name));
+    let mut cache = HashMap::<Box<str>, Advances>::new();
     Some(Box::new(move |text| {
-        measure(text, |word| {
-            if let Some(width) = cache.get(word) {
-                return *width;
+        // Validate all boundaries first. A late unsupported break must not
+        // cause the prefix to be shaped once here and again by layout_line.
+        let words = groups(text)?;
+        // Backend clients may also change fonts or enable diagnostics directly.
+        // Keep the font set stable for the query, including cache hits.
+        let mut state = system.0.write();
+        if state.font_generation != generation || state.missing_glyph_sink.is_some() {
+            return None;
+        }
+        let mut total = gpui::px(0.);
+        let mut add = |word: &str| {
+            if let Some(widths) = cache.get(word) {
+                for &width in widths {
+                    total += width;
+                }
+                return;
             }
-            let runs = [FontRun {
-                len: word.len(),
-                font_id: font,
-            }];
-            let width = system.layout_line(word, size, &runs).width;
-            if word.len() <= 96 {
+            let widths = advances(&mut state, font, size, &attrs, word);
+            for &width in &widths {
+                total += width;
+            }
+            if word.len() <= 96 && !widths.spilled() {
                 if cache.len() >= 1024 {
                     cache.clear();
                 }
-                cache.insert(word.into(), width);
+                cache.insert(word.into(), widths);
             }
-            width
-        })
+        };
+        for (word, spaces) in words {
+            if !word.is_empty() {
+                add(word);
+            }
+            for _ in 0..spaces {
+                add(" ");
+            }
+        }
+        Some(total)
     }))
+}
+
+/// Usually one native word, or two when the font leaves an operator split.
+/// Never pre-sum a group: the f32 addition order affects wrapping at thresholds.
+type Advances = SmallVec<[Pixels; 2]>;
+
+fn advances(
+    state: &mut CosmicTextSystemState,
+    font: FontId,
+    size: Pixels,
+    attrs: &AttrsList,
+    word: &str,
+) -> Advances {
+    if !word.is_ascii() {
+        // Preserve emoji presentation and any fallback chosen for this word.
+        let runs = [FontRun {
+            len: word.len(),
+            font_id: font,
+        }];
+        return smallvec![state.layout_line(word, size, &runs).width];
+    }
+    // Printable ASCII has one LTR span with the primary attributes. Let
+    // cosmic-text shape it as usual, but skip bidi resolution, placement and
+    // conversion to GPUI glyphs: only ShapeWord::width contributes here.
+    let span = ShapeSpan::new(
+        &mut state.font_system,
+        word,
+        attrs,
+        0..word.len(),
+        false,
+        Level::ltr(),
+        Shaping::Advanced,
+    );
+    span.words
+        .iter()
+        .map(|w| gpui::px(w.width(size.into())))
+        .collect()
 }
 
 /// cosmic-text 0.19 ShapeSpan::build shapes each line-break unit and
 /// each trailing space independently. For an unwrapped, single LTR span,
 /// ShapeLine::layout_spans adds ShapeWord widths in that order (f32).
 /// Only decompose when the native and standalone word boundaries agree.
-fn measure(text: &str, mut width: impl FnMut(&str) -> Pixels) -> Option<Pixels> {
+fn groups(text: &str) -> Option<SmallVec<[(&str, usize); 16]>> {
     if !(8..=1024).contains(&text.len()) || !text.contains(' ') {
         return None;
     }
@@ -73,41 +134,55 @@ fn measure(text: &str, mut width: impl FnMut(&str) -> Pixels) -> Option<Pixels> 
             return None;
         }
     }
-    let mut words = SmallVec::<[(&str, usize); 16]>::new();
+    let mut words = SmallVec::new();
     let mut start = 0;
+    // Candidate boundaries within e.g. `a->b` that the font may join.
+    let mut pending = SmallVec::<[usize; 4]>::new();
     for (end, _) in linebreaks(text) {
         let part = &text[start..end];
         let word = part.trim_end_matches(' ');
-        // A break not at a space can span programming ligatures. A space
-        // inside a word isn't necessarily a break (e.g. before punctuation).
-        if (end < text.len() && word.len() == part.len()) || word.contains(' ') {
+        if end < text.len() && word.len() == part.len() {
+            let [left, right] = [text.as_bytes()[end - 1], text.as_bytes()[end]];
+            if !left.is_ascii() || !right.is_ascii() {
+                return None;
+            }
+            // Cosmic may suppress a break between punctuation characters
+            // (e.g. -> or |>). Keep that group intact for ShapeSpan.
+            if left.is_ascii_punctuation() && right.is_ascii_punctuation() {
+                pending.push(end - start);
+                continue;
+            }
+        }
+        // Mixed groups may need several independently rounded widths *and*
+        // emoji fallback. Only the ASCII path exposes all the word advances.
+        if !pending.is_empty() && !word.is_ascii() {
             return None;
         }
-        if !word.is_empty() && linebreaks(word).next()?.0 != word.len() {
-            return None;
+        // Removing surrounding text must not change the break opportunities.
+        // Keep internal spaces (e.g. in `{ value`) as part of the shaped word.
+        if !word.is_empty() {
+            let mut breaks = linebreaks(word).map(|(at, _)| at);
+            for &at in &pending {
+                if breaks.next() != Some(at) {
+                    return None;
+                }
+            }
+            if breaks.next() != Some(word.len()) {
+                return None;
+            }
         }
+        pending.clear();
         words.push((word, part.len() - word.len()));
         start = end;
     }
-    // Only start shaping after validating the entire input. A late CJK
-    // break, for example, should not cause the prefix to be shaped twice.
-    let mut total = gpui::px(0.);
-    for (word, spaces) in words {
-        if !word.is_empty() {
-            total += width(word);
-        }
-        for _ in 0..spaces {
-            total += width(" ");
-        }
-    }
-    Some(total)
+    Some(words)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{IBM_PLEX, LILEX, NOTO_EMOJI};
     use super::*;
-    use gpui::{FontFallbacks, font, px};
+    use gpui::{FontFallbacks, PlatformTextSystem, font, px};
     use std::borrow::Cow;
 
     #[test]
@@ -124,6 +199,12 @@ mod tests {
                 let mut probe = system.line_width_probe(font_id, size).unwrap();
                 for source in [
                     "short  file café title",
+                    "    if let Some(inner) = store::probe_at(4245).map(|x| x.align_left(ctx)) { trace!(\"valid: {inner:?}\", 4245); }",
+                    "open /home/test/projects/src/ui/chat.rs:101:22 for agent-123456; result=Ok(541)",
+                    "{ value: 12, file: src/path/to/file.rs, enabled: true }",
+                    "values source.txt /foo/bar css-on-off update-change",
+                    "  <div> /tmp/Привет🙂 test-слово a.exe /a/文/b/line 12.5",
+                    "«пример» { num: 4 } éire /source/path/hello.world",
                     "Example №00042 — Привет GPU! 12345678901234567890123456789. Test 🐦",
                     "0123456   -800 19.99 12,345.00",
                     "A soft wrap before      emoji 🏆",
@@ -146,6 +227,11 @@ mod tests {
                 }
                 for text in [
                     "plain  message  ",
+                    "example words|> test-letters",
+                    "    if let Some(inner) = store::probe_at(4245).map(|x| x.align_left(ctx)) { trace!(\"valid: {inner:?}\", 4245); }",
+                    "value -> file/short.txt",
+                    "open /home/test/projects/src/ui/chat.rs",
+                    "if let a = get(42).map(|x| x.clone()) { test }",
                     "Проверка связи",
                     "Example №123 — Привет 🐦",
                 ] {
@@ -171,17 +257,53 @@ mod tests {
     }
 
     #[test]
-    fn late_unsupported_breaks_do_not_speculatively_shape_words() {
+    fn operators_and_paths_keep_exact_widths_across_cache_eviction() -> anyhow::Result<()> {
+        let system = CosmicTextSystem::new_without_system_fonts("Lilex");
+        system.add_fonts(vec![Cow::Borrowed(LILEX), Cow::Borrowed(IBM_PLEX)])?;
+        for family in ["Lilex", "IBM Plex Sans"] {
+            let font_id = system.font_id(&font(family))?;
+            let size = px(15.375);
+            let mut probe = system.line_width_probe(font_id, size).unwrap();
+            let mut check = |source: &str| {
+                let runs = [FontRun {
+                    len: source.len(),
+                    font_id,
+                }];
+                let expected = system.layout_line(source, size, &runs);
+                assert_eq!(probe(source), Some(expected.width), "{family} {source:?}");
+            };
+            // Joins, contextual alternates, no join, several adjacent candidates,
+            // and a token too long to retain. Repeat after overflowing the cache.
+            let operators = [
+                "let map = |x| x |> x.map(f);",
+                "a->b => c::d != e && a/b ...",
+                "let test = || foo!(x);  // next",
+                "x |>|>|>|>|>|>|> result",
+                "   { value: 17, file: src/test/one-two.rs }",
+            ];
+            for text in operators {
+                check(text);
+            }
+            check(&format!("a->{} foo", "n".repeat(128)));
+            for i in 0..1030 {
+                check(&format!("path src/part{i}/file.rs:47"));
+            }
+            for text in operators {
+                check(text);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn late_unsupported_breaks_reject_the_entire_query() {
         for text in [
             "one two three 中文",
-            "example words|> test-letters",
+            "example пример|> test-letters",
             "example file \u{093e}",
             "prefix \u{200d} text",
         ] {
-            assert_eq!(
-                measure(text, |_| panic!("unexpected shaping for {text:?}")),
-                None
-            );
+            assert!(groups(text).is_none(), "accepted {text:?}");
         }
     }
 
@@ -203,7 +325,15 @@ mod tests {
         system.add_fonts(vec![Cow::Borrowed(LILEX)])?;
         assert!(probe(text).is_none());
         assert!(window.line_width_probe(&face, px(16.))(text).is_some());
+        let id = backend.font_id(&face)?;
+        let mut direct = backend.line_width_probe(id, px(16.)).unwrap();
+        assert!(direct("example 😄").is_some());
+        backend.add_fonts(vec![Cow::Borrowed(NOTO_EMOJI)])?;
+        assert!(direct("example 😄").is_none());
+        let mut reporting = backend.line_width_probe(id, px(16.)).unwrap();
+        assert!(reporting("example 界").is_some());
         backend.set_missing_glyph_sink(Some(Arc::new(Sink)));
+        assert!(reporting("example 界").is_none());
         assert!(window.line_width_probe(&face, px(16.))(text).is_none());
         Ok(())
     }
