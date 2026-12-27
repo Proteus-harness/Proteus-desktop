@@ -69,6 +69,30 @@ impl<T> Default for Interned<T> {
 }
 
 impl<T: Eq + std::hash::Hash + Copy> Interned<T> {
+    /// A leaf's own reads are all its reads. Sort and intern them only once.
+    fn record<'a>(
+        &mut self,
+        log: &[T],
+        range: &Range<usize>,
+        nested: impl ExactSizeIterator<Item = &'a Range<usize>>,
+        scratch: &mut Vec<T>,
+    ) -> (Rc<[T]>, Rc<[T]>)
+    where
+        T: Ord,
+    {
+        scratch.clear();
+        scratch.extend_from_slice(&log[range.clone()]);
+        sort_unique(scratch);
+        let all = self.get(scratch);
+        if nested.len() == 0 || range.is_empty() {
+            return (all.clone(), all);
+        }
+        scratch.clear();
+        outside(log, range, nested, scratch);
+        sort_unique(scratch);
+        (all, self.get(scratch))
+    }
+
     /// The shared list holding `items`, which are sorted without repeats.
     fn get(&mut self, items: &[T]) -> Rc<[T]> {
         if items.is_empty() {
@@ -294,40 +318,18 @@ impl App {
             nested.iter().map(|n| &n.offset_reads),
         );
         crate::fast::layers::invalidate::end_offset_reads();
-        let (entities, own_entities) = {
-            let access_log = self.entities.access_log.access_log.borrow();
-            let scratch = &mut log.scratch_entities;
-            scratch.clear();
-            scratch.extend_from_slice(&access_log[ranges.entities.clone()]);
-            sort_unique(scratch);
-            let entities = log.interned_entities.get(scratch);
-            scratch.clear();
-            outside(
-                &access_log,
-                &ranges.entities,
-                nested.iter().map(|n| &n.entities),
-                scratch,
-            );
-            sort_unique(scratch);
-            (entities, log.interned_entities.get(scratch))
-        };
-        let (globals, own_globals) = {
-            let globals_log = log.global_read_log.borrow();
-            let scratch = &mut log.scratch_globals;
-            scratch.clear();
-            scratch.extend_from_slice(&globals_log[ranges.globals.clone()]);
-            sort_unique(scratch);
-            let globals = log.interned_globals.get(scratch);
-            scratch.clear();
-            outside(
-                &globals_log,
-                &ranges.globals,
-                nested.iter().map(|n| &n.globals),
-                scratch,
-            );
-            sort_unique(scratch);
-            (globals, log.interned_globals.get(scratch))
-        };
+        let (entities, own_entities) = log.interned_entities.record(
+            &self.entities.access_log.access_log.borrow(),
+            &ranges.entities,
+            nested.iter().map(|n| &n.entities),
+            &mut log.scratch_entities,
+        );
+        let (globals, own_globals) = log.interned_globals.record(
+            &log.global_read_log.borrow(),
+            &ranges.globals,
+            nested.iter().map(|n| &n.globals),
+            &mut log.scratch_globals,
+        );
         let no_states = log
             .no_states
             .get_or_insert_with(|| Rc::from(Vec::new()))
@@ -335,8 +337,8 @@ impl App {
         let (states, own_states) = {
             let states_log = log.state_read_log.borrow();
             let states = dedup_states(&states_log[ranges.states.clone()], &no_states);
-            let own_states = if ranges.states.is_empty() {
-                no_states
+            let own_states = if ranges.states.is_empty() || nested.is_empty() {
+                states.clone()
             } else {
                 let mut own = Vec::new();
                 outside(
@@ -475,7 +477,7 @@ impl App {
         };
         self.entities.mark_access_boundary();
         self.entities
-            .extend_accessed_recorded(dependencies.entities.iter());
+            .extend_accessed_recorded(&dependencies.entities);
         self.entities.mark_access_boundary();
         if self.entities.is_recording() {
             self.dependencies
@@ -681,12 +683,6 @@ impl EntityAccessLog {
 }
 
 impl EntityMap {
-    /// Whether `entity_id` has not been released. A leased entity is alive,
-    /// though its slot is empty while it is leased.
-    pub(crate) fn is_alive(&self, entity_id: EntityId) -> bool {
-        self.ref_counts.read().counts.contains_key(entity_id)
-    }
-
     /// Marks where the access log stands as a boundary between stretches.
     pub(crate) fn mark_access_boundary(&mut self) {
         let log = &mut self.access_log;
@@ -701,18 +697,14 @@ impl EntityMap {
     /// Records entities accessed by a reused draw, as upstream's
     /// [`EntityMap::extend_accessed`] does, and adds them to the access log
     /// when a recording is open.
-    pub(crate) fn extend_accessed_recorded<'a>(
-        &mut self,
-        entities: impl IntoIterator<Item = &'a EntityId>,
-    ) {
-        let entities = entities.into_iter().copied();
-        if !self.is_recording() {
-            self.extend_accessed(entities);
-            return;
-        }
-        let entities: SmallVec<[EntityId; 16]> = entities.collect();
+    pub(crate) fn extend_accessed_recorded(&mut self, entities: &[EntityId]) {
         self.extend_accessed(entities.iter().copied());
-        self.access_log.access_log.borrow_mut().extend(entities);
+        if self.is_recording() {
+            self.access_log
+                .access_log
+                .borrow_mut()
+                .extend_from_slice(entities);
+        }
     }
 
     /// Whether any recording is open.
@@ -1164,8 +1156,19 @@ impl ListOffset {
 /// repeats. When one holds all of the other, which is the usual case — a
 /// view's paint reads what its prepaint read — it is shared, not copied.
 pub(crate) fn merge_sorted<T: Ord + Copy>(a: &Rc<[T]>, b: &Rc<[T]>) -> Rc<[T]> {
-    fn contains_all<T: Ord>(all: &[T], some: &[T]) -> bool {
-        let mut rest = all;
+    if b.is_empty() || Rc::ptr_eq(a, b) {
+        return a.clone();
+    }
+    if a.is_empty() {
+        return b.clone();
+    }
+    // Only the longer set can contain the shorter. Walk dense sets in
+    // lockstep; keep binary search for a few reads in a large subtree.
+    let (all, some) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let contains = if all.len() == some.len() {
+        all == some
+    } else if some.len() <= all.len() / 8 {
+        let mut rest = &all[..];
         some.iter().all(|item| match rest.binary_search(item) {
             Ok(index) => {
                 rest = &rest[index + 1..];
@@ -1173,12 +1176,15 @@ pub(crate) fn merge_sorted<T: Ord + Copy>(a: &Rc<[T]>, b: &Rc<[T]>) -> Rc<[T]> {
             }
             Err(_) => false,
         })
-    }
-    if b.is_empty() || Rc::ptr_eq(a, b) || contains_all(a, b) {
-        return a.clone();
-    }
-    if a.is_empty() || contains_all(b, a) {
-        return b.clone();
+    } else {
+        let mut rest = all.iter().peekable();
+        some.iter().all(|item| {
+            while rest.next_if(|candidate| *candidate < item).is_some() {}
+            rest.next() == Some(item)
+        })
+    };
+    if contains {
+        return all.clone();
     }
     let mut merged = Vec::with_capacity(a.len() + b.len());
     let (mut i, mut j) = (0, 0);
@@ -1280,19 +1286,21 @@ impl RenderDependencies {
     /// These dependencies without the entities that have been released,
     /// which cannot change any more.
     pub(crate) fn without_released_entities(mut self, cx: &App) -> Self {
+        // Check the whole set under one read lock, not once for each id.
+        // Leased entities are present here even while their value is out.
+        let refs = cx.entities.ref_counts.read();
         if self
             .entities
             .iter()
-            .all(|entity| cx.entities.is_alive(*entity))
+            .any(|id| !refs.counts.contains_key(*id))
         {
-            return self;
+            self.entities = self
+                .entities
+                .iter()
+                .copied()
+                .filter(|id| refs.counts.contains_key(*id))
+                .collect();
         }
-        self.entities = self
-            .entities
-            .iter()
-            .copied()
-            .filter(|entity| cx.entities.is_alive(*entity))
-            .collect();
         self
     }
 

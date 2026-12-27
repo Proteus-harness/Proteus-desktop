@@ -108,3 +108,16 @@ Base's object-free InlineFlow is the first external caller. Its integration
 tests exercise actual Taffy retention, width revisits, current paint ownership,
 resource/typography changes, and native-object fallback. This API does not make
 arbitrary measurement callbacks side-effect-free or safe to retain.
+
+# Retained dependencies while scrolling
+
+An unnested recording shares the same sorted reads for the whole subtree
+and the view itself. Replayed reads still belong to the nested subtree.
+Replay copies the existing slice into the log without a temporary vector.
+When a splice adds dependencies, pruning checks all entity IDs under one
+read lock; a leased entity still counts as live.
+
+`merge_sorted` checks only the possible superset. It compares equal-length
+sets directly, scans dense subsets in order and keeps binary search for
+sparse reads. `fast::tests::dependencies` checks the union and allocation
+identity, invalidation through replay and pruning across a lease.

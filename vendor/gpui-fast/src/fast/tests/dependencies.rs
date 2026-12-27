@@ -151,3 +151,94 @@ fn rendering_sibling_parts_keeps_reads_and_only_real_updates_invalidate_them() {
         assert!(cx.dependencies_changed(&fresh, false));
     });
 }
+
+#[test]
+fn dependency_unions_are_sorted_unique_and_keep_the_superset_allocation() {
+    let set = |mask: u32| -> Rc<[u32]> { (0..7).filter(|i| mask & (1 << i) != 0).collect() };
+    for left in 0..128 {
+        for right in 0..128 {
+            let (a, b) = (set(left), set(right));
+            let union = merge_sorted(&a, &b);
+            assert_eq!(union, set(left | right));
+            if left | right == left {
+                assert!(Rc::ptr_eq(&union, &a));
+            } else if left | right == right {
+                assert!(Rc::ptr_eq(&union, &b));
+            }
+        }
+    }
+
+    // Sparse reads, including a miss after a shared prefix.
+    let dense: Rc<[u32]> = (0..128).collect();
+    let hits = Rc::from([0, 64, 127]);
+    assert!(Rc::ptr_eq(&merge_sorted(&hits, &dense), &dense));
+    let misses = Rc::from([0, 64, 128]);
+    assert!(merge_sorted(&dense, &misses).iter().copied().eq(0..129));
+}
+
+#[test]
+fn replayed_leaf_reads_invalidate_the_subtree_but_are_not_its_own_reads() {
+    use crate::fast::dependencies::{StateVersion, note_global_read, note_state_read};
+    use crate::{AppContext as _, TestAppContext};
+    use std::any::TypeId;
+
+    TestAppContext::single().update(|cx| {
+        let owner = cx.new(|_| ());
+        let rows: Vec<_> = (0..32).map(|i| cx.new(|_| i)).collect();
+        let state = StateVersion::default();
+        let recording = cx.begin_recording_dependencies();
+        for row in rows.iter().rev() {
+            row.read(cx);
+            note_global_read(cx, TypeId::of::<u32>());
+            note_state_read(cx, &state);
+        }
+        let leaf = cx.finish_recording_dependencies(recording);
+        assert!(Rc::ptr_eq(&leaf.all.entities, &leaf.own.entities));
+        assert!(Rc::ptr_eq(&leaf.all.globals, &leaf.own.globals));
+        assert!(Rc::ptr_eq(&leaf.all.states, &leaf.own.states));
+
+        let recording = cx.begin_recording_dependencies();
+        owner.read(cx);
+        cx.replay_dependencies(&leaf.all);
+        note_global_read(cx, TypeId::of::<bool>());
+        let parent = cx.finish_recording_dependencies(recording);
+        assert_eq!(parent.all.entities.len(), rows.len() + 1);
+        assert_eq!(&*parent.own.entities, &[owner.entity_id()]);
+        assert_eq!(parent.all.globals.len(), 2);
+        assert_eq!(&*parent.own.globals, &[TypeId::of::<bool>()]);
+        assert!(parent.own.states.is_empty());
+        assert!(!cx.dependencies_changed(&parent.all, false));
+        state.bump();
+        assert!(cx.dependencies_changed(&parent.all, false));
+        assert!(!cx.dependencies_changed(&parent.own, false));
+    });
+}
+
+#[test]
+fn pruning_drops_released_entities_but_keeps_the_leased_owner() {
+    use crate::{AppContext as _, TestAppContext};
+
+    let app = TestAppContext::single();
+    let (owner, reads) = app.update(|cx| {
+        let owner = cx.new(|_| ());
+        let transient = cx.new(|_| ());
+        let recording = cx.begin_recording_dependencies();
+        owner.read(cx);
+        transient.read(cx);
+        let reads = cx.finish_recording_dependencies(recording).all;
+        assert_eq!(reads.entities.len(), 2);
+        assert!(
+            reads
+                .clone()
+                .without_released_entities(cx)
+                .shares_entities_with(&reads)
+        );
+        (owner, reads)
+    });
+    app.update(|cx| {
+        owner.update(cx, |_, cx| {
+            let live = reads.without_released_entities(cx);
+            assert_eq!(&*live.entities, &[owner.entity_id()]);
+        });
+    });
+}
