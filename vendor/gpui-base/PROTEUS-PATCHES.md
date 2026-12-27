@@ -304,3 +304,20 @@ can decline any query. The WGPU probe keeps at most 1,024 words of up to
 glyphs for display or changes the handling of styled runs and inlays.
 See the `word_widths` tests in `gpui-fast-wgpu` and the large paste scenario
 in `docs/cpu-profiling.md`.
+
+## Appending to one long line
+
+`TextWrapper` recomputes every break for the edited logical line. For a plain
+soft-wrapped line of at least 4 KiB, the Fast backend can keep exact substring
+widths across a single append. This applies to both `update` and a one-edit
+`update_batch` (the normal keystroke path in the chat). Even a combining
+mark at the end goes through the full break search; no old row ranges or
+per-word shaping caches are carried forward.
+
+The existing width cache keeps its FIFO limits of 32,768 entries and 4 MiB
+of text. Deleting or replacing text, inserting a line break, changing the
+font or tab size, and multi-edit batches discard the old measurements. The
+font database revision is checked on each pass, including width changes.
+Test `appending_preserves_measured_prefixes_but_replacing_releases_them`
+against a fresh layout. For native timing use the single-line case in
+`docs/cpu-profiling.md` and compare both copied bytes and selection bounds.

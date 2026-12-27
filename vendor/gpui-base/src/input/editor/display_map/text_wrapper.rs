@@ -409,7 +409,7 @@ impl<'a> GraphemeEnds<'a> {
 /// What a rewrap keeps from the previous wrap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reuse {
-    /// The text, font, tab stops or inline metrics changed, so every line is remeasured.
+    /// Discard widths on replacement, font or tab-stop changes and ordinary edits.
     Nothing,
     /// The font and tab stops are unchanged, so measurements are kept.
     Measurements,
@@ -971,7 +971,33 @@ impl TextWrapper {
         new_text_len: usize,
         cx: &mut App,
     ) {
-        self.update_wrapped(changed_text, range, new_text_len, Reuse::Nothing, cx);
+        let reuse = self.edit_reuse(changed_text, range, new_text_len);
+        self.update_wrapped(changed_text, range, new_text_len, reuse, cx);
+    }
+
+    // A single long line may span thousands of visual rows. An append can't
+    // remove any old text, so reuse *exact* substring widths, but run the
+    // full break search again (even an append can change the last grapheme).
+    fn edit_reuse(&self, after: &Rope, range: &Range<usize>, inserted: usize) -> Reuse {
+        // Short fields already fit a small number of rows. Don't lengthen
+        // the lifetime of their measurements or those of multi-line pastes.
+        const MIN_APPEND_BYTES: usize = 4 * 1024;
+        if cfg!(feature = "gpui-fast")
+            && range.start >= MIN_APPEND_BYTES
+            && inserted > 0
+            && range.start == range.end
+            && range.start == self.text.len()
+            && after.len().checked_sub(inserted) == Some(range.start)
+            && self.lines_count() == 1
+            && after.lines_len() == 1
+            && self.wrap_width.is_some()
+            && self.inline_metrics.is_empty()
+            && self.font_spans.is_empty()
+        {
+            Reuse::Measurements
+        } else {
+            Reuse::Nothing
+        }
     }
 
     /// Update the text wrapper for a sorted, disjoint batch of `(pre_edit_range, inserted_len)`
@@ -1018,7 +1044,12 @@ impl TextWrapper {
             }
         }
 
-        self.with_wrap_line(Reuse::Nothing, cx, |this, wrap_line| {
+        // A multi-line input routes even a single keystroke through this path.
+        let reuse = match edits {
+            [(range, inserted)] => self.edit_reuse(changed_text, range, *inserted),
+            _ => Reuse::Nothing,
+        };
+        self.with_wrap_line(reuse, cx, |this, wrap_line| {
             this.splice_row_ranges(changed_text, &row_splices, wrap_line);
         });
     }
@@ -1061,9 +1092,7 @@ impl TextWrapper {
         let metrics = self.inline_metrics.clone();
         let spans = self.font_spans.clone();
         let measurements = self.width_measurements.clone();
-        if reuse == Reuse::Nothing {
-            measurements.borrow_mut().clear();
-        }
+        measurements.borrow_mut().begin_pass(reuse, cx);
         let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
         let font = self.font.clone();
         let font_size = self.font_size;
