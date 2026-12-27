@@ -19,3 +19,9 @@ highlight and keyboard cursor, matching the client's picker rows. It preserves
 the renderable token (including gradients) and keeps a committed option's
 selection separate from that cursor.
 The GPUI Fast backend is selected through the upstream `gpui-fast` feature.
+
+The compatibility `TextView` keeps the optional component style in a `Box`.
+A view using the theme no longer moves four unused `StyleRefinement`s through
+its builders. Layout borrows the box and clones only the style value, not the
+box. The size check in `text/compat.rs` covers the combined component and
+Base view, not the public style type.

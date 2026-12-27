@@ -298,9 +298,10 @@ pub struct TextView {
     text: Option<SharedString>,
     pub(crate) state: Option<Entity<TextViewState>>,
     text_view_style: Option<TextViewStyle>,
-    inline_code_style: Option<StyleRefinement>,
-    list_style: Option<StyleRefinement>,
-    blockquote_style: Option<StyleRefinement>,
+    // Overrides are rare and immutable across layout clones.
+    inline_code_style: Option<Rc<StyleRefinement>>,
+    list_style: Option<Rc<StyleRefinement>>,
+    blockquote_style: Option<Rc<StyleRefinement>>,
     style: StyleRefinement,
     selectable: bool,
     selection_format: SelectionFormat,
@@ -474,7 +475,7 @@ impl TextView {
     /// over the resolved style. See [`TextViewStyle::with_inline_code_style`]
     /// for the supported properties. Unspecified properties are inherited.
     pub fn inline_code_style(mut self, style: StyleRefinement) -> Self {
-        self.inline_code_style = Some(super::style::normalize_inline_code_style(style));
+        self.inline_code_style = Some(Rc::new(super::style::normalize_inline_code_style(style)));
         self
     }
 
@@ -482,7 +483,7 @@ impl TextView {
     /// [`TextViewStyle::with_list_style`] for where it applies.
     /// Unspecified properties are inherited.
     pub fn list_style(mut self, style: StyleRefinement) -> Self {
-        self.list_style = Some(style);
+        self.list_style = Some(Rc::new(style));
         self
     }
 
@@ -490,7 +491,7 @@ impl TextView {
     /// [`TextViewStyle::with_blockquote_style`] for where it applies.
     /// Unspecified properties are inherited.
     pub fn blockquote_style(mut self, style: StyleRefinement) -> Self {
-        self.blockquote_style = Some(style);
+        self.blockquote_style = Some(Rc::new(style));
         self
     }
 

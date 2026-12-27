@@ -42,7 +42,8 @@ pub struct TextView {
     // Capture the renderer only when a rich view is constructed. A plain `Text`
     // render can then link without the rich view's element implementation.
     erase_element: fn(TextView) -> AnyElement,
-    text_style: Option<TextViewStyle>,
+    // An unstyled view should not carry four inline style refinements.
+    text_style: Option<Box<TextViewStyle>>,
     motion: Option<TextViewMotion>,
     /// `None` leaves the state's own policy alone; `Some(false)` turns a
     /// fade off that an earlier frame turned on.
@@ -103,7 +104,7 @@ impl TextView {
     }
     /// Sets the style, folded onto the one derived from the active theme.
     pub fn style(mut self, style: TextViewStyle) -> Self {
-        self.text_style = Some(style);
+        self.text_style = Some(Box::new(style));
         self
     }
     /// Sets whether the text can be selected with the mouse.
@@ -322,7 +323,7 @@ impl Element for TextView {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut inner = self.inner.clone();
-        if let Some(style) = self.text_style.clone() {
+        if let Some(style) = self.text_style.as_deref() {
             // `request_layout` runs every frame, so this asks whether the
             // caller ever replaced the theme -- a pointer comparison against
             // the shared default -- rather than comparing two whole themes
@@ -338,7 +339,7 @@ impl Element for TextView {
             }
             inner = inner.style(resolve_component_style(
                 crate::ActiveTheme::theme(cx),
-                style,
+                style.clone(),
             ));
         }
         let motion = self.motion.clone().or_else(|| {
@@ -567,6 +568,12 @@ mod tests {
     use gpui::{
         Context, IntoElement, ParentElement as _, Render, TestAppContext, VisualTestContext, div,
     };
+
+    #[test]
+    fn text_view_does_not_inline_optional_style_bundles() {
+        // A view is moved by each builder, then into the element arena.
+        assert!(size_of::<super::TextView>() < 2048);
+    }
 
     struct StatelessMarkdown {
         renders: Arc<AtomicUsize>,

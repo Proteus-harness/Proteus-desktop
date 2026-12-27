@@ -25,17 +25,10 @@ pub struct TextViewStyle {
     border: Hsla,
     paragraph_gap: Rems,
     heading: Arc<dyn Fn(u8) -> StyleRefinement + Send + Sync + 'static>,
-    code_block: StyleRefinement,
-    table: StyleRefinement,
-    table_head: StyleRefinement,
-    table_cell: StyleRefinement,
     inline_code: HighlightStyle,
     /// Explicit inline code refinements, applied after theme and surface colors.
     inline_code_style: Option<Arc<StyleRefinement>>,
-    /// Explicit list marker refinements, applied after theme and surface colors.
-    list_style: StyleRefinement,
-    /// Explicit blockquote refinements, applied after theme and surface colors.
-    blockquote_style: StyleRefinement,
+    blocks: Arc<BlockRefinements>,
     /// Refinements of custom block containers, by plugin node name.
     block_styles: Arc<HashMap<SharedString, StyleRefinement>>,
     /// The table body background, or the theme surface when `None`. Only
@@ -50,6 +43,20 @@ pub struct TextViewStyle {
     strong: HighlightStyle,
 }
 
+// The six block refinements are large. Share them across views that only
+// adjust colors or inline code, and detach on the first block override.
+#[derive(Clone, Default, PartialEq)]
+struct BlockRefinements {
+    code_block: StyleRefinement,
+    table: StyleRefinement,
+    table_head: StyleRefinement,
+    table_cell: StyleRefinement,
+    list_style: StyleRefinement,
+    blockquote_style: StyleRefinement,
+}
+
+static DEFAULT_BLOCKS: LazyLock<Arc<BlockRefinements>> = LazyLock::new(Arc::default);
+
 impl PartialEq for TextViewStyle {
     fn eq(&self, other: &Self) -> bool {
         self.paragraph_gap == other.paragraph_gap
@@ -62,14 +69,9 @@ impl PartialEq for TextViewStyle {
             && self.border == other.border
             && (Arc::ptr_eq(&self.heading, &other.heading)
                 || (1..=6).all(|level| (self.heading)(level) == (other.heading)(level)))
-            && self.code_block == other.code_block
-            && self.table == other.table
-            && self.table_head == other.table_head
-            && self.table_cell == other.table_cell
             && self.inline_code == other.inline_code
             && self.inline_code_style == other.inline_code_style
-            && self.list_style == other.list_style
-            && self.blockquote_style == other.blockquote_style
+            && (Arc::ptr_eq(&self.blocks, &other.blocks) || self.blocks == other.blocks)
             && self.block_styles == other.block_styles
             && self.table_background == other.table_background
             && self.table_row_hover == other.table_row_hover
@@ -109,17 +111,12 @@ impl TextViewStyle {
             border: colors.border,
             paragraph_gap: rems(0.75),
             heading: Arc::new(|_| StyleRefinement::default()),
-            code_block: StyleRefinement::default(),
-            table: StyleRefinement::default(),
-            table_head: StyleRefinement::default(),
-            table_cell: StyleRefinement::default(),
             inline_code: HighlightStyle {
                 background_color: Some(colors.accent),
                 ..Default::default()
             },
             inline_code_style: None,
-            list_style: StyleRefinement::default(),
-            blockquote_style: StyleRefinement::default(),
+            blocks: Arc::clone(&DEFAULT_BLOCKS),
             block_styles: Arc::default(),
             table_background: None,
             table_row_hover: None,
@@ -217,7 +214,7 @@ impl TextViewStyle {
     /// wheel keeps scrolling the view around it. A block whose code fits does
     /// not scroll at all.
     pub fn with_code_block(mut self, style: StyleRefinement) -> Self {
-        self.code_block = style;
+        Arc::make_mut(&mut self.blocks).code_block = style;
         self
     }
 
@@ -256,7 +253,7 @@ impl TextViewStyle {
     /// link color. Unspecified properties keep the existing defaults, and
     /// explicit refinements also take precedence on inverted surfaces.
     pub fn with_list_style(mut self, style: StyleRefinement) -> Self {
-        self.list_style = style;
+        Arc::make_mut(&mut self.blocks).list_style = style;
         self
     }
 
@@ -270,7 +267,7 @@ impl TextViewStyle {
     /// heading and table font sizes. Unspecified properties keep the existing
     /// defaults, and explicit refinements also take precedence on inverted surfaces.
     pub fn with_blockquote_style(mut self, style: StyleRefinement) -> Self {
-        self.blockquote_style = style;
+        Arc::make_mut(&mut self.blocks).blockquote_style = style;
         self
     }
 
@@ -301,14 +298,14 @@ impl TextViewStyle {
     /// text) down to a per-column floor when the frame is narrower, and below
     /// that the table scrolls horizontally instead of squeezing further.
     pub fn with_table(mut self, style: StyleRefinement) -> Self {
-        self.table = style;
+        Arc::make_mut(&mut self.blocks).table = style;
         self
     }
 
     /// Sets the style refinement for the header row (the first row) of a
     /// table, applied on top of the header background and foreground.
     pub fn with_table_head(mut self, style: StyleRefinement) -> Self {
-        self.table_head = style;
+        Arc::make_mut(&mut self.blocks).table_head = style;
         self
     }
 
@@ -318,7 +315,7 @@ impl TextViewStyle {
     /// a single line — columns then never shrink and the table scrolls as soon
     /// as the content is wider than the frame.
     pub fn with_table_cell(mut self, style: StyleRefinement) -> Self {
-        self.table_cell = style;
+        Arc::make_mut(&mut self.blocks).table_cell = style;
         self
     }
 
@@ -390,22 +387,22 @@ impl TextViewStyle {
 
     /// The style refinement for code blocks.
     pub fn code_block(&self) -> &StyleRefinement {
-        &self.code_block
+        &self.blocks.code_block
     }
 
     /// The style refinement for the table container.
     pub fn table(&self) -> &StyleRefinement {
-        &self.table
+        &self.blocks.table
     }
 
     /// The style refinement for table header rows.
     pub fn table_head(&self) -> &StyleRefinement {
-        &self.table_head
+        &self.blocks.table_head
     }
 
     /// The style refinement for table cells.
     pub fn table_cell(&self) -> &StyleRefinement {
-        &self.table_cell
+        &self.blocks.table_cell
     }
 
     /// The background of a hovered table body row, if rows highlight on hover.
@@ -458,12 +455,12 @@ impl TextViewStyle {
 
     /// Explicit list marker refinements.
     pub fn list_style(&self) -> &StyleRefinement {
-        &self.list_style
+        &self.blocks.list_style
     }
 
     /// Explicit blockquote refinements.
     pub fn blockquote_style(&self) -> &StyleRefinement {
-        &self.blockquote_style
+        &self.blocks.blockquote_style
     }
 
     /// The refinement of custom blocks named `name`, if one was set with
@@ -507,7 +504,7 @@ impl TextViewStyle {
         }
 
         let code_background = color.opacity(0.12);
-        let mut table_head = self.table_head.clone();
+        let mut table_head = self.table_head().clone();
         table_head.background = Some(code_background.into());
         table_head.text.color = Some(color);
         let mut style = style
@@ -579,6 +576,23 @@ mod tests {
     use gpui::{Styled as _, px};
 
     use super::*;
+
+    #[test]
+    fn block_refinements_are_shared_until_overridden_and_compared_by_value() {
+        let base = TextViewStyle::default().with_table_cell(StyleRefinement::default().px(px(8.)));
+        let inline = base
+            .clone()
+            .with_inline_code_style(StyleRefinement::default().bg(gpui::red()));
+        assert!(Arc::ptr_eq(&base.blocks, &inline.blocks));
+        let changed = base
+            .clone()
+            .with_list_style(StyleRefinement::default().text_color(gpui::blue()));
+        assert!(!Arc::ptr_eq(&base.blocks, &changed.blocks));
+        assert!(base != changed);
+        assert_eq!(base.list_style().text.color, None);
+        assert_eq!(changed.table_cell(), base.table_cell());
+        assert!(base == changed.with_list_style(StyleRefinement::default()));
+    }
 
     #[test]
     fn equal_refinements_keep_the_resolved_owner_and_inherit_unspecified_fields() {

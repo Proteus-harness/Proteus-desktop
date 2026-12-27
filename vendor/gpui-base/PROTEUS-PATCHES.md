@@ -259,3 +259,11 @@ document or a changed width remains synchronous.
 Button stores a semantic override only for each configured state. Repeated
 calls refine the same layer; the instance → selected → disabled order stays
 unchanged. Rows using only instance styles have no semantic allocation.
+
+`TextViewStyle` shares its six block refinements across theme and inline
+style clones. The first override on a shared bundle detaches it via
+`Arc::make_mut`. Independently constructed bundles still compare by value.
+`TextView` keeps explicit inline-code, marker and blockquote refinements
+behind `Rc` on the UI thread so layout clones can reuse them. Unset overrides
+require no allocation. Keep the clone-isolation and value-equality test in
+`text/style.rs` when rebasing.
