@@ -110,7 +110,7 @@ impl UndoManager {
         self.pending_intent = Some(intent);
     }
 
-    pub(super) fn record_transaction(&mut self, change: Change, intent: EditIntent) -> bool {
+    pub(super) fn record_transaction(&mut self, mut change: Change, intent: EditIntent) -> bool {
         if self.is_ignoring() {
             return false;
         }
@@ -122,11 +122,29 @@ impl UndoManager {
             return false;
         }
 
+        // Paste followed by clear: keep both edits, but retain the bytes only
+        // once. Matching coordinates alone do not establish equal contents.
+        if change.is_large_deletion()
+            && let Some(previous) = self.last_change()
+            && previous.old_text.is_empty()
+            && previous.new_range == change.old_range
+            && previous.new_text == change.old_text
+        {
+            change.old_text = previous.new_text.clone();
+        }
+
         match self.pending.as_mut() {
             Some(pending) => pending.changes.push(change),
             None => self.push_batch(vec![change], intent),
         }
         true
+    }
+
+    fn last_change(&self) -> Option<&Change> {
+        self.pending
+            .as_ref()
+            .and_then(|pending| pending.changes.last())
+            .or_else(|| self.undo_transactions.last()?.changes.last())
     }
 
     /// Open a transaction whose changes commit as one atomic undo entry.
@@ -255,9 +273,10 @@ impl UndoManager {
                 && let [change] = changes.as_slice()
                 && let Some(last) = previous.changes.last_mut()
             {
-                last.new_text
-                    .truncate(change.old_range.start - last.new_range.start);
-                last.new_text.push_str(&change.new_text);
+                last.new_text.replace_suffix(
+                    change.old_range.start - last.new_range.start,
+                    &change.new_text,
+                );
                 last.new_range.end = change.new_range.end;
                 return;
             }
@@ -537,6 +556,67 @@ mod tests {
     fn typing_change(offset: usize, text: &str) -> Change {
         let end = offset + text.len();
         Change::new(offset..offset, "", offset..end, text)
+    }
+
+    #[test]
+    fn large_paste_and_clear_share_the_buffer_but_replay_as_two_steps() {
+        let mut manager = UndoManager::new();
+        let text = "界🦀\r\n".repeat(1024);
+        let paste = typing_change(0, &text);
+        let bytes = paste.new_text.as_ptr();
+        manager.record_transaction(paste, EditIntent::Atomic);
+        manager.record_transaction(
+            Change::new(0..text.len(), text.as_str(), 0..0, ""),
+            EditIntent::Atomic,
+        );
+
+        let mut document = String::new();
+        for (undo, expected) in [
+            (true, text.as_str()),
+            (true, ""),
+            (false, text.as_str()),
+            (false, ""),
+        ] {
+            let replay = if undo { manager.undo() } else { manager.redo() }.unwrap();
+            assert_eq!(replay.changes.len(), 1);
+            let change = &replay.changes[0];
+            let (range, from, to): (std::ops::Range<usize>, &str, &str) = if undo {
+                (change.new_range.into(), &change.new_text, &change.old_text)
+            } else {
+                (change.old_range.into(), &change.old_text, &change.new_text)
+            };
+            let payload = if from.is_empty() { to } else { from };
+            assert_eq!(payload.as_ptr(), bytes);
+            assert_eq!(&document[range.clone()], from);
+            document.replace_range(range, to);
+            assert_eq!(document, expected);
+        }
+    }
+
+    #[test]
+    fn deletion_keeps_its_own_buffer_on_content_range_or_adjacency_mismatch() {
+        let pasted = "a".repeat(4096);
+        for (start, removed, intervening_edit) in [
+            (0, "b".repeat(pasted.len()), false),
+            (pasted.len(), pasted.clone(), false),
+            (0, pasted.clone(), true),
+        ] {
+            let mut manager = UndoManager::new();
+            manager.record_transaction(typing_change(0, &pasted), EditIntent::Atomic);
+            manager.begin_transaction();
+            if intervening_edit {
+                manager.record_transaction(typing_change(pasted.len(), "!"), EditIntent::Atomic);
+            }
+            let bytes = removed.as_ptr();
+            manager.record_transaction(
+                Change::new(start..start + removed.len(), removed, start..start, ""),
+                EditIntent::Atomic,
+            );
+            manager.commit_transaction();
+
+            let replay = manager.undo().unwrap();
+            assert_eq!(replay.changes[0].old_text.as_ptr(), bytes);
+        }
     }
 
     #[test]

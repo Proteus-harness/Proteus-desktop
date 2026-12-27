@@ -283,3 +283,14 @@ uses `layout_line_for_measurement`. Widths already have a bounded cache;
 keeping each shaped prefix too made peak memory scale with all those glyphs.
 Styled probes, inline objects and the non-Fast backend retain their normal
 layout paths. Compare the **peak during** a large paste, not only idle RAM.
+
+## Large undo payloads
+
+`ChangeText` moves edits of at least 1 KiB into `Arc<String>` so replay
+can borrow their bytes through a shared handle. Smaller edits keep their
+owned strings. Typing can cross the threshold and later rewrite a suffix;
+copy-on-write keeps existing snapshots intact. When an insertion is followed
+immediately by a deletion of the same range and bytes, both changes share
+one buffer. This does not merge the transactions or lower the undo limit.
+Test the paste → clear → undo twice → redo twice sequence, as well as
+mismatched ranges, differing text and intervening changes.
