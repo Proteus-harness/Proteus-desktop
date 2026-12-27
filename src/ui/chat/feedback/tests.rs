@@ -74,6 +74,29 @@ fn old_and_repeated_queue_snapshots_do_not_acknowledge_another_send() {
 }
 
 #[test]
+fn steering_hides_only_the_delivered_id_until_the_queue_catches_up() {
+    let mut feedback = Feedback::default();
+    let one = AppQueuedUserMessage::new(new_message_id(), "same");
+    let two = AppQueuedUserMessage::new(new_message_id(), "same");
+    let old = [one.clone(), two.clone()];
+    feedback.queued(&old);
+    feedback.delivered(one.message_id, &old);
+    feedback.queued(&old);
+    assert!(!feedback.queue_visible(&one));
+    assert!(feedback.queue_visible(&two));
+    feedback.queued(std::slice::from_ref(&two));
+    assert!(feedback.delivered.is_empty());
+
+    // Delivery without an intermediate queue snapshot also retires a
+    // matching HTTP receipt. Do not accumulate IDs for the whole chat.
+    feedback.begin("send".into(), "same".into(), &[], &[]);
+    feedback.complete("send", true, Some(two.message_id));
+    feedback.delivered(two.message_id, &[]);
+    assert!(feedback.latest_receipt().is_none());
+    assert!(feedback.delivered.is_empty());
+}
+
+#[test]
 fn reconnect_uses_run_or_queued_message_identity() {
     let mut feedback = Feedback::default();
     feedback.begin("one".into(), "same".into(), &[], &[]);

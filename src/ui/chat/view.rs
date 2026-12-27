@@ -80,13 +80,17 @@ impl Render for Chat {
             .pending
             .as_ref()
             .filter(|p| live && !p.queued_user_messages.is_empty())
-            .map(|p| {
-                (
-                    p.stream_id.clone(),
-                    p.seq,
-                    self.session.connected,
-                    self.queue_busy,
-                )
+            .and_then(|p| {
+                let count = self.session.visible_queue().count();
+                (count != 0).then(|| {
+                    (
+                        p.stream_id.clone(),
+                        p.seq,
+                        count,
+                        self.session.connected,
+                        self.queue_busy,
+                    )
+                })
             });
         let thinking = activity.is_some() && activity_head.is_none() && !already_shown;
         // Streaming, TurnFinished, and the settled snapshot can be painted
@@ -95,9 +99,13 @@ impl Render for Chat {
         // inside the header, not in the footer that normally fills this line.
         let reserve_stamp = !thinking
             && live
-            && self.session.running()
             && last_visible.is_some_and(|row| {
                 let entry = &self.display_transcript().entries()[row];
+                if !self.session.running() {
+                    // Esc may settle execution before the final snapshot. A
+                    // partial reply cannot show a stamp yet (stamp::turn_end).
+                    return entry.streaming && self.history.at_live_tail(&self.session.transcript);
+                }
                 tail_chain.is_some()
                     || already_shown
                     || entry.role == crate::transcript::Role::Assistant
@@ -403,13 +411,8 @@ impl Chat {
             return Empty.into_any_element();
         }
         let receipt = self.session.feedback.latest_receipt();
-        let queue = self
-            .session
-            .pending
-            .as_ref()
-            .map(|p| p.queued_user_messages.as_slice())
-            .unwrap_or_default();
-        if receipt.is_none() && !thinking && !reserve_stamp && queue.is_empty() {
+        let mut queue = self.session.visible_queue().peekable();
+        if receipt.is_none() && !thinking && !reserve_stamp && queue.peek().is_none() {
             return Empty.into_any_element();
         }
         let theme = cx.theme();
@@ -435,15 +438,12 @@ impl Chat {
                         )
                     })
                     .children(
-                        queue
-                            .iter()
-                            .map(|message| super::composer::queued_bubble(message, self, cx)),
+                        queue.map(|message| super::composer::queued_bubble(message, self, cx)),
                     )
                     .children(receipt.map(|send| {
                         v_flex()
                             .id(SharedString::from(format!("sending-{}", send.id)))
                             .pt_4()
-                            .pb_5()
                             .w_full()
                             .items_end()
                             .gap_0p5()
@@ -455,6 +455,8 @@ impl Chat {
                                     cx,
                                 ))
                             })
+                            // Same height *and gap* as queue actions and user_footer.
+                            .child(div().h_5())
                     })),
             )
             .into_any_element()
@@ -597,6 +599,57 @@ mod tests {
         }
         visual.run_until_parked();
         assert_eq!(notifications.get(), 0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn canceled_reply_reserves_stamp_until_final_snapshot() {
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let visual = app.add_empty_window();
+        visual.update(|window, cx| {
+            let mut session = crate::ui::chat::Session::new("/synthetic/esc".into());
+            session.connected = true;
+            session.execution.last = Some(AppRun {
+                run_id: "interrupted".into(),
+                options: Default::default(),
+                status: AppRunStatus::Canceled,
+                error: None,
+            });
+            let chat = cx.new(|cx| {
+                Chat::base(
+                    None,
+                    WeakEntity::new_invalid(),
+                    session,
+                    Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                )
+            });
+            chat.update(cx, |chat, cx| {
+                for streaming in [true, false] {
+                    let change = chat.session.transcript.reset(vec![AppTranscriptMessage {
+                        timestamp_ms: Some(1000),
+                        message_id: Some(uuid::Uuid::nil()),
+                        phase: None,
+                        role: "assistant".into(),
+                        text: "Partial reply".into(),
+                        images: vec![],
+                        subagent: None,
+                        turn_metrics: None,
+                        streaming,
+                        tool: None,
+                    }]);
+                    chat.apply_change(change, cx);
+                    let _ = chat.render(window, cx);
+                    let footer = &chat.thread_view.read(cx).footer;
+                    assert!(!footer.thinking);
+                    assert_eq!(footer.reserve_stamp, streaming);
+                }
+            });
+        });
     }
 
     #[::core::prelude::v1::test]

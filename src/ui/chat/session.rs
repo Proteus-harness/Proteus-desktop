@@ -8,8 +8,8 @@ use proteus_client_common::pending::PendingCursor;
 use proteus_client_common::sync::{PreviousSnapshot, SessionCursor};
 use proteus_contracts::app_protocol::config::ConfigSummary;
 use proteus_contracts::app_protocol::{
-    AppExecutionState, AppPendingRequests, AppRun, AppRunStatus, AppServerEvent,
-    AppSessionSnapshot, AppTranscriptCursor, AppTranscriptMessage,
+    AppExecutionState, AppPendingRequests, AppQueuedUserMessage, AppRun, AppRunStatus,
+    AppServerEvent, AppSessionSnapshot, AppTranscriptCursor, AppTranscriptMessage,
 };
 use proteus_contracts::contracts::UserInputRequest;
 use proteus_contracts::domain::{Event, EventEnvelope, SessionId, ThreadId};
@@ -113,6 +113,14 @@ impl Session {
         self.external
             .as_ref()
             .map_or_else(|| self.execution.active.is_some(), |state| state.running())
+    }
+
+    /// Keep the server snapshot intact for extensions and queue commands.
+    pub(super) fn visible_queue(&self) -> impl Iterator<Item = &AppQueuedUserMessage> {
+        self.pending
+            .iter()
+            .flat_map(|p| &p.queued_user_messages)
+            .filter(|item| self.feedback.queue_visible(item))
     }
 
     pub(super) fn stopping_run(&self) -> Option<&AppRun> {

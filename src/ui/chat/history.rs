@@ -835,7 +835,7 @@ impl Chat {
     pub(super) fn show_sent_message(&mut self, cx: &mut Context<Self>) {
         self.show_live_history(cx);
         self.scroller
-            .update(cx, |state, cx| state.scroll_to_end_immediately(cx));
+            .update(cx, |state, cx| state.reveal_sent_message(cx));
     }
 
     fn show_live_history(&mut self, cx: &mut Context<Self>) {

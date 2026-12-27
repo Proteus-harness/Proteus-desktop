@@ -107,6 +107,7 @@ pub(super) struct ChatScroller {
     height_requests: Option<Vec<HeightCacheKey>>,
     footer: FooterState,
     footer_height: Pixels,
+    queue_handoff: Option<(Pixels, Task<()>)>,
     reading_gap: Pixels,
     footer_viewport: Bounds<Pixels>,
     show_jump: bool,
@@ -235,6 +236,7 @@ impl ChatScroller {
             height_requests: None,
             footer: FooterState::default(),
             footer_height: px(0.),
+            queue_handoff: None,
             reading_gap: px(0.),
             footer_viewport: Bounds::default(),
             show_jump: false,
@@ -411,6 +413,9 @@ impl ChatScroller {
         // the top, and with rows above still unmeasured the glide would crawl
         // through the whole history.
         let whole = range.start == 0 && range.end == total;
+        if whole || (range.end == total && count > 0) {
+            self.finish_queue_handoff();
+        }
         if whole {
             self.hold = None;
             self.clear_tail();
@@ -1008,6 +1013,16 @@ impl ChatScroller {
         cx.notify();
     }
 
+    /// A reader already at the end can glide by the height of the new
+    /// bubble. Sending from older history still jumps straight to live.
+    pub(super) fn reveal_sent_message(&mut self, cx: &mut Context<Self>) {
+        if self.following && self.autoscroll && !self.archived {
+            self.scroll_to_end(cx);
+        } else {
+            self.scroll_to_end_immediately(cx);
+        }
+    }
+
     pub(super) fn scroll_to_end_immediately(&mut self, cx: &mut Context<Self>) {
         self.scroll_to_end(cx);
         self.list.scroll_to_end();
@@ -1385,7 +1400,7 @@ impl ChatScroller {
         let changed = self.measure_footer(bounds.size.height);
         let needed = (self.footer_viewport.bottom() - bounds.top() - EDGE * 2.)
             .max(px(0.))
-            .min(self.tail.height());
+            .min(self.footer_min_height());
         self.scrollbar
             .set_footer_height((self.footer_height + self.reading_gap).max(needed));
         changed
@@ -1588,7 +1603,7 @@ impl RenderOnce for ChatList {
                 // keep_end runs immediately before native list prepaint.
                 // Read its reservation now, not from a render-time snapshot
                 // made before a growing viewport could reserve any room.
-                let tail_height = measured_footer.read(cx).tail.height();
+                let tail_height = measured_footer.read(cx).footer_min_height();
                 let measured = measured_footer.clone();
                 return measured_rows.measure_chat_row(
                     ix,

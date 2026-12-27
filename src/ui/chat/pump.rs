@@ -281,6 +281,18 @@ impl Chat {
                     });
                 }
                 let feedback_changed = session.runtime_feedback(&envelope);
+                if let RuntimeEvent::SteeringDelivered { message_id, .. } = &envelope.event
+                    && session
+                        .root_thread
+                        .is_none_or(|root| root == envelope.thread_id)
+                {
+                    let pending = session
+                        .pending
+                        .as_ref()
+                        .map(|p| p.queued_user_messages.as_slice())
+                        .unwrap_or_default();
+                    session.feedback.delivered(*message_id, pending);
+                }
                 if let RuntimeEvent::TokenUsageUpdated { usage, .. } = &envelope.event
                     && session
                         .root_thread
@@ -350,6 +362,18 @@ impl Chat {
                             .iter()
                             .any(|request| &request.approval_id == id)
                     });
+                    if session.running()
+                        && !self.queue_busy
+                        && session.visible_queue().filter(|m| !m.retained).count()
+                            > snapshot
+                                .queued_user_messages
+                                .iter()
+                                .filter(|m| !m.retained)
+                                .count()
+                    {
+                        self.scroller
+                            .update(cx, |state, cx| state.begin_queue_handoff(cx));
+                    }
                     session.feedback.queued(&snapshot.queued_user_messages);
                     session.pending = Some(snapshot.into());
                 }

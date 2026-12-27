@@ -19,6 +19,9 @@ pub(super) struct Feedback {
     // The pending protocol only echoes counts. Share local image buffers
     // while their queue entries exist; never reconstruct a partial draft.
     pub queued_images: std::collections::HashMap<MessageId, Attachments>,
+    // Delivery and the pending-queue snapshot travel independently. Never
+    // draw a second copy after a queued message has joined the transcript.
+    delivered: HashSet<MessageId>,
     run: Option<(String, Instant)>,
     phase: Phase,
 }
@@ -185,7 +188,23 @@ impl Feedback {
         }
     }
 
+    pub fn delivered(&mut self, id: MessageId, pending: &[AppQueuedUserMessage]) {
+        self.sends.retain(|send| send.message_id != Some(id));
+        if pending
+            .iter()
+            .any(|item| item.message_id == id && !item.retained)
+        {
+            self.delivered.insert(id);
+        }
+    }
+
+    pub fn queue_visible(&self, message: &AppQueuedUserMessage) -> bool {
+        !self.delivered.contains(&message.message_id)
+    }
+
     pub fn queued(&mut self, messages: &[AppQueuedUserMessage]) {
+        self.delivered
+            .retain(|id| messages.iter().any(|m| m.message_id == *id && !m.retained));
         self.queued_images
             .retain(|id, _| messages.iter().any(|m| m.message_id == *id));
         for message in messages {

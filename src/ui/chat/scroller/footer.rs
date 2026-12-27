@@ -11,7 +11,8 @@ pub(in crate::ui::chat) struct FooterState {
     pub thinking: bool,
     pub reserve_stamp: bool,
     // Queue text can change without a transcript splice or a new message ID.
-    pub queue: Option<(String, u64, bool, bool)>,
+    // Delivery can also hide a row before a new pending revision arrives.
+    pub queue: Option<(String, u64, usize, bool, bool)>,
     /// Receipt text and images are immutable for an id.
     pub receipt: Option<String>,
 }
@@ -59,7 +60,48 @@ impl ChatScroller {
         } else {
             px(0.)
         };
-        self.tail.height().max(status + self.reading_gap) - status
+        self.footer_min_height().max(status + self.reading_gap) - status
+    }
+
+    /// The pending watch can publish removal before the delivery event.
+    /// Keep only the measured space, not a stale bubble or actionable buttons.
+    /// A tail splice consumes it; deletion or a lost event must not leave a gap.
+    pub(in crate::ui::chat) fn begin_queue_handoff(&mut self, cx: &mut Context<Self>) {
+        if !self.following
+            || self.archived
+            || self.footer.queue.is_none()
+            || self.footer_height <= SETTLED
+            || self.queue_handoff.is_some()
+        {
+            return;
+        }
+        let height = self.footer_height + self.reading_gap;
+        let timeout = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::ui::motion::BASE)
+                .await;
+            this.update(cx, |state, cx| {
+                state.finish_queue_handoff();
+                cx.notify();
+            })
+            .ok();
+        });
+        self.queue_handoff = Some((height, timeout));
+    }
+
+    pub(super) fn finish_queue_handoff(&mut self) {
+        if self.queue_handoff.take().is_some() {
+            self.remeasure_tail();
+            self.last_offset = None;
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn footer_min_height(&self) -> Pixels {
+        let height = self.tail.height();
+        self.queue_handoff
+            .as_ref()
+            .map_or(height, |(held, _)| height.max(*held))
     }
 
     pub(super) fn update_footer(&mut self, footer: FooterState) -> bool {

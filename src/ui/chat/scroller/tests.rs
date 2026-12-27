@@ -1509,7 +1509,7 @@ fn queue_changes_remeasure_the_footer_but_not_the_transcript() {
     let mut state = folded_tail(true);
     let rows = state.row_count();
     let queued = |seq| FooterState {
-        queue: Some(("s".into(), seq, true, false)),
+        queue: Some(("s".into(), seq, 1, true, false)),
         ..Default::default()
     };
     assert!(state.update_footer(queued(1)));
@@ -1519,6 +1519,52 @@ fn queue_changes_remeasure_the_footer_but_not_the_transcript() {
     assert_eq!(state.row_count(), rows);
     assert!(state.update_footer(FooterState::default()));
     assert!(!state.footer.visible());
+}
+
+#[test]
+fn queue_handoff_keeps_only_geometry_until_splice_or_timeout() {
+    let app = ::gpui::TestAppContext::single();
+    let scroller = app.update(|cx| cx.new(|_| folded_tail(true)));
+    let remove = |state: &mut ChatScroller, cx: &mut Context<ChatScroller>| {
+        state.update_footer(FooterState {
+            queue: Some(("s".into(), 1, 1, true, false)),
+            ..Default::default()
+        });
+        state.set_reading_gap(px(12.));
+        state.measure_footer(px(80.));
+        state.begin_queue_handoff(cx);
+        state.update_footer(FooterState::default());
+        state.measure_footer(px(0.));
+        assert!(!state.footer.visible());
+        assert_eq!(state.footer_min_height(), px(92.));
+        assert_eq!(state.trailing_blank(), px(92.));
+    };
+    app.update(|cx| {
+        scroller.update(cx, |state, cx| {
+            remove(state, cx);
+            state.append(1, cx);
+            assert_eq!(state.footer_min_height(), px(0.));
+            remove(state, cx);
+        })
+    });
+    app.run_until_parked();
+    app.executor()
+        .advance_clock(super::motion::BASE + Duration::from_millis(1));
+    app.run_until_parked();
+    app.update(|cx| {
+        scroller.update(cx, |state, cx| {
+            assert_eq!(state.footer_min_height(), px(0.));
+            assert_eq!(state.trailing_blank(), px(12.));
+            state.following = false;
+            state.update_footer(FooterState {
+                queue: Some(("s".into(), 2, 1, true, false)),
+                ..Default::default()
+            });
+            state.measure_footer(px(80.));
+            state.begin_queue_handoff(cx);
+            assert!(state.queue_handoff.is_none());
+        })
+    });
 }
 
 #[test]
