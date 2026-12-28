@@ -14,7 +14,6 @@ pub const CODE_MODE: &str = "code_mode";
 pub fn display_name(name: &str) -> &str {
     match name {
         CODE_MODE => "Code Mode",
-        "exec_command" => "shell",
         _ => name,
     }
 }

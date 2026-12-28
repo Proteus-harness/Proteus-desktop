@@ -1956,6 +1956,7 @@ mod tests {
         let state = v.snapshot(Some(&live));
         assert!(!serde_json::to_string(&state).unwrap().contains("echo demo"));
         let first = &state.messages[0];
+        assert_eq!(first.tool_name.as_deref(), Some("exec_command"));
         let token = first.tool_layout.as_ref().unwrap().watch.unwrap();
         let detail = registry.read("one", token, &first.id).unwrap();
         assert_eq!(detail.subject, "echo demo");

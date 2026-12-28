@@ -221,11 +221,12 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
             terminal: None,
         }),
     };
-    session.transcript.reset(vec![
-        tool("read_file", "approved"),
-        tool("shell", "running"),
-    ]);
-    assert_eq!(session.activity().unwrap().text, "shell");
+    for name in ["exec_command", "shell"] {
+        session
+            .transcript
+            .reset(vec![tool("read_file", "approved"), tool(name, "running")]);
+        assert_eq!(session.activity().unwrap().text, name);
+    }
     session
         .transcript
         .reset(vec![tool("read_file", "approved"), tool("shell", "done")]);
