@@ -32,6 +32,22 @@ The layout tree keeps up to 1,536 unclaimed list nodes for a return scroll.
 Nodes claimed by the current frame stay outside this limit. The limit counts
 individual layout nodes, so it also covers rows with many child elements.
 
+# Idle layout storage
+
+Removing nodes does not release Taffy’s backing arrays. After a peak of at
+least 2,048 nodes, a window using at most a quarter of that peak for three
+seconds can start a fresh tree. Count transient nodes as well as retained
+claims. Input cancels the wait. Rebuild only at the start of an existing
+frame, after a gap of at least 150 ms. Skip view and layer replay for that
+frame: node IDs from the old tree no longer identify the same layouts.
+Element state and cumulative layout counters survive the rebuild.
+
+The shared element arena keeps its first chunk. Additional chunks unused
+for five seconds can be released after an outermost clear, never while a
+nested draw still holds elements. Neither policy schedules redraws or timers.
+Run the `idle_` tests and compare closing and reopening large chats, including
+retained text, hitboxes and the draft in the remaining tab.
+
 # Aligning a short suffix
 
 `ListState::set_align_short_content_to_end` lets a top-aligned list place

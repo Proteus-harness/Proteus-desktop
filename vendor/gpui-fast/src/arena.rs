@@ -1,3 +1,4 @@
+use gpui_scheduler::Instant;
 use std::{
     alloc::{self, handle_alloc_error},
     cell::Cell,
@@ -5,6 +6,7 @@ use std::{
     ops::{Deref, DerefMut},
     ptr::{self, NonNull},
     rc::Rc,
+    time::Duration,
 };
 
 struct ArenaElement {
@@ -23,6 +25,7 @@ struct Chunk {
     start: *mut u8,
     end: *mut u8,
     offset: *mut u8,
+    last_used: Instant,
 }
 
 impl Drop for Chunk {
@@ -49,6 +52,7 @@ impl Chunk {
             start,
             end,
             offset: start,
+            last_used: Instant::now(),
         }
     }
 
@@ -138,12 +142,31 @@ impl Arena {
     /// deferred: the outer draw's own clear will drop both draws' allocations.
     pub(crate) fn clear(&mut self) {
         if self.scope_depth == 0 {
+            let used = self.current_chunk_index + 1;
             self.force_clear();
+            if self.chunks.len() > 1 {
+                self.trim_spare_chunks(used, Instant::now());
+            }
         } else {
             log::debug!(
                 "deferring arena clear; {} enclosing scope(s) still active",
                 self.scope_depth
             );
+        }
+    }
+
+    // Only after the outermost clear: all destructors have run and the boxes
+    // are invalid. Let short bursts share their spill chunks, but don't let
+    // one large window pin those chunks for the lifetime of the whole app.
+    fn trim_spare_chunks(&mut self, used: usize, now: Instant) {
+        for chunk in &mut self.chunks[1..used] {
+            chunk.last_used = now;
+        }
+        while self.chunks.len() > used
+            && now.saturating_duration_since(self.chunks.last().unwrap().last_used)
+                >= Duration::from_secs(5)
+        {
+            self.chunks.pop();
         }
     }
 
@@ -309,6 +332,31 @@ mod tests {
         arena.alloc(|| 4u32);
 
         assert_eq!(arena.capacity(), 24);
+    }
+
+    #[test]
+    fn idle_spill_chunks_retire_only_after_the_outer_clear() {
+        let mut arena = Arena::new(8);
+        arena.begin_scope();
+        let first = arena.alloc(|| 1u64);
+        let second = arena.alloc(|| 2u64);
+        let third = arena.alloc(|| 3u64);
+        arena.clear();
+        assert_eq!(arena.capacity(), 24);
+        assert_eq!((*first, *second, *third), (1, 2, 3));
+        arena.end_scope();
+        arena.clear();
+        assert!(!third.valid.get());
+
+        let now = Instant::now();
+        arena.trim_spare_chunks(2, now + Duration::from_secs(4));
+        assert_eq!(arena.capacity(), 24);
+        arena.trim_spare_chunks(1, now + Duration::from_secs(6));
+        assert_eq!(arena.capacity(), 16, "keep the recently reused chunk");
+        arena.trim_spare_chunks(1, now + Duration::from_secs(10));
+        assert_eq!(arena.capacity(), 8);
+        arena.alloc(|| 4u64);
+        assert_eq!(*arena.alloc(|| 5u64), 5);
     }
 
     #[test]

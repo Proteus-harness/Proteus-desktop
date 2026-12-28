@@ -40,12 +40,13 @@ pub(crate) fn begin_frame(window: &mut Window, cx: &App) {
     window.fast_layout.phase_times.begin();
     crate::fast::a11y::new_frame(window);
     let font_generation = window.text_system.layout_index().font_generation;
-    if window
+    let fonts_changed = window
         .retained_state
         .font_generation
         .replace(font_generation)
-        .is_some_and(|previous| previous != font_generation)
-    {
+        .is_some_and(|previous| previous != font_generation);
+    // Neither retained views nor layers may replay layouts from the old tree.
+    if window.layout_engine.as_mut().unwrap().trim_idle_layout() || fonts_changed {
         window.refreshing = true;
         window.fast_layers.layers.clear();
     }

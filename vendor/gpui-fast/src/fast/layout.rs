@@ -8,6 +8,7 @@ use crate::{
     taffy::{MeasureFn, NodeContext, TaffyLayoutEngine, ToTaffy as _},
     util::round_to_device_pixel,
 };
+use gpui_scheduler::Instant;
 use gpui_util::collections::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 use std::{
@@ -17,6 +18,7 @@ use std::{
     hash::{Hash as _, Hasher as _},
     mem,
     rc::Rc,
+    time::Duration,
 };
 use taffy::{TaffyTree, TraversePartialTree as _};
 
@@ -48,6 +50,9 @@ pub(crate) struct LayoutRetention {
     /// matches the size of `retained` at the end of the frame, nothing has been
     /// orphaned and the sweep can be skipped entirely.
     claimed_this_frame: usize,
+    /// Peak storage includes old and new nodes coexisting during a transition.
+    peak_nodes: usize,
+    small_frames: Option<SmallFrames>,
     /// The keys claimed while [`TaffyLayoutEngine::record_claimed_keys`] is
     /// recording, for a retained subtree to keep its nodes by. See
     /// [`crate::fast::retained`].
@@ -98,6 +103,13 @@ pub(crate) struct LayoutRetention {
     /// frame has been reported. See [`TaffyLayoutEngine::set_children`].
     #[cfg(debug_assertions)]
     reported_double_parent: bool,
+}
+
+/// A run of frames using at most a quarter of the storage high-water mark.
+/// Wait for both a sustained contraction and a gap in animation/streaming.
+struct SmallFrames {
+    since: Instant,
+    last: Instant,
 }
 
 /// How many frames a node of a list row is kept unclaimed before it is
@@ -681,6 +693,45 @@ impl TaffyLayoutEngine {
         }
     }
 
+    /// Defer a cold layout while the user is interacting with the window.
+    pub(crate) fn defer_layout_trim(&mut self) {
+        self.retention.small_frames = None;
+    }
+
+    /// Rebuild only on a naturally scheduled frame after a sustained drop.
+    /// The caller must disable replay for this frame: old LayoutIds can alias
+    /// slots in the new tree. Keep the cumulative benchmark counters intact.
+    pub(crate) fn trim_idle_layout(&mut self) -> bool {
+        let old = &self.retention;
+        let Some(small) = &old.small_frames else {
+            return false;
+        };
+        let now = Instant::now();
+        if now.saturating_duration_since(small.since) < Duration::from_secs(3)
+            || now.saturating_duration_since(small.last) < Duration::from_millis(150)
+            || old.claimed_this_frame != 0
+            || !old.transient.is_empty()
+            || old.open_key_recordings != 0
+        {
+            return false;
+        }
+        let mut fresh = Self::new();
+        fresh.retention.stats = old.stats;
+        fresh.retention.stats.nodes_freed += self.taffy.total_node_count() as u64;
+        fresh.retention.timed = old.timed;
+        *self = fresh;
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_layout_idle(&mut self) {
+        let past = Instant::now() - Duration::from_secs(4);
+        self.retention.small_frames = Some(SmallFrames {
+            since: past,
+            last: past,
+        });
+    }
+
     /// How many nodes allocated this frame are not retained. A subtree that
     /// allocated any cannot have its layout reused, since they go at the end
     /// of the frame.
@@ -1061,6 +1112,22 @@ pub(crate) fn release_unclaimed_nodes(engine: &mut TaffyLayoutEngine) {
     }
     let retention = &mut engine.retention;
     retention.stats.frames += 1;
+    // Count before eviction: Taffy's slot maps keep their peak allocations
+    // even after removing nodes. Only count this frame's claims as demand.
+    retention.peak_nodes = retention.peak_nodes.max(engine.taffy.total_node_count());
+    let demand = retention.claimed_this_frame + retention.transient.len();
+    if retention.peak_nodes >= 2048 && demand != 0 && demand <= retention.peak_nodes / 4 {
+        let now = Instant::now();
+        retention
+            .small_frames
+            .get_or_insert(SmallFrames {
+                since: now,
+                last: now,
+            })
+            .last = now;
+    } else {
+        retention.small_frames = None;
+    }
 
     for id in retention.transient.drain(..) {
         retention.unstretched_styles.remove(&id);
@@ -1557,6 +1624,55 @@ mod tests {
     use super::layout_fingerprint;
     use crate::px;
     use crate::{GridTemplate, Style, taffy::ToTaffy as _};
+
+    #[test]
+    fn idle_layout_trim_requires_a_sustained_drop_and_skips_live_requests() {
+        let mut engine = crate::taffy::TaffyLayoutEngine::new();
+        let request = |e: &mut crate::taffy::TaffyLayoutEngine, key| {
+            e.request_layout(key, &Style::default(), px(16.), 1., &[]);
+        };
+        request(&mut engine, Some(0));
+        engine.clear();
+        assert!(engine.retention.small_frames.is_none());
+        engine.retention.peak_nodes = 4096;
+        request(&mut engine, Some(0));
+        engine.clear();
+        assert!(engine.retention.small_frames.is_some());
+        assert!(!engine.trim_idle_layout());
+        engine.defer_layout_trim();
+        assert!(engine.retention.small_frames.is_none());
+
+        request(&mut engine, Some(0));
+        engine.clear();
+        for _ in 0..1025 {
+            request(&mut engine, None);
+        }
+        engine.clear();
+        assert!(
+            engine.retention.small_frames.is_none(),
+            "transient nodes also use slots"
+        );
+        request(&mut engine, Some(0));
+        engine.clear();
+        engine.simulate_layout_idle();
+        request(&mut engine, Some(0));
+        assert!(
+            !engine.trim_idle_layout(),
+            "never discard a requested layout"
+        );
+        engine.clear();
+        assert!(
+            !engine.trim_idle_layout(),
+            "no rebuild during a burst of frames"
+        );
+        engine.simulate_layout_idle();
+        let stats = engine.stats();
+        assert!(engine.trim_idle_layout());
+        assert_eq!(engine.stats().frames, stats.frames);
+        assert_eq!(engine.stats().nodes_freed, stats.nodes_created);
+        assert_eq!(engine.taffy.total_node_count(), 0);
+        assert!(!engine.trim_idle_layout());
+    }
 
     #[test]
     fn finishing_child_claims_preserves_the_outer_log_until_it_closes() {

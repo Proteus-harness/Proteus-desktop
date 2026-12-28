@@ -155,6 +155,36 @@ fn an_unchanged_frame_reuses_every_layout_node_and_writes_to_none() {
 }
 
 #[test]
+fn an_idle_layout_rebuild_matches_the_previous_frame_and_resumes_reuse() {
+    let mut cx = TestAppContext::single();
+    let probes = Rc::new(RefCell::new(Vec::new()));
+    let handle = retained_layout_window(&mut cx, probes.clone());
+    draw_frame(&mut cx, handle.into());
+    cx.update_window(handle.into(), |_, window, cx| {
+        let before = window.describe_rendered_frame();
+        let bounds = probes.borrow().clone();
+        let count = window.layout_node_count();
+        assert!(count > 0);
+        window.reset_layout_stats();
+        window
+            .layout_engine
+            .as_mut()
+            .unwrap()
+            .simulate_layout_idle();
+        window.draw(cx).clear(cx);
+        let stats = window.layout_stats();
+        assert_eq!(stats.nodes_freed as usize, count);
+        assert!(stats.nodes_created > 0);
+        assert_eq!(window.describe_rendered_frame(), before);
+        assert_eq!(*probes.borrow(), bounds);
+    })
+    .unwrap();
+    let next = draw_frame(&mut cx, handle.into());
+    assert_eq!(next.nodes_created, 0);
+    assert!(next.nodes_reused > 0);
+}
+
+#[test]
 fn a_retained_frame_follows_a_style_change() {
     let mut cx = TestAppContext::single();
     let probes = Rc::new(RefCell::new(Vec::new()));
