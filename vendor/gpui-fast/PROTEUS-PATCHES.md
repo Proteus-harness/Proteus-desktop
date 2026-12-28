@@ -1,5 +1,13 @@
 # Text and scroll layer storage
 
+`FontFaceInfo::from_shared_font_data` keeps a shared bitmap font and checks
+only the glyphs the text system uses. Scanning every bitmap header would page
+in almost all of Noto Color Emoji even for an empty chat. The per-face cache
+stores one byte per glyph and shares positive and negative results between
+clones. COLR coverage, fallback class and the borrowed-data API stay eager.
+`shared_bitmaps_check_only_requested_glyphs_and_match_eager_coverage` compares
+the two paths across every glyph in the bundled font.
+
 `ShapedLine` stores one decoration run inline. Plain labels and code gutters
 avoid a heap allocation. Highlighted lines grow on demand, preserving every
 UTF-8 boundary and style.

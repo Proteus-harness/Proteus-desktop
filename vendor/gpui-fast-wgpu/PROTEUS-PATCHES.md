@@ -11,6 +11,11 @@ actual executed GPU test, distinct from shader validation or compilation.
 
 ## Emoji presentation (2026-11-11)
 
+The WGPU text system passes `fontdb::Source::Binary` fonts to GPUI's shared
+font-data constructor so unused bitmap glyphs stay on disk. File-backed
+system fonts keep the normal borrowed lookup. Rasterization and fallback
+selection are unchanged.
+
 A supported Noto Color Emoji bitmap face is now selected for complete Unicode
 emoji-presentation graphemes, even when the primary UI font has monochrome
 coverage. Default text symbols remain text unless VS16 requests emoji; VS15

@@ -1,4 +1,6 @@
 use std::ops::Deref;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use ttf_parser::{Face, RasterImageFormat, RawFaceTables, Tag};
 
@@ -31,6 +33,47 @@ pub struct ColorGlyphSupport {
     pub bitmaps: ColorBitmapSupport,
 }
 
+type FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+// One byte per glyph, shared across clones of this face. A bitmap lookup
+// reads the image header, often on a different file page for every glyph.
+struct BitmapGlyphs {
+    data: FontBytes,
+    face_index: u32,
+    colors: Box<[AtomicU8]>,
+}
+
+impl std::fmt::Debug for BitmapGlyphs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitmapGlyphs")
+            .field("face_index", &self.face_index)
+            .field("glyph_count", &self.colors.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl BitmapGlyphs {
+    fn is_color(&self, glyph: u16) -> bool {
+        const TEXT: u8 = 1;
+        const COLOR: u8 = 2;
+        let Some(slot) = self.colors.get(usize::from(glyph)) else {
+            return false;
+        };
+        // The byte is the entire result. Concurrent first lookups can
+        // independently compute the same answer from the same font.
+        match slot.load(Ordering::Relaxed) {
+            TEXT => false,
+            COLOR => true,
+            _ => {
+                let color = Face::parse((*self.data).as_ref(), self.face_index)
+                    .is_ok_and(|face| has_color_image(&face, ttf_parser::GlyphId(glyph)));
+                slot.store(if color { COLOR } else { TEXT }, Ordering::Relaxed);
+                color
+            }
+        }
+    }
+}
+
 /// What a text system needs to know about a font face to shape with it, read from the face's
 /// OpenType tables: which of its glyphs to draw in color, and which class of fallback font
 /// stands in for it when it lacks a glyph.
@@ -39,6 +82,7 @@ pub struct ColorGlyphSupport {
 #[derive(Clone, Debug, Default)]
 pub struct FontFaceInfo {
     color_glyphs: Box<[u16]>,
+    bitmaps: Option<Arc<BitmapGlyphs>>,
     fallback_class: FallbackFontClass,
 }
 
@@ -50,6 +94,37 @@ impl FontFaceInfo {
         };
         let colr = face.raw_face().table(Tag::from_bytes(b"COLR"));
         Self::from_face(&face, colr, support)
+    }
+
+    /// Like [`Self::from_font_data`], but can look up bitmap colors on demand.
+    /// Retains a reference to the shared font only for faces with bitmap tables.
+    pub fn from_shared_font_data(
+        data: &FontBytes,
+        face_index: u32,
+        support: ColorGlyphSupport,
+    ) -> Self {
+        let Ok(face) = Face::parse((**data).as_ref(), face_index) else {
+            return Self::default();
+        };
+        let colr = face.raw_face().table(Tag::from_bytes(b"COLR"));
+        let mut info = Self::from_face(
+            &face,
+            colr,
+            ColorGlyphSupport {
+                bitmaps: ColorBitmapSupport::NotDrawn,
+                ..support
+            },
+        );
+        if uses_bitmaps(&face, support.bitmaps) {
+            info.bitmaps = Some(Arc::new(BitmapGlyphs {
+                data: Arc::clone(data),
+                face_index,
+                colors: (0..face.number_of_glyphs())
+                    .map(|_| AtomicU8::new(0))
+                    .collect(),
+            }));
+        }
+        info
     }
 
     /// Reads a face from its individual tables, for text systems that expose tables rather
@@ -102,14 +177,20 @@ impl FontFaceInfo {
         };
         Self {
             color_glyphs: color_glyphs(face, colr, support),
+            bitmaps: None,
             fallback_class,
         }
     }
 
     /// Returns whether the rasterizer draws `glyph_id` in color.
     pub fn is_color_glyph(&self, glyph_id: GlyphId) -> bool {
-        u16::try_from(glyph_id.0)
-            .is_ok_and(|glyph_id| self.color_glyphs.binary_search(&glyph_id).is_ok())
+        u16::try_from(glyph_id.0).is_ok_and(|glyph| {
+            self.color_glyphs.binary_search(&glyph).is_ok()
+                || self
+                    .bitmaps
+                    .as_ref()
+                    .is_some_and(|images| images.is_color(glyph))
+        })
     }
 
     /// Returns the class of fallback font that stands in for this face, from the `isFixedPitch`
@@ -123,10 +204,7 @@ impl FontFaceInfo {
 fn color_glyphs(face: &Face, colr_table: Option<&[u8]>, support: ColorGlyphSupport) -> Box<[u16]> {
     let ColorGlyphSupport { colr, bitmaps } = support;
     let tables = face.tables();
-    let has_color_images = match bitmaps {
-        ColorBitmapSupport::Drawn => tables.cbdt.is_some() || tables.sbix.is_some(),
-        ColorBitmapSupport::NotDrawn => false,
-    };
+    let has_color_images = uses_bitmaps(face, bitmaps);
     if tables.colr.is_none() && !has_color_images {
         return Box::default();
     }
@@ -142,15 +220,11 @@ fn color_glyphs(face: &Face, colr_table: Option<&[u8]>, support: ColorGlyphSuppo
         ColrSupport::Layers => colr_layer_glyphs.binary_search(&glyph_id.0).is_ok(),
         ColrSupport::LayersAndPaintGraphs => face.is_color_glyph(glyph_id),
     };
-    let has_color_image = |glyph_id| {
-        has_color_images
-            && face
-                .glyph_raster_image(glyph_id, u16::MAX)
-                .is_some_and(|image| is_color_image(image.format))
-    };
     (0..face.number_of_glyphs())
         .map(ttf_parser::GlyphId)
-        .filter(|&glyph_id| is_colr_glyph(glyph_id) || has_color_image(glyph_id))
+        .filter(|&glyph_id| {
+            is_colr_glyph(glyph_id) || (has_color_images && has_color_image(face, glyph_id))
+        })
         .map(|ttf_parser::GlyphId(glyph_id)| glyph_id)
         .collect()
 }
@@ -174,6 +248,16 @@ fn colr_v0_base_glyphs(colr: &[u8]) -> Option<Vec<u16>> {
     Some(glyphs)
 }
 
+fn uses_bitmaps(face: &Face, support: ColorBitmapSupport) -> bool {
+    let tables = face.tables();
+    support == ColorBitmapSupport::Drawn && (tables.cbdt.is_some() || tables.sbix.is_some())
+}
+
+fn has_color_image(face: &Face, glyph: ttf_parser::GlyphId) -> bool {
+    face.glyph_raster_image(glyph, u16::MAX)
+        .is_some_and(|image| is_color_image(image.format))
+}
+
 fn is_color_image(format: RasterImageFormat) -> bool {
     match format {
         RasterImageFormat::PNG | RasterImageFormat::BitmapPremulBgra32 => true,
@@ -195,7 +279,8 @@ fn bytes<T: Deref<Target = [u8]>>(table: &Option<T>) -> Option<&[u8]> {
 mod tests {
     use super::*;
 
-    const COLOR_FONT: &[u8] = include_bytes!("../../../gpui-fast-wgpu/test-assets/gpui/GpuiTestColor.ttf");
+    const COLOR_FONT: &[u8] =
+        include_bytes!("../../../gpui-fast-wgpu/test-assets/gpui/GpuiTestColor.ttf");
     const COLOR_V1_FONT: &[u8] = include_bytes!("../../test_fonts/GpuiTestColorV1.ttf");
     const LILEX: &[u8] = include_bytes!("../../../../assets/fonts/lilex/Lilex-Regular.ttf");
 
@@ -251,6 +336,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shared_bitmaps_check_only_requested_glyphs_and_match_eager_coverage() {
+        const NOTO: &[u8] =
+            include_bytes!("../../../../assets/fonts/noto-color-emoji/NotoColorEmoji.ttf");
+        let bytes: FontBytes = Arc::new(NOTO);
+        let lazy = FontFaceInfo::from_shared_font_data(&bytes, 0, PAINT_GRAPHS);
+        let eager = FontFaceInfo::from_font_data(NOTO, 0, PAINT_GRAPHS);
+        let slots = &lazy.bitmaps.as_ref().unwrap().colors;
+        let seen = || {
+            slots
+                .iter()
+                .filter(|s| s.load(Ordering::Relaxed) != 0)
+                .count()
+        };
+        assert_eq!(seen(), 0);
+        let emoji = glyph(NOTO, '😀');
+        assert!(lazy.clone().is_color_glyph(emoji));
+        assert!(lazy.is_color_glyph(emoji));
+        assert!(!lazy.is_color_glyph(GlyphId(u32::MAX)));
+        assert!(!lazy.is_color_glyph(GlyphId(slots.len() as u32)));
+        assert_eq!(seen(), 1);
+        assert_eq!(lazy.fallback_class(), eager.fallback_class());
+        for index in 0..slots.len() {
+            let id = GlyphId(index as u32);
+            assert_eq!(
+                lazy.is_color_glyph(id),
+                eager.is_color_glyph(id),
+                "glyph {index}"
+            );
+        }
+        let outlines = FontFaceInfo::from_shared_font_data(
+            &bytes,
+            0,
+            ColorGlyphSupport {
+                bitmaps: ColorBitmapSupport::NotDrawn,
+                ..PAINT_GRAPHS
+            },
+        );
+        assert!(outlines.bitmaps.is_none());
+        assert!(!outlines.is_color_glyph(emoji));
     }
 
     #[test]

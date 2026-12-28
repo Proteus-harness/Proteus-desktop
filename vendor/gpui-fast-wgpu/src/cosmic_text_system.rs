@@ -1624,6 +1624,11 @@ fn charmap_of(db: &cosmic_text::fontdb::Database, id: cosmic_text::fontdb::ID) -
 }
 
 fn font_face_info(db: &cosmic_text::fontdb::Database, id: cosmic_text::fontdb::ID) -> FontFaceInfo {
+    if let Some(face) = db.face(id)
+        && let cosmic_text::fontdb::Source::Binary(data) = &face.source
+    {
+        return FontFaceInfo::from_shared_font_data(data, face.index, COLOR_GLYPH_SUPPORT);
+    }
     db.with_face_data(id, |data, face_index| {
         FontFaceInfo::from_font_data(data, face_index, COLOR_GLYPH_SUPPORT)
     })
