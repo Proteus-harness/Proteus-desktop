@@ -83,6 +83,8 @@ impl std::fmt::Debug for ListState {
 pub(crate) struct StateInner {
     pub(crate) last_layout_bounds: Option<Bounds<Pixels>>,
     pub(crate) last_padding: Option<Edges<Pixels>>,
+    // Extra space before fully measured rows, never scrollable content.
+    short_content_inset: Option<Pixels>,
     pub(crate) items: SumTree<ListItem>,
     pub(crate) scroll_anchor: Option<ScrollAnchor>,
     pub(crate) alignment: ListAlignment,
@@ -347,6 +349,7 @@ impl ListState {
         Self(Rc::new(RefCell::new(StateInner {
             last_layout_bounds: None,
             last_padding: None,
+            short_content_inset: None,
             items: Self::unmeasured_items(item_count, None),
             scroll_anchor: None,
             alignment,
@@ -691,6 +694,20 @@ impl ListState {
         );
     }
 
+    /// Place a short, top-aligned list against the bottom edge. Unlike
+    /// `ListAlignment::Bottom`, this does not change the logical anchor,
+    /// follow mode, wheel handling or scrollbar range. Returns whether the
+    /// preference changed and the owner should request layout.
+    pub fn set_align_short_content_to_end(&self, enabled: bool) -> bool {
+        let state = &mut *self.0.borrow_mut();
+        if state.short_content_inset.is_some() == enabled {
+            return false;
+        }
+        state.short_content_inset = enabled.then_some(Pixels::ZERO);
+        crate::fast::dependencies::StateVersion::bump(&state.version);
+        true
+    }
+
     /// Set the follow mode for the list. In `Tail` mode, the list
     /// will auto-scroll to the end and re-engage after the user
     /// scrolls back to the bottom. In `Normal` mode, no automatic
@@ -898,7 +915,8 @@ impl ListState {
         let mut cursor = state.items.cursor::<ListItemSummary>(());
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
 
-        let scroll_top = cursor.start().height + scroll_top.offset_in_item;
+        let scroll_top = cursor.start().height + scroll_top.offset_in_item
+            - state.short_content_inset.unwrap_or_default();
 
         Self::bounds_at(cursor, bounds, padding, scroll_top, ix)
     }
@@ -923,7 +941,8 @@ impl ListState {
             let (cursor, top) = anchor.get_or_insert_with(|| {
                 let mut cursor = state.items.cursor::<ListItemSummary>(());
                 cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
-                let top = cursor.start().height + scroll_top.offset_in_item;
+                let top = cursor.start().height + scroll_top.offset_in_item
+                    - state.short_content_inset.unwrap_or_default();
                 (cursor, top)
             });
             // Each query starts at the anchor. Walking one cursor across
@@ -1618,12 +1637,29 @@ impl StateInner {
                 cx,
             );
 
+            // Align only after measuring at the final width. Keep this space
+            // out of item heights and scroll offsets: it disappears in the
+            // same layout that fills the viewport, including after a splice.
+            if let Some(inset) = &mut self.short_content_inset {
+                let summary = self.items.summary();
+                *inset = if self.alignment == ListAlignment::Top
+                    && !summary.has_unknown_height
+                    && layout_response.scroll_top == ListOffset::default()
+                {
+                    (bounds.size.height - padding.top - padding.bottom - summary.height)
+                        .max(Pixels::ZERO)
+                } else {
+                    Pixels::ZERO
+                };
+            }
+
             // Avoid honoring autoscroll requests from elements other than our children.
             window.take_autoscroll();
 
             // Only paint the visible items, if there is actually any space for them (taking padding into account)
             if bounds.size.height > padding.top + padding.bottom {
                 let mut item_origin = bounds.origin + Point::new(padding.left, padding.top);
+                item_origin.y += self.short_content_inset.unwrap_or_default();
                 crate::fast::layers::lists::snap_item_origin(
                     window,
                     self,
@@ -4260,6 +4296,44 @@ mod test {
         cx: &mut VisualTestContext,
     ) -> Vec<(usize, Pixels, Pixels)> {
         draw_painted_list(state, [0.; 2], |ix| 20. + (ix % 5) as f32 * 10., cx)
+    }
+
+    #[gpui::test]
+    fn short_content_inset_moves_paint_and_bounds_but_not_scroll_state(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(2, crate::ListAlignment::Top, px(0.));
+        let draw = |cx: &mut VisualTestContext| {
+            draw_painted_list(&state, [4., 6.], |_| 20., cx)
+        };
+        assert_eq!(draw(cx)[0].1, px(4.));
+        assert!(state.set_align_short_content_to_end(true));
+        assert!(!state.set_align_short_content_to_end(true));
+        state.scroll_to_end();
+        let painted = draw(cx);
+        assert_eq!(painted, [(0, px(54.), px(74.)), (1, px(74.), px(94.))]);
+        assert_eq!(state.logical_scroll_top(), ListOffset::default());
+        assert_eq!(state.max_offset_for_scrollbar().y, px(0.));
+        assert_eq!(state.scroll_px_offset_for_scrollbar().y, px(0.));
+        let single = state.bounds_for_item(0).unwrap();
+        // Both queries omit the list's top padding, not the extra space.
+        assert_eq!(single.top(), px(50.));
+        state.with_item_bounds(|_, _, bounds| {
+            assert_eq!(bounds(0), Some(single));
+            assert_eq!(bounds(1).unwrap().bottom(), px(90.));
+        });
+
+        // An adjacent page lands. It fills the viewport on the very first
+        // draw, with the same last row and no old inset in the scroll range.
+        state.splice(0..0, 4);
+        state.scroll_to_end();
+        let full = draw(cx);
+        assert_eq!(full.last(), Some(&(5, px(74.), px(94.))));
+        assert_eq!(state.bounds_for_item(5).unwrap().bottom(), px(90.));
+        state.splice(0..4, 0);
+        state.scroll_to_end();
+        assert_eq!(draw(cx), painted);
+        assert!(state.set_align_short_content_to_end(false));
+        assert_eq!(draw(cx)[0].1, px(4.));
     }
 
     #[gpui::test]

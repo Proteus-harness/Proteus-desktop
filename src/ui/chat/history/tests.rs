@@ -140,6 +140,33 @@ fn active_terminal_disclosure_keeps_earlier_reasoning_out_of_disk_heights() {
 }
 
 #[test]
+fn confirming_an_interrupted_reply_keeps_it_at_the_end_without_inventing_older_rows() {
+    let mut history = History::default();
+    let mut live = Transcript::default();
+    let mut reply = rows(1, 2);
+    reply[0].role = "assistant".into();
+    history.apply(&mut live, reply.clone(), None);
+    assert!(history.align_short_tail(&live));
+    assert!(history.older_cursor().is_none());
+    history.apply(&mut live, reply, Some(cursor("verified", 0)));
+    assert!(history.align_short_tail(&live));
+    assert!(!history.can_fill_startup_tail(&live));
+
+    history.apply(&mut live, rows(0, 2), Some(cursor("complete", 0)));
+    assert!(!history.align_short_tail(&live));
+    history.apply(&mut live, rows(1, 2), Some(cursor("clipped", 1)));
+    assert!(history.align_short_tail(&live));
+    let request = history.older_cursor().unwrap();
+    let mut older = page(0, 1);
+    older.revision = request.revision.clone();
+    history
+        .accept_page(&live, Direction::Older, &request, older, 0..1)
+        .unwrap();
+    assert!(history.archived());
+    assert!(!history.align_short_tail(&live));
+}
+
+#[test]
 fn large_live_tail_defers_older_rows_until_browsing() {
     let (mut history, mut live) = fixture();
     let mut messages = rows(999, 1000);

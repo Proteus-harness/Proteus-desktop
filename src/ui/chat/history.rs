@@ -490,6 +490,21 @@ impl History {
         })
     }
 
+    /// A recovered exchange may start at a reply or a tool, even when the
+    /// final cursor has no older rows. Keep the same placement through
+    /// verification without inferring a page number from the first row.
+    fn align_short_tail(&self, live: &Transcript) -> bool {
+        use crate::transcript::Role;
+
+        !self.archived()
+            && (self.live_start() > 0
+                || live.entries().first().is_some_and(|row| {
+                    matches!(row.role, Role::Assistant | Role::Reasoning)
+                        || row.tool.is_some()
+                        || row.subagent.is_some()
+                }))
+    }
+
     fn can_fill_startup_tail(&self, live: &Transcript) -> bool {
         // A folded tool or reasoning row can hold megabytes behind a single
         // line. Let the measured footer decide whether the viewport is full.
@@ -871,9 +886,11 @@ impl Chat {
             .and_then(|cursor| height_key::key(&self.session, cursor));
         self.scroller.update(cx, |state, cx| {
             state.bind_height_cache(height_key, cx);
-            // A cached preview can render before there is a backend to page.
-            // Wait for the authoritative SSE baseline to spend the budget.
-            if self.session.durable_id().is_some() {
+            // A saved page can precede the connection, and the first SSE
+            // snapshot can identify the session before its archive is verified.
+            // Neither should spend the initial fill: by the next snapshot a
+            // list with autoscroll off may already have stopped following.
+            if self.session.durable_id().is_some() && self.history.cursor.is_some() {
                 state.start_tail_fill(
                     self.history.can_fill_startup_tail(&self.session.transcript),
                     cx,
@@ -890,6 +907,7 @@ impl Chat {
             .as_ref()
             .is_some_and(|window| window.unseen_edit);
         self.scroller.update(cx, |state, cx| {
+            state.align_short_tail(self.history.align_short_tail(&self.session.transcript), cx);
             state.set_history_range(range, self.history.seek.is_some(), unseen_edit, cx);
         });
     }

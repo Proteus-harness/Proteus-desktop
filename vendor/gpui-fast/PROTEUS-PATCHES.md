@@ -32,6 +32,16 @@ The layout tree keeps up to 1,536 unclaimed list nodes for a return scroll.
 Nodes claimed by the current frame stay outside this limit. The limit counts
 individual layout nodes, so it also covers rows with many child elements.
 
+# Aligning a short suffix
+
+`ListState::set_align_short_content_to_end` lets a top-aligned list place
+fully measured short content at the bottom. The inset is computed during
+prepaint and shared by paint and both item-bounds queries. It is not a row,
+scroll offset or part of the document height. Desktop enables it for a
+partial transcript while fetching adjacent history. The regression
+`short_content_inset_moves_paint_and_bounds_but_not_scroll_state` covers
+padding, toggling and growing past the viewport in a single splice.
+
 # Anchoring upward scroll steps
 
 `ListState::scroll_by_anchored` preserves the previous reading position

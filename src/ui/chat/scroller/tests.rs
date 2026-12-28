@@ -47,6 +47,89 @@ struct DisclosureRows {
 }
 
 #[test]
+fn cold_preview_does_not_spend_the_first_verified_fill_with_autoscroll_off() {
+    use crate::connection::PumpItem;
+    use crate::ui::chat::{Chat, Session};
+    use proteus_contracts::app_protocol::{
+        AppServerEvent, AppSessionSnapshot, AppTranscriptCursor, AppTranscriptMessage,
+    };
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    window.update(|window, cx| {
+        let chat = cx.new(|cx| {
+            Chat::base(
+                None,
+                gpui_kit::WeakEntity::new_invalid(),
+                Session::new("/synthetic/cold".into()),
+                std::rc::Rc::new(|_, _, _| None),
+                window,
+                cx,
+            )
+        });
+        let snapshot = |seq, history| {
+            PumpItem::Event(Box::new(AppServerEvent::SessionSnapshot {
+                snapshot: Box::new(AppSessionSnapshot {
+                    session_id: uuid::Uuid::from_u128(1),
+                    stream_id: "cold".into(),
+                    seq,
+                    root_thread_id: None,
+                    transcript: vec![AppTranscriptMessage {
+                        role: "assistant".into(),
+                        text: "last reply".into(),
+                        message_id: None,
+                        timestamp_ms: None,
+                        phase: None,
+                        images: Vec::new(),
+                        tool: None,
+                        subagent: None,
+                        turn_metrics: None,
+                        streaming: false,
+                    }],
+                    history,
+                    execution: Default::default(),
+                }),
+            }))
+        };
+        chat.update(cx, |chat, cx| {
+            chat.scroller
+                .update(cx, |state, _| state.autoscroll = false);
+            chat.apply(PumpItem::Connected, cx);
+            chat.apply(snapshot(1, None), cx);
+            chat.scroller.update(cx, |state, _| {
+                // The preview has settled. No user input paused the reader.
+                state.following = false;
+                assert!(matches!(state.startup_fill, StartupFill::Waiting));
+            });
+            let cursor = AppTranscriptCursor {
+                revision: "verified".into(),
+                before: 200,
+                base: None,
+            };
+            chat.apply(snapshot(2, Some(cursor.clone())), cx);
+            let state = chat.scroller.read(cx);
+            assert!(matches!(state.startup_fill, StartupFill::Measure(_)));
+            assert!(!state.following);
+            chat.scroller.update(cx, |state, cx| {
+                state.startup_fill = StartupFill::Loading(1);
+                state.history_cancelled(cx);
+                assert!(matches!(state.startup_fill, StartupFill::Done));
+                state.user_scroll(point(px(0.), px(20.)));
+            });
+            chat.apply(snapshot(3, Some(cursor)), cx);
+            assert!(matches!(
+                chat.scroller.read(cx).startup_fill,
+                StartupFill::Done
+            ));
+        });
+    });
+}
+
+#[test]
 fn startup_fill_measures_folded_tail_and_yields_to_the_reader() {
     struct Rows(gpui_kit::ListState);
 
@@ -67,6 +150,7 @@ fn startup_fill_measures_folded_tail_and_yields_to_the_reader() {
         cx.new(|cx| {
             let mut state = ChatScroller::new(false);
             state.list.splice(0..0, 50);
+            state.align_short_tail(true, cx);
             state.start_tail_fill(true, cx);
             assert!(!state.startup_tail_underfilled(), "requires real layout");
             state
@@ -82,6 +166,8 @@ fn startup_fill_measures_folded_tail_and_yields_to_the_reader() {
         draw(cx, 600.);
         cx.update(|_, cx| {
             scroller.update(cx, |state, cx| {
+                let footer = state.list.bounds_for_item(state.row_count()).unwrap();
+                assert_eq!(footer.bottom(), state.list.viewport_bounds().bottom());
                 state.measure_startup_tail(cx);
                 assert!(state.accepting_tail_fill());
                 state.list.splice(0..0, 50);

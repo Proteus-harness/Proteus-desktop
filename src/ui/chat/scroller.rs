@@ -658,6 +658,14 @@ impl ChatScroller {
             })
     }
 
+    /// A fragment of a longer chat grows upwards as older pages arrive.
+    /// The blank space isn't a row: it must not enter the height cache.
+    pub(super) fn align_short_tail(&self, clipped: bool, cx: &mut Context<Self>) {
+        if self.list.set_align_short_content_to_end(clipped) {
+            cx.notify();
+        }
+    }
+
     pub(super) fn set_history_range(
         &mut self,
         range: Option<HistoryRange>,
@@ -760,12 +768,14 @@ impl ChatScroller {
             && self.tail.height() <= SETTLED
             && top.item_ix == 0
             && top.offset_in_item <= SETTLED
-            && self
-                .list
-                .bounds_for_item(self.row_count())
-                .is_some_and(|footer| {
-                    footer.bottom() + EDGE * 4. < self.list.viewport_bounds().bottom()
-                })
+            // A clipped tail can already touch the bottom while the room
+            // above its first row still needs an earlier page.
+            && self.list.with_item_bounds(|_, viewport, bounds| {
+                let (Some(first), Some(footer)) = (bounds(0), bounds(self.row_count())) else {
+                    return false;
+                };
+                footer.bottom() - first.top() + EDGE * 4. < viewport.size.height
+            })
     }
 
     fn measure_startup_tail(&mut self, cx: &mut Context<Self>) {
@@ -823,6 +833,10 @@ impl ChatScroller {
     /// revision leaves the resident geometry intact. Do not keep animating an
     /// unresolved fraction after its context loader has been discarded.
     pub(super) fn history_cancelled(&mut self, cx: &mut Context<Self>) {
+        // A cursorless replacement cannot restart or finish this request.
+        if matches!(self.startup_fill, StartupFill::Loading(_)) {
+            self.startup_fill = StartupFill::Done;
+        }
         self.scrollbar.cancel_target();
         self.history_ready(cx);
     }
