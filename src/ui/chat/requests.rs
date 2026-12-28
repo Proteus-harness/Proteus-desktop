@@ -171,7 +171,43 @@ pub(super) fn approval_icon(request: &AppApprovalRequest) -> Lucide {
     }
 }
 
+fn turn_exec_grant(request: &AppApprovalRequest) -> bool {
+    request.call.name == "request_permissions"
+        && request.call.args["permissions"]
+            .as_array()
+            .is_some_and(|permissions| {
+                !permissions.is_empty() && permissions.iter().all(|p| p == "escalated_exec")
+            })
+}
+
+fn allow_label(request: &AppApprovalRequest) -> &'static str {
+    if turn_exec_grant(request) {
+        "Разрешить до конца хода"
+    } else {
+        "Разрешить один раз"
+    }
+}
+
+// This is the requested path on the Core host, not a path to resolve on the client.
+fn command_directory(request: &AppApprovalRequest) -> Option<std::path::PathBuf> {
+    if !matches!(request.call.name.as_str(), "exec_command" | "shell") {
+        return None;
+    }
+    Some(match request.call.args["workdir"].as_str() {
+        Some(path) if !path.trim().is_empty() => request.cwd.join(path),
+        _ => request.cwd.clone(),
+    })
+}
+
 pub(super) fn approval_title(request: &AppApprovalRequest) -> &'static str {
+    if turn_exec_grant(request) {
+        return "Разрешить команды без песочницы?";
+    }
+    if matches!(request.call.name.as_str(), "exec_command" | "shell")
+        && request.call.args["with_escalated_permissions"] == true
+    {
+        return "Выполнить команду без песочницы?";
+    }
     match approval_icon(request) {
         Lucide::FilePen => "Изменить файлы?",
         Lucide::SquareTerminal => "Выполнить команду?",
@@ -218,6 +254,16 @@ fn approval_body(request: &AppApprovalRequest) -> Option<Cow<'_, str>> {
         return preview.body.as_deref().map(Cow::Borrowed);
     }
     let args = &request.call.args;
+    if turn_exec_grant(request)
+        && args
+            .as_object()?
+            .keys()
+            .all(|key| matches!(key.as_str(), "permissions" | JUSTIFICATION))
+    {
+        return Some(Cow::Borrowed(
+            "До конца хода агент сможет запускать команды с доступом к сети и файлам вне проекта без повторного подтверждения.",
+        ));
+    }
     let subject = tool_display::subject(&request.call.name, args)
         .filter(|(key, _)| *key != JUSTIFICATION)
         .and_then(|(_, value)| value.as_str())
@@ -287,6 +333,10 @@ mod approval_arguments_tests {
 
 /// Ways to allow without being asked again, as the server takes them.
 fn cache_choices(request: &AppApprovalRequest) -> Vec<(&'static str, ApprovalCacheScope)> {
+    // A turn grant must not look reusable even if a remote Core omits the spec.
+    if turn_exec_grant(request) {
+        return Vec::new();
+    }
     let metadata = request.tool_spec.as_ref().map(|spec| &spec.metadata);
     let cache = metadata.and_then(|metadata| metadata.pointer("/approval/cache"));
     if cache
@@ -382,7 +432,7 @@ fn render_approval_actions(
     let id = request.approval_id.clone();
     let (approve_id, deny_id) = (id.clone(), id.clone());
     let allow = kit::button(SharedString::from(format!("approve-{id}")))
-        .faded_label("Разрешить один раз")
+        .faded_label(allow_label(request))
         .children(show_shortcut.then(|| key_hint(shortcut)))
         .primary()
         .small()
@@ -482,9 +532,14 @@ fn render_approval_preview(
     cx: &mut Context<Chat>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    let directory = command_directory(request);
     let summary = request
         .preview
         .as_ref()
+        // The legacy shell summary names the project, not the requested workdir.
+        .filter(|preview| {
+            directory.is_none() || preview.kind != "command" || !preview.affected_files.is_empty()
+        })
         .map(|preview| {
             if preview.affected_files.is_empty() {
                 preview.summary.clone()
@@ -554,6 +609,16 @@ fn render_approval_preview(
                         .child(faded(summary))
                 })),
         )
+        .children(directory.map(|path| {
+            div()
+                .id(SharedString::from(format!("approval-directory-{id}")))
+                .max_h(prefs::scaled(72.))
+                .overflow_y_scroll()
+                .whitespace_normal()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!("Папка запуска: {path:?}"))
+        }))
         .children(approval_reason(request).map(|reason| div().text_sm().child(reason)))
         .children(diff.map(|diff| div().w_full().h(prefs::scaled(220.)).child(diff)))
         .children(body.map(|body| {
@@ -605,7 +670,8 @@ fn render_approval_preview(
 #[cfg(test)]
 mod approval_scope_tests {
     use super::{
-        AppApprovalRequest, ApprovalCacheScope, approval_title, cache_choices, grouped_approval_ids,
+        AppApprovalRequest, ApprovalCacheScope, allow_label, approval_body, approval_title,
+        cache_choices, command_directory, grouped_approval_ids,
     };
     use proteus_contracts::domain::ToolCall;
 
@@ -621,6 +687,51 @@ mod approval_scope_tests {
             String::new(),
             None,
         )
+    }
+
+    #[test]
+    fn terminal_approval_shows_the_requested_directory_and_sandbox_mode() {
+        let mut r = request("one", "/project");
+        assert!(command_directory(&r).is_none());
+        for tool in ["exec_command", "shell"] {
+            let key = if tool == "shell" { "command" } else { "cmd" };
+            r.call = ToolCall::new("one", tool, serde_json::json!({(key):"pwd"}));
+            assert_eq!(command_directory(&r).unwrap(), r.cwd);
+            assert_eq!(approval_title(&r), "Выполнить команду?");
+            r.call.args["workdir"] = "теста".into();
+            assert_eq!(command_directory(&r).unwrap(), r.cwd.join("теста"));
+            r.call.args["workdir"] = "/other/project".into();
+            r.call.args["with_escalated_permissions"] = true.into();
+            assert_eq!(
+                command_directory(&r).unwrap(),
+                std::path::Path::new("/other/project")
+            );
+            assert!(approval_title(&r).contains("без песочницы"));
+            assert_eq!(allow_label(&r), "Разрешить один раз");
+        }
+    }
+
+    #[test]
+    fn turn_grant_is_not_described_as_a_one_shot_command() {
+        let mut r = request("grant", "/project");
+        r.call = ToolCall::new(
+            "grant",
+            "request_permissions",
+            serde_json::json!({
+                "permissions": ["escalated_exec"], "justification": "Проверка"
+            }),
+        );
+        assert_eq!(allow_label(&r), "Разрешить до конца хода");
+        assert!(cache_choices(&r).is_empty());
+        assert!(
+            approval_body(&r)
+                .unwrap()
+                .contains("без повторного подтверждения")
+        );
+        assert!(command_directory(&r).is_none());
+        r.call.args["permissions"] = serde_json::json!(["escalated_exec", "unknown"]);
+        assert!(approval_body(&r).unwrap().contains("unknown"));
+        assert_eq!(approval_title(&r), "Разрешить вызов?");
     }
 
     #[test]
