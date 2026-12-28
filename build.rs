@@ -72,6 +72,13 @@ fn main() {
         && std::env::var("PROFILE").as_deref() == Ok("release")
     {
         println!("cargo:rustc-link-arg-bin=proteus-native=-Wl,-z,pack-relative-relocs,--icf=safe");
+        // Pass the script directly to the driver: -Wl, would split paths containing commas.
+        let layout = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/text-layout.ld");
+        println!("cargo:rerun-if-changed={}", layout.display());
+        println!(
+            "cargo:rustc-link-arg-bin=proteus-native=-T{}",
+            layout.display()
+        );
     }
     let revision = tracked_revision().unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=PROTEUS_BUILD_COMMIT={revision}");

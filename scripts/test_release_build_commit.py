@@ -22,6 +22,7 @@ class BuildCommitIntegrationTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="proteus build commit ", dir=fixtures)
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        self.bin_name = "build-commit-fixture"
         self.checkout = self.root / "checkout"
         (self.checkout / "src").mkdir(parents=True)
         (self.checkout / "Cargo.toml").write_text(
@@ -71,7 +72,7 @@ class BuildCommitIntegrationTests(unittest.TestCase):
         artifacts = [record for record in records
                      if record.get("reason") == "compiler-artifact"
                      and record["target"]["kind"] == ["bin"]
-                     and record["target"]["name"] == "build-commit-fixture"]
+                     and record["target"]["name"] == self.bin_name]
         self.assertEqual(len(artifacts), 1, result.stdout)
         self.assertIs(artifacts[0]["fresh"], fresh, result.stderr)
         output = subprocess.check_output(
@@ -90,6 +91,25 @@ class BuildCommitIntegrationTests(unittest.TestCase):
         name = self.git("symbolic-ref", "-q", "HEAD")
         path = Path(self.git("rev-parse", "--git-path", name))
         return (self.checkout / path).resolve()
+
+    def test_linux_native_relinks_when_only_the_text_layout_changes(self):
+        host = subprocess.check_output(["rustc", "-vV"], env=self.env, text=True)
+        if "host: x86_64-unknown-linux-gnu" not in host:
+            self.skipTest("layout is specific to glibc Linux x86_64")
+        # Exercise the real release-bin flags, from a path containing spaces
+        # and a comma. Other fixtures build without the Desktop linker script.
+        self.checkout = self.checkout.rename(self.root / "desktop, native")
+        self.bin_name = "proteus-native"
+        for name in ("Cargo.toml", "Cargo.lock"):
+            path = self.checkout / name
+            path.write_text(path.read_text().replace("build-commit-fixture", self.bin_name))
+        layout = self.checkout / "scripts/text-layout.ld"
+        layout.parent.mkdir()
+        shutil.copyfile(BUILD_SCRIPT.parent / "scripts/text-layout.ld", layout)
+        self.initialize()
+        revision = self.rebuild_then_reuse()
+        layout.write_text(layout.read_text() + "\n/* layout updated */\n")
+        self.rebuild_then_reuse(revision=revision)
 
     def test_packed_nested_ref_stays_fresh_then_tracks_new_loose_ref(self):
         self.initialize()
