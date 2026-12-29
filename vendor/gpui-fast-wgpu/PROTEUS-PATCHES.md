@@ -42,3 +42,9 @@ On Linux with Vulkan, shared device allocations start at 8 MiB and grow to
 16 MiB. WGPU 30 derives a 4–8 MiB host allocation range from this setting.
 Large textures may receive dedicated allocations. The scroll cache budget
 and maximum texture dimensions are unchanged.
+
+## Owned raster uploads (DOT 1035)
+
+The upload queue reuses tight owned buffers from GPUI's `insert_cow` and
+swizzles RGBA targets in place. Borrowed buffers and vectors with spare
+capacity are copied to exact-sized storage before being queued.

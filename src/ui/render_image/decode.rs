@@ -128,7 +128,7 @@ fn oriented_thumbnail(
                     reverse_y,
                 };
                 let rgb = resize_to_fit(&view, edge);
-                return bgra(DynamicImage::ImageRgb8(rgb).into_rgba8());
+                return dynamic_bgra(DynamicImage::ImageRgb8(rgb));
             }
             DynamicImage::ImageRgba8(source) => {
                 let view = QuarterTurn {
@@ -169,7 +169,24 @@ fn thumbnail(image: DynamicImage, edge: u32) -> image::RgbaImage {
     } else {
         image.resize_exact(w, h, image::imageops::FilterType::Triangle)
     };
-    bgra(image.into_rgba8())
+    dynamic_bgra(image)
+}
+
+fn dynamic_bgra(image: DynamicImage) -> image::RgbaImage {
+    match image {
+        DynamicImage::ImageRgb8(rgb) if rgb.color_space() == image::metadata::Cicp::SRGB => {
+            // The stock sRGB RGB8 cast only adds opaque alpha. Write the
+            // display order directly instead of revisiting the output.
+            let mut out = image::RgbaImage::new(rgb.width(), rgb.height());
+            let (src, _) = rgb.as_raw().as_chunks::<3>();
+            let (dst, _) = (&mut *out).as_chunks_mut::<4>();
+            for (&[r, g, b], pixel) in src.iter().zip(dst) {
+                *pixel = [b, g, r, 255];
+            }
+            out
+        }
+        other => bgra(other.into_rgba8()),
+    }
 }
 
 fn bgra(mut rgba: image::RgbaImage) -> image::RgbaImage {

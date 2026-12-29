@@ -17,14 +17,11 @@ enum PaintSpans {
 }
 
 impl PaintSpans {
-    fn new(ranges: &[Option<Range<usize>>], palette_limit: usize) -> Self {
+    fn new(ranges: &[Range<usize>], palette_limit: usize) -> Self {
         // Direction-independent byte ranges and palette IDs fit in most diffs.
         // Leave enormous files on native-width indices rather than truncating.
         if palette_limit <= u32::MAX as usize
-            && ranges
-                .iter()
-                .flatten()
-                .all(|row| row.len() <= u32::MAX as usize)
+            && ranges.iter().all(|row| row.len() <= u32::MAX as usize)
         {
             Self::Compact(Vec::new())
         } else {
@@ -245,7 +242,7 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Option<Side> {
     let mut ranges = if sparse {
         Vec::with_capacity(file.removed)
     } else {
-        vec![None; file.lines.len()]
+        vec![0..0; file.lines.len()]
     };
     for row in file.syntax_rows() {
         let Some((index, line)) = row else {
@@ -262,7 +259,7 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Option<Side> {
         let start = offset;
         offset += append_expanded(&mut source, &line.text);
         if !old || line.kind == Kind::Removed {
-            let range = Some(start..offset);
+            let range = start..offset;
             if let Some(rows) = &mut rows {
                 rows.push(index);
                 ranges.push(range);
@@ -287,7 +284,7 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Option<Side> {
     Some(side)
 }
 
-fn project_styles(ranges: Vec<Option<Range<usize>>>, mut styles: Vec<Span>) -> Option<Side> {
+fn project_styles(ranges: Vec<Range<usize>>, mut styles: Vec<Span>) -> Option<Side> {
     // StyledText supplies the inherited style in gaps. A resolved default
     // style has the same effect, so there is no reason to retain it per row.
     styles.retain(|(_, style)| *style != HighlightStyle::default());
@@ -301,10 +298,10 @@ fn project_styles(ranges: Vec<Option<Range<usize>>>, mut styles: Vec<Span>) -> O
     // Both sequences are ordered; do not rescan every token for every line.
     let mut at = 0;
     for range in ranges {
-        let Some(range) = range else {
+        if range.is_empty() {
             ends.push(spans.len());
             continue;
-        };
+        }
         while at < styles.len() && styles[at].0.end <= range.start {
             at += 1;
         }
@@ -446,7 +443,7 @@ mod tests {
     #[test]
     fn default_highlight_spans_leave_no_cached_rows_without_overrides() {
         let plain = [(0..11, HighlightStyle::default())];
-        let rows = [Some(0..5), Some(6..11)];
+        let rows = [0..5, 5..5, 0..0, 6..11];
         assert!(project_styles(rows.to_vec(), plain.to_vec()).is_none());
 
         let marked = HighlightStyle {
@@ -456,7 +453,9 @@ mod tests {
         let mixed = vec![(0..2, HighlightStyle::default()), (2..8, marked)];
         let projected = project_styles(rows.to_vec(), mixed).unwrap();
         assert!(projected.line(0).eq([(2..5, marked)]));
-        assert!(projected.line(1).eq([(0..2, marked)]));
+        assert_eq!(projected.line(1).next(), None);
+        assert_eq!(projected.line(2).next(), None);
+        assert!(projected.line(3).eq([(0..2, marked)]));
     }
 
     #[test]
@@ -468,7 +467,7 @@ mod tests {
         // Absolute source offsets are not stored, only offsets within a row.
         let start = (u32::MAX as usize).saturating_add(64).min(usize::MAX - 100);
         let side = project_styles(
-            vec![None, Some(start..start + 22), Some(start + 23..start + 30)],
+            vec![0..0, start..start + 22, start + 23..start + 30],
             vec![(start + 15..start + 27, marked)],
         )
         .unwrap();
@@ -486,11 +485,8 @@ mod tests {
             ..HighlightStyle::default()
         };
         let start = u32::MAX as usize + 1;
-        let side = project_styles(
-            vec![Some(0..start + 16)],
-            vec![(start + 1..start + 9, marked)],
-        )
-        .unwrap();
+        let side =
+            project_styles(vec![0..start + 16], vec![(start + 1..start + 9, marked)]).unwrap();
         assert!(matches!(side.spans, PaintSpans::Wide(_)));
         assert!(side.line(0).eq([(start + 1..start + 9, marked)]));
     }

@@ -44,6 +44,11 @@ enum PatchSource {
     Embedded(String),
     WholeFile(diff::FilePatch),
     Wrapped(diff::FilePatch, bool),
+    Blocks {
+        blocks: Vec<diff::FilePatch>,
+        bytes: usize,
+        wrapper: Option<bool>,
+    },
 }
 
 impl PatchSource {
@@ -58,6 +63,30 @@ impl PatchSource {
                     return Self::Wrapped(file.patch.clone(), newline);
                 }
             }
+        }
+        // Wide previews normally own an exact copy of each parsed file's
+        // text already. Share only when the blocks cover every input byte.
+        if patch.len() >= 512 * 1024
+            && files.len() >= 2
+            && files.len() <= patch.len() / (4 * std::mem::size_of::<diff::FilePatch>())
+            && let Some(wrapper) = [None, Some(false), Some(true)]
+                .into_iter()
+                .find(|&wrapper| {
+                    Self::body(patch, wrapper).is_some_and(|body| {
+                        Self::blocks_match(body, files.iter().map(|file| file.patch.as_str()))
+                    })
+                })
+        {
+            let blocks = files
+                .iter()
+                .filter(|file| !file.patch.is_empty())
+                .map(|file| file.patch.clone())
+                .collect();
+            return Self::Blocks {
+                blocks,
+                bytes: patch.len(),
+                wrapper,
+            };
         }
         Self::Embedded(patch.into())
     }
@@ -78,9 +107,36 @@ impl PatchSource {
             .strip_suffix(Self::end(newline))
     }
 
+    fn body(patch: &str, wrapper: Option<bool>) -> Option<&str> {
+        match wrapper {
+            Some(newline) => Self::unwrap(patch, newline),
+            None => Some(patch),
+        }
+    }
+
+    fn blocks_match<'a>(mut text: &str, blocks: impl IntoIterator<Item = &'a str>) -> bool {
+        for block in blocks {
+            let Some(rest) = text.strip_prefix(block) else {
+                return false;
+            };
+            text = rest;
+        }
+        text.is_empty()
+    }
+
     fn matches(&self, text: &str) -> bool {
         match self {
             Self::Wrapped(file, newline) => Self::unwrap(text, *newline) == Some(file.as_str()),
+            Self::Blocks {
+                blocks,
+                bytes,
+                wrapper,
+            } => {
+                *bytes == text.len()
+                    && Self::body(text, *wrapper).is_some_and(|body| {
+                        Self::blocks_match(body, blocks.iter().map(diff::FilePatch::as_str))
+                    })
+            }
             _ => self.as_str() == text,
         }
     }
@@ -93,6 +149,23 @@ impl PatchSource {
             Self::Wrapped(file, newline) => [Self::BEGIN, file.as_str(), Self::end(*newline)]
                 .concat()
                 .into(),
+            Self::Blocks {
+                blocks,
+                bytes,
+                wrapper,
+            } => {
+                let mut text = String::with_capacity(*bytes);
+                if wrapper.is_some() {
+                    text.push_str(Self::BEGIN);
+                }
+                for block in blocks {
+                    text.push_str(block.as_str());
+                }
+                if let Some(newline) = wrapper {
+                    text.push_str(Self::end(*newline));
+                }
+                text.into()
+            }
         }
     }
 }

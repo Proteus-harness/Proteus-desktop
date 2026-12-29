@@ -366,6 +366,16 @@ impl AtlasBackend for WgpuAtlasTextures {
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> Result<AtlasTile> {
+        self.insert_cow(kind, is_image, size, Cow::Borrowed(bytes))
+    }
+
+    fn insert_cow(
+        &mut self,
+        kind: AtlasTextureKind,
+        is_image: bool,
+        size: Size<DevicePixels>,
+        bytes: Cow<'_, [u8]>,
+    ) -> Result<AtlasTile> {
         let tile = self
             .allocate(size, kind, is_image)
             .context("failed to allocate")?;
@@ -538,13 +548,10 @@ impl WgpuAtlasTextures {
         id: AtlasTextureId,
         tile_id: TileId,
         bounds: Bounds<DevicePixels>,
-        bytes: &[u8],
+        bytes: Cow<'_, [u8]>,
     ) {
-        let data = self
-            .storage
-            .get(id)
-            .map(|texture| swizzle_upload_data(bytes, texture.format).into_owned())
-            .unwrap_or_else(|| bytes.to_vec());
+        let format = self.storage.get(id).map(|texture| texture.format);
+        let data = swizzle_upload_data(bytes, format);
 
         self.pending_uploads
             .insert((id, tile_id.0), PendingUpload { bounds, data });
@@ -683,17 +690,18 @@ impl WgpuAtlasTexture {
     }
 }
 
-fn swizzle_upload_data<'a>(bytes: &'a [u8], format: wgpu::TextureFormat) -> Cow<'a, [u8]> {
-    match format {
-        wgpu::TextureFormat::Rgba8Unorm => {
-            let mut data = bytes.to_vec();
-            for pixel in data.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-            Cow::Owned(data)
+fn swizzle_upload_data(bytes: Cow<'_, [u8]>, format: Option<wgpu::TextureFormat>) -> Vec<u8> {
+    let mut data = match bytes {
+        // The pending queue did not previously retain spare input capacity.
+        Cow::Owned(data) if data.len() != data.capacity() => data.as_slice().to_vec(),
+        bytes => bytes.into_owned(),
+    };
+    if format == Some(wgpu::TextureFormat::Rgba8Unorm) {
+        for pixel in data.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
         }
-        _ => Cow::Borrowed(bytes),
     }
+    data
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -868,7 +876,8 @@ mod tests {
     fn swizzle_upload_data_preserves_bgra_uploads() {
         let input = vec![0x10, 0x20, 0x30, 0x40];
         assert_eq!(
-            swizzle_upload_data(&input, wgpu::TextureFormat::Bgra8Unorm).as_ref(),
+            swizzle_upload_data(Cow::Borrowed(&input), Some(wgpu::TextureFormat::Bgra8Unorm))
+                .as_slice(),
             input.as_slice()
         );
     }
@@ -877,9 +886,30 @@ mod tests {
     fn swizzle_upload_data_converts_bgra_to_rgba() {
         let input = vec![0x10, 0x20, 0x30, 0x40, 0xAA, 0xBB, 0xCC, 0xDD];
         assert_eq!(
-            swizzle_upload_data(&input, wgpu::TextureFormat::Rgba8Unorm).as_ref(),
+            swizzle_upload_data(Cow::Borrowed(&input), Some(wgpu::TextureFormat::Rgba8Unorm))
+                .as_slice(),
             &[0x30, 0x20, 0x10, 0x40, 0xCC, 0xBB, 0xAA, 0xDD]
         );
+    }
+
+    #[test]
+    fn tight_owned_staging_preserves_the_allocation_and_pixels() {
+        for format in [
+            None,
+            Some(wgpu::TextureFormat::Bgra8Unorm),
+            Some(wgpu::TextureFormat::Rgba8Unorm),
+        ] {
+            let input = vec![0x10, 0x20, 0x30, 0x40].into_boxed_slice().into_vec();
+            let pointer = input.as_ptr();
+            let staged = swizzle_upload_data(Cow::Owned(input), format);
+            assert_eq!(staged.as_ptr(), pointer);
+            let expected = if format == Some(wgpu::TextureFormat::Rgba8Unorm) {
+                [0x30, 0x20, 0x10, 0x40]
+            } else {
+                [0x10, 0x20, 0x30, 0x40]
+            };
+            assert_eq!(staged.as_slice(), expected.as_slice());
+        }
     }
 
     #[test]

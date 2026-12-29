@@ -228,3 +228,9 @@ of plain single-font measurements. Resolve the face lazily and fall back to
 normal measurement if the font database generation changes or the backend
 declines a query. The default platform implementation always declines. Only
 the backend knows which text boundaries are safe to measure independently.
+
+## Owned raster uploads (DOT 1035)
+
+`AtlasState` forwards raster ownership via `AtlasBackend::insert_cow`. The
+provided implementation delegates to `insert`, so existing backends still
+accept borrowed slices. Keep this hook paired with the WGPU override.

@@ -1899,6 +1899,17 @@ pub trait AtlasBackend {
         bytes: &[u8],
     ) -> Result<AtlasTile>;
 
+    /// Preserve ownership for backends which queue the bytes for a later upload.
+    fn insert_cow(
+        &mut self,
+        kind: AtlasTextureKind,
+        is_image: bool,
+        size: Size<DevicePixels>,
+        bytes: Cow<'_, [u8]>,
+    ) -> Result<AtlasTile> {
+        self.insert(kind, is_image, size, &bytes)
+    }
+
     fn remove(&mut self, tile: AtlasTile);
 
     fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize;
@@ -1971,7 +1982,7 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
                 let is_image = matches!(entry.key(), AtlasKey::Image(_));
                 let tile =
                     self.backend
-                        .insert(entry.key().texture_kind(), is_image, size, &bytes)?;
+                        .insert_cow(entry.key().texture_kind(), is_image, size, bytes)?;
                 entry.insert(tile);
                 Ok(Some(tile))
             }

@@ -233,13 +233,45 @@ fn borrowed_quarter_turns_match_full_orientation_pixel_for_pixel() {
                 full.apply_orientation(orientation);
                 for edge in [1, 13, 96, 384] {
                     let actual = oriented_thumbnail(image.clone(), orientation, edge);
+                    let (width, height) = fit(full.width(), full.height(), edge);
+                    let fitted = if (width, height) == full.dimensions() {
+                        full.clone()
+                    } else {
+                        full.resize_exact(width, height, image::imageops::FilterType::Triangle)
+                    };
+                    let expected = bgra(fitted.into_rgba8());
+                    assert_eq!(actual.color_space(), expected.color_space());
                     assert_eq!(
                         actual.as_raw(),
-                        thumbnail(full.clone(), edge).as_raw(),
+                        expected.as_raw(),
                         "{w}x{h}, {orientation:?}, edge={edge}"
                     );
                 }
             }
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn rgb_display_conversion_preserves_channel_bytes_dimensions_and_color_space() {
+    use image::metadata::Cicp;
+
+    for profile in [Cicp::SRGB, Cicp::SRGB_LINEAR] {
+        // A backing Vec can contain more samples than these two pixels.
+        let mut rgb =
+            image::RgbImage::from_raw(2, 1, vec![1, 2, 3, 254, 253, 252, 9, 8, 7]).unwrap();
+        rgb.set_color_space(profile).unwrap();
+        let input = DynamicImage::ImageRgb8(rgb);
+        let expected = bgra(input.clone().into_rgba8());
+        let actual = dynamic_bgra(input);
+        assert_eq!(actual.dimensions(), (2, 1));
+        assert_eq!(actual.color_space(), expected.color_space());
+        assert_eq!(actual.as_raw(), expected.as_raw());
+        if profile == Cicp::SRGB {
+            assert_eq!(
+                actual.as_raw().as_slice(),
+                &[3, 2, 1, 255, 252, 253, 254, 255]
+            );
         }
     }
 }

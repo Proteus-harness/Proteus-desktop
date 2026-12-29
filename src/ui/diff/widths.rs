@@ -23,7 +23,9 @@ pub(super) fn retain_unchanged_files(
         .map(|(file, index)| {
             let i = (*index)?;
             let old = &previous[i];
-            if old == file {
+            if Arc::ptr_eq(old, file)
+                || (old.patch.as_str().len() == file.patch.as_str().len() && old == file)
+            {
                 // A retained row or Copy button may still own this parsed file.
                 *file = Arc::clone(old);
                 return Some(i);
@@ -137,13 +139,13 @@ impl Measurements {
     }
 }
 
-fn max_width(
-    lines: &[crate::diff::Line],
+fn max_width<'a>(
+    lines: &'a [crate::diff::Line],
     system: &WindowTextSystem,
     run: &mut TextRun,
     size: Pixels,
+    previous: &mut Option<(&'a str, bool)>,
 ) -> Pixels {
-    let mut previous = None;
     lines
         .iter()
         .filter(|line| {
@@ -205,7 +207,7 @@ impl super::DiffView {
             });
         if !large {
             return self.measured.measure(&font, size, &self.files, |file| {
-                max_width(&file.lines, window.text_system(), &mut run, size)
+                max_width(&file.lines, window.text_system(), &mut run, size, &mut None)
             });
         }
 
@@ -224,12 +226,14 @@ impl super::DiffView {
             let mut result = Vec::with_capacity(pending.len());
             for (i, file) in pending {
                 let mut width = px(0.);
+                let mut previous = None;
                 for chunk in file.lines.chunks(128) {
                     let measured = max_width(
                         chunk,
                         &WindowTextSystem::new(system.clone()),
                         &mut run,
                         size,
+                        &mut previous,
                     );
                     width = width.max(measured);
                     futures_lite::future::yield_now().await;
@@ -393,6 +397,30 @@ mod tests {
             }
         }
         assert_eq!(cases, 576);
+    }
+
+    #[test]
+    fn different_raw_index_header_lengths_only_reuse_rendered_widths() {
+        let file = |left: &str, right: &str| {
+            let patch = format!(
+                "diff --git a/a.txt b/a.txt\nindex {left}..{right} 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-before\n+after\n"
+            );
+            Arc::new(diff::parse(&patch, &[]).remove(0))
+        };
+        let before = file("0123456", "89abcde");
+        let after = file(
+            "0123456789abcdef0123456789abcdef01234567",
+            "89abcdef0123456789abcdef0123456789abcdef",
+        );
+        assert_eq!(before.lines, after.lines);
+        assert_ne!(before.patch.as_str().len(), after.patch.as_str().len());
+        let mut current = [after.clone()];
+        let mut syntax = [Some(0)];
+        let widths =
+            retain_unchanged_files(&[before], &mut current, &mut syntax, |_| true, |_| true);
+        assert_eq!(widths, [Some(0)]);
+        assert_eq!(syntax, [None]);
+        assert!(Arc::ptr_eq(&current[0], &after));
     }
 
     #[::core::prelude::v1::test]

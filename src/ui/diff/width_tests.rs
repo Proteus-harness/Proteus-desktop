@@ -23,6 +23,28 @@ fn copy_all_shares_only_an_exact_file_block() {
     assert_eq!(shared.as_str(), raw);
 }
 
+#[::core::prelude::v1::test]
+fn wide_embedded_copy_all_shares_only_exact_file_blocks() {
+    let lines = "+новая строка\n".repeat(17_000);
+    let body = format!("*** Add File: a.txt\n{lines}*** Add File: b.txt\n{lines}");
+    for ending in ["*** End Patch", "*** End Patch\n"] {
+        let raw = format!("*** Begin Patch\n{body}{ending}");
+        let mut files = PatchInput::Embedded(&raw).files(&[]);
+        let shared = PatchSource::embedded(&raw, &files);
+        assert!(matches!(&shared, PatchSource::Blocks { .. }));
+        assert!(shared.matches(&raw));
+        assert!(!shared.matches(&raw.replacen("новая", "друга", 1)));
+        assert_eq!(shared.as_str().into_owned(), raw);
+
+        files.swap(0, 1);
+        let fallback = PatchSource::embedded(&raw, &files);
+        assert!(matches!(&fallback, PatchSource::Embedded(_)));
+        drop(files);
+        assert_eq!(fallback.as_str(), raw);
+        assert_eq!(shared.as_str(), raw);
+    }
+}
+
 /// Test the production update_patch wiring separately from OS font metrics.
 /// Distinct deterministic widths expose stale values after a move/change.
 #[::core::prelude::v1::test]
