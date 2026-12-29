@@ -138,6 +138,20 @@ fn retained_order_changed(previous: &[SharedString], next: &[SharedString]) -> b
     if previous.is_empty() || next.is_empty() {
         return false;
     }
+    if previous.len() == next.len() && previous.len() >= 64 {
+        let (prefix, suffix) = crate::order::shared_ends_by(previous, next, PartialEq::eq);
+        let end = previous.len() - suffix;
+        let a = &previous[prefix..end];
+        let b = &next[prefix..end];
+        // Moving one row rotates the changed interval by exactly one slot.
+        // Both retained sequences contain the same IDs and their order differs.
+        if a.len() >= 2
+            && ((a[0] == b[b.len() - 1] && a[1..] == b[..b.len() - 1])
+                || (b[0] == a[a.len() - 1] && b[1..] == a[..a.len() - 1]))
+        {
+            return true;
+        }
+    }
     // A small inserted or removed span is common when editing a list.
     // If its IDs don't occur elsewhere in the retained rows, no survivor
     // moved. Keep the general path for reorders, including duplicate IDs.
@@ -249,6 +263,22 @@ mod tests {
             assert!(retained_order_changed(&before, &after));
             assert!(retained_order_changed(&after, &before));
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_single_move_in_a_long_list_preserves_exact_retained_membership() {
+        let before: Vec<SharedString> = (0..256).map(|i| format!("file-{}", i % 89).into()).collect();
+        let mut after = before.clone();
+        let row = after.remove(10);
+        after.insert(217, row);
+        assert!(retained_order_changed(&before, &after));
+        assert!(retained_order_changed(&after, &before));
+        assert!(!retained_order_changed(&before, &before));
+        let mut replaced = before.clone();
+        replaced[10] = "new-item".into();
+        // ID 10 also occurs later in the old list, so the generic
+        // membership check must detect a difference with that duplicate.
+        assert!(retained_order_changed(&before, &replaced));
     }
 
     #[::core::prelude::v1::test]

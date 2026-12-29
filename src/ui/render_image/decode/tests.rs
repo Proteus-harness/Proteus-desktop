@@ -37,6 +37,67 @@ fn gif(count: usize, width: u32, height: u32) -> Vec<u8> {
 }
 
 #[::core::prelude::v1::test]
+fn row_resize_matches_large_srgb_buffers_and_keeps_other_paths() {
+    let (w, h, edge) = (1537, 959, 1151);
+    let rgba = RgbaImage::from_fn(w, h, |x, y| {
+        Rgba([
+            ((x * 13 + y * 11) % 251) as u8,
+            ((x * 19 + y) % 239) as u8,
+            ((x + y * 31) % 241) as u8,
+            ((x * 17 + y * 7) % 251) as u8,
+        ])
+    });
+    let rgb = DynamicImage::ImageRgba8(rgba.clone()).into_rgb8();
+    for img in [DynamicImage::ImageRgb8(rgb), DynamicImage::ImageRgba8(rgba)] {
+        let fast = row_resize::try_downfit(&img, edge, Orientation::NoTransforms).expect("wide scratch is on the new path");
+        let reference = thumbnail(img.clone(), edge);
+        assert_eq!(fast.dimensions(), reference.dimensions());
+        assert_eq!(fast.color_space(), reference.color_space());
+        assert!(fast.as_raw() == reference.as_raw(), "pixels differ");
+        let mut outside = img;
+        outside.set_color_space(image::metadata::Cicp::DISPLAY_P3).unwrap();
+        assert!(row_resize::try_downfit(&outside, edge, Orientation::NoTransforms).is_none());
+    }
+    let small = DynamicImage::ImageRgb8(image::RgbImage::new(800, 600));
+    assert!(row_resize::try_downfit(&small, 384, Orientation::NoTransforms).is_none());
+    assert!(row_resize::try_downfit(&small, 4096, Orientation::NoTransforms).is_none());
+    let grayscale = DynamicImage::ImageLuma8(image::GrayImage::new(w, h));
+    assert!(row_resize::try_downfit(&grayscale, edge, Orientation::NoTransforms).is_none());
+}
+
+#[::core::prelude::v1::test]
+fn single_row_resampling_matches_all_large_orientations() {
+    let src = RgbaImage::from_fn(2051, 1111, |x, y| {
+        Rgba([
+            ((x * 13 + y * 11) % 251) as u8,
+            ((x + y * 19) % 239) as u8,
+            ((x * 9 + y * 31) % 241) as u8,
+            ((x * 17 + y * 7) % 251) as u8,
+        ])
+    });
+    let rgb = DynamicImage::ImageRgba8(src.clone()).into_rgb8();
+    for img in [DynamicImage::ImageRgb8(rgb), DynamicImage::ImageRgba8(src)] {
+        for orientation in [
+            Orientation::Rotate90,
+            Orientation::Rotate270,
+            Orientation::Rotate90FlipH,
+            Orientation::Rotate270FlipH,
+            Orientation::FlipHorizontal,
+            Orientation::FlipVertical,
+            Orientation::Rotate180,
+        ] {
+            let fast = row_resize::try_downfit(&img, 1301, orientation).expect("large oriented scratch");
+            let reference = oriented_thumbnail(img.clone(), orientation, 1301);
+            assert_eq!(fast.dimensions(), reference.dimensions());
+            assert_eq!(fast.color_space(), reference.color_space());
+            assert!(fast.as_raw() == reference.as_raw(), "pixel mismatch for {orientation:?}");
+        }
+        assert!(row_resize::try_downfit(&img, 4096, Orientation::Rotate90).is_none());
+        assert!(row_resize::try_downfit(&img, 384, Orientation::FlipHorizontal).is_none());
+    }
+}
+
+#[::core::prelude::v1::test]
 fn scale_has_a_hard_device_pixel_cap() {
     assert_eq!(edge(1.), 288);
     assert_eq!(edge(2.), 384);
@@ -144,6 +205,19 @@ fn jpeg_exif_orientation_is_applied_before_fitting() {
         preview.image.as_bytes(0).unwrap(),
         thumbnail(expected, 32).as_raw()
     );
+}
+
+#[::core::prelude::v1::test]
+fn wide_gif_reuses_row_scratch_without_changing_frame_sizes_or_delays() {
+    let preview = large(gif(5, 4096, 2048)).unwrap();
+    assert_eq!(preview.image.frame_count(), 5);
+    for i in 0..5 {
+        let dimensions = preview.image.size(i);
+        assert_eq!((dimensions.width.0, dimensions.height.0), (512, 256));
+        assert_eq!(preview.image.delay(i).numer_denom_ms(), ((i as u32 + 1) * 10, 1));
+        let pixel = if i % 2 == 0 { [0, 0, 255, 255] } else { [255, 0, 0, 255] };
+        assert_eq!(&preview.image.as_bytes(i).unwrap()[..4], &pixel);
+    }
 }
 
 #[::core::prelude::v1::test]
@@ -277,6 +351,23 @@ fn rgb_display_conversion_preserves_channel_bytes_dimensions_and_color_space() {
 }
 
 #[::core::prelude::v1::test]
+fn rgb_display_conversion_has_no_row_or_backing_padding() {
+    for (w, h) in [(0, 3), (9, 0), (1, 1), (7, 3), (65, 17), (289, 11)] {
+        let count = (w * h) as usize;
+        for padding in 0..=8 {
+            let data = (0..count * 3 + padding).map(|i| (i % 251) as u8).collect();
+            let input = DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, data).unwrap());
+            let expected = bgra(input.clone().into_rgba8());
+            let actual = dynamic_bgra(input);
+            assert_eq!(actual.dimensions(), (w, h));
+            assert_eq!(actual.color_space(), expected.color_space());
+            assert_eq!(actual.as_raw().len(), count * 4);
+            assert_eq!(actual.as_raw(), expected.as_raw());
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
 fn local_thumbnail_metadata_does_not_decode_pixels_or_require_a_valid_header() {
     assert_eq!(aspect(&gif(2, 8, 32)), Some(0.25));
     assert_eq!(aspect(b"\x89PNG\r\n\x1a\n"), None);
@@ -320,4 +411,48 @@ fn owned_jpeg_input_does_not_hold_spare_capacity_into_decode() {
     assert_eq!(input.read_to_end(&mut output).unwrap(), 90_000);
     assert!(output.capacity() < spare);
     assert!(output.iter().all(|&byte| byte == 7));
+}
+
+#[::core::prelude::v1::test]
+fn shrinking_a_previous_gif_frame_keeps_display_channels_and_exact_dimensions() {
+    let mut pixels = RgbaImage::from_fn(2051, 1139, |x, y| {
+        Rgba([(x ^ y) as u8, y.wrapping_sub(x) as u8, x as u8, (x + 3 * y) as u8])
+    });
+    let (w, h) = (1023, 550);
+    assert_ne!(fit(pixels.width(), pixels.height(), w), (w, h));
+    let expected =
+        image::imageops::resize(&pixels, w, h, image::imageops::FilterType::Triangle);
+    let actual = row_resize::try_reshrink_bgra(&pixels, w, h).unwrap();
+    assert_eq!(actual.dimensions(), (w, h));
+    assert_eq!(actual.color_space(), expected.color_space());
+    assert_eq!(actual.as_raw(), expected.as_raw());
+    assert!(row_resize::try_reshrink_bgra(&pixels, 100, 40).is_none());
+
+    pixels.set_color_space(image::metadata::Cicp::DISPLAY_P3).unwrap();
+    assert!(row_resize::try_reshrink_bgra(&pixels, w, h).is_none());
+}
+
+#[::core::prelude::v1::test]
+fn fused_large_rgb_turn_matches_the_two_pass_bgra_path() {
+    let (width, height) = (1351, 777); // Non-square and just above the large-image threshold.
+    let mut raw: Vec<u8> = (0..width * height * 3).map(|i| ((i * 13 + i / 77) % 251) as u8).collect();
+    raw.extend([41, 42, 43]); // Samples past the declared image are not pixels.
+    let pixels = image::RgbImage::from_raw(width, height, raw).unwrap();
+    for (orientation, reverse_x, reverse_y) in [
+        (Orientation::Rotate90FlipH, false, false),
+        (Orientation::Rotate90, false, true),
+        (Orientation::Rotate270FlipH, true, true),
+        (Orientation::Rotate270, true, false),
+    ] {
+        for color in [image::metadata::Cicp::SRGB, image::metadata::Cicp::DISPLAY_P3] {
+            let mut source = pixels.clone();
+            source.set_color_space(color).unwrap();
+            let view = QuarterTurn { source: &source, reverse_x, reverse_y };
+            let expected = dynamic_bgra(DynamicImage::ImageRgb8(resize_to_fit(&view, 4096)));
+            let actual = oriented_thumbnail(DynamicImage::ImageRgb8(source), orientation, 4096);
+            assert_eq!(actual.dimensions(), expected.dimensions());
+            assert_eq!(actual.color_space(), expected.color_space());
+            assert!(actual.as_raw() == expected.as_raw(), "pixel mismatch for {orientation:?}, {color:?}");
+        }
+    }
 }

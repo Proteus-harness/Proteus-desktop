@@ -309,13 +309,22 @@ impl SessionList {
             // A remote page may still be on its way.
             return None;
         }
-        let old_rows: HashSet<_> = self.slots[before..old_top]
+        let old = &self.slots[before..old_top];
+        let next = &slots[start..end];
+        let first_appended = &next[old.len()].id;
+        // A matching old prefix proves each row is already known. In the
+        // append-only case, also prove the first appended row is new.
+        let proven = old
             .iter()
-            .map(|slot| &slot.id)
-            .collect();
-        let new = slots[start..end]
-            .iter()
-            .position(|slot| !old_rows.contains(&slot.id))?;
+            .zip(next)
+            .take_while(|(old, next)| old.id == next.id && &old.id != first_appended)
+            .count();
+        let new = if proven == old.len() {
+            proven
+        } else {
+            let old_rows: HashSet<_> = old.iter().map(|slot| &slot.id).collect();
+            proven + next[proven..].iter().position(|slot| !old_rows.contains(&slot.id))?
+        };
         self.more_at_top = None;
         Some(ListOffset {
             item_ix: start + new,
@@ -578,6 +587,13 @@ mod tests {
                 assert!(list.more_at_top.is_some());
                 // No next cursor and ≤ 5 roots: the button disappears when
                 // the last matching chat arrives, not in a separate layout.
+                // A server overlap can place a known chat before the first new one.
+                // Test the anchor calculation without installing duplicated rows.
+                let mut overlapping = layout(chat("final"));
+                overlapping.insert(3, LayoutSlot { id: chat("old2"), focus: None });
+                assert_eq!(list.new_rows_at_more(&overlapping).unwrap().item_ix, 4);
+                assert!(list.more_at_top.is_none());
+                list.more_toggled(&path, true);
                 list.set_layout(layout(chat("final")), vec![], None, window);
                 assert_eq!(list.scroll.logical_scroll_top().item_ix, 3);
                 assert!(list.more_at_top.is_none());

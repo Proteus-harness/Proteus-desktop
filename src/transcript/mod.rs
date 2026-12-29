@@ -194,6 +194,15 @@ impl Transcript {
         &self.entries
     }
 
+    /// Detect active rows without scanning the normal settled or single-stream transcript.
+    pub(crate) fn has_streaming_rows(&self) -> bool {
+        match self.streaming {
+            Streaming::None => false,
+            Streaming::One(_) => true,
+            Streaming::Untracked => self.entries.iter().any(|row| row.streaming),
+        }
+    }
+
     /// Independent rows in windows of this transcript share one key space.
     pub(crate) fn empty_window(&self) -> Self {
         Self {

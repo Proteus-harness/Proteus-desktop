@@ -19,12 +19,25 @@ fn message(id: u128, streaming: bool) -> AppTranscriptMessage {
 }
 
 fn active(transcript: &Transcript) -> Vec<usize> {
-    transcript
+    let active: Vec<_> = transcript
         .entries()
         .iter()
         .enumerate()
         .filter_map(|(i, row)| row.streaming.then_some(i))
-        .collect()
+        .collect();
+    assert_eq!(transcript.has_streaming_rows(), !active.is_empty());
+    active
+}
+
+#[test]
+fn untracked_streams_can_leave_only_settled_rows() {
+    let mut transcript = Transcript::default();
+    transcript.reset(vec![message(1, true), message(2, true), message(3, false)]);
+    assert_eq!(active(&transcript), [0, 1]);
+    transcript.remove(0..2);
+    assert!(matches!(transcript.streaming, super::Streaming::Untracked));
+    assert_eq!(transcript.entries().len(), 1);
+    assert!(active(&transcript).is_empty());
 }
 
 fn request(transcript: &mut Transcript) {
@@ -108,6 +121,26 @@ fn appending_live_rows_to_independent_windows_does_not_copy_streaming_authority(
         assert_eq!(active(&archive), [2]);
         request(&mut archive);
     }
+}
+
+#[test]
+fn active_row_presence_tracks_single_and_untracked_windows() {
+    let mut t = Transcript::default();
+    assert!(!t.has_streaming_rows());
+    t.reset(vec![message(1, false), message(2, true), message(3, false)]);
+    assert!(t.has_streaming_rows());
+    t.prepend(vec![message(4, false)]);
+    t.remove(0..1);
+    assert_eq!(t.has_streaming_rows(), !active(&t).is_empty());
+    t.remove(1..2);
+    assert!(!t.has_streaming_rows());
+
+    t.reset(vec![message(1, true), message(2, false), message(3, true)]);
+    assert!(t.has_streaming_rows());
+    t.set_streaming(0, false);
+    assert!(t.has_streaming_rows());
+    t.set_streaming(2, false);
+    assert!(!t.has_streaming_rows());
 }
 
 fn item(id: &str, streaming: bool) -> Item {
