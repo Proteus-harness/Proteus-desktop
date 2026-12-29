@@ -1,6 +1,7 @@
 //! Thumbnail preparation follows Zed's native image pipeline:
 //! crates/language_model/src/request.rs. Apply orientation before resizing;
 //! unlike model attachments, previews never retain encoded/full-size sources.
+use std::borrow::Cow;
 use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
@@ -196,13 +197,13 @@ fn bgra(mut rgba: image::RgbaImage) -> image::RgbaImage {
     rgba
 }
 
-pub(in crate::ui) fn prepare(bytes: Vec<u8>, edge: u32) -> Result<Preview> {
-    decode(bytes, edge.clamp(1, 384))
+pub(in crate::ui) fn prepare<'a>(bytes: impl Into<Cow<'a, [u8]>>, edge: u32) -> Result<Preview> {
+    decode(bytes.into(), edge.clamp(1, 384))
 }
 
 pub(super) fn large(bytes: Vec<u8>) -> Result<Preview> {
     // Keep a single foreground texture under 64 MiB even on a HiDPI screen.
-    decode(bytes, 4096)
+    decode(Cow::Owned(bytes), 4096)
 }
 
 /// The pinned JPEG decoder reads the entire input into a new empty Vec
@@ -252,7 +253,7 @@ impl Seek for OwnedJpeg {
     }
 }
 
-fn decode(bytes: Vec<u8>, edge: u32) -> Result<Preview> {
+fn decode(bytes: Cow<'_, [u8]>, edge: u32) -> Result<Preview> {
     let format = image::guess_format(&bytes)?;
     if !matches!(
         format,
@@ -275,15 +276,16 @@ fn decode(bytes: Vec<u8>, edge: u32) -> Result<Preview> {
                 still(decoder, edge)?
             }
         }
-        ImageFormat::Jpeg if bytes.len() >= 64 * 1024 => {
+        ImageFormat::Jpeg if matches!(bytes, Cow::Owned(_)) && bytes.len() >= 64 * 1024 => {
             // Keep the same reader/decoder limits and orientation path.
-            let mut reader = ImageReader::with_format(OwnedJpeg(Cursor::new(bytes)), format);
+            let mut reader =
+                ImageReader::with_format(OwnedJpeg(Cursor::new(bytes.into_owned())), format);
             reader.limits(limits());
             still(reader.into_decoder()?, edge)?
         }
         _ => {
-            // PNG and JPEG decoders can release their encoded input as
-            // soon as they produce pixels, before resizing allocates scratch.
+            // Drafts lend the bytes they need for send/view. Owned inputs can
+            // be released as soon as decoding finishes, before resizing.
             let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
             reader.limits(limits());
             still(reader.into_decoder()?, edge)?

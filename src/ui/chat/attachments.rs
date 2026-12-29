@@ -2,9 +2,11 @@
 //! pastes, checked against the host limits before they are sent.
 
 use crate::ui::kit::Frame as _;
+use std::cell::OnceCell;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -14,52 +16,115 @@ use super::Chat;
 use super::attachment_io::{self, Batch, Budget, ClipboardReject, Prepared, Source};
 use crate::ui::kit::Hint as _;
 use crate::ui::tip::Tip as _;
-use crate::ui::{kit, prefs};
+use crate::ui::{kit, prefs, render_image};
+use gpui_kit::assets::IconName as Lucide;
 
 const THUMB: f32 = 56.;
 
-/// One immutable raw image for the preview, failed draft and send worker.
+/// Only the original is passed to the send worker. It never goes through
+/// GPUI's application-lifetime image asset cache.
 #[derive(Clone)]
 pub(super) struct Attachment {
-    /// Local occurrence, not the content hash: identical files can coexist.
-    id: u64,
     name: String,
-    preview: Arc<Image>,
-    aspect: Option<f32>,
+    bytes: Arc<Vec<u8>>,
 }
 
 impl Attachment {
-    fn thumbnail(&self, aspect: f32, cx: &App) -> Stateful<Div> {
-        let source = self.preview.clone();
-        let name = SharedString::from(self.name.clone());
-        div()
-            .id("preview")
-            .size_full()
-            .cursor_pointer()
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                let source = source.clone();
-                crate::ui::render_image::open(
-                    name.clone(),
-                    move || Ok(source.bytes.clone()),
-                    window,
-                    cx,
-                );
-            })
-            .child(crate::ui::render_image::contained(
-                img(self.preview.clone()).rounded(cx.theme().radius),
-                aspect,
-            ))
+    pub(super) fn encode(self) -> anyhow::Result<ImageAttachment> {
+        ImageAttachment::from_bytes(self.name, &self.bytes)
+    }
+}
+
+#[derive(Clone)]
+struct DraftImage {
+    /// Local occurrence, not the content hash: identical files can coexist.
+    id: u64,
+    original: Attachment,
+    aspect: Option<f32>,
+    /// Shared through send, queue and restore. Empty while loading; None on
+    /// decode failure, which must not prevent sending a host-approved source.
+    preview: Rc<OnceCell<Option<Arc<render_image::Bitmap>>>>,
+}
+
+impl DraftImage {
+    fn load_preview(&self, cx: &mut Context<Chat>) {
+        // One full-size decode at a time across drafts. Neither the wait nor
+        // the resize blocks sending, even if the whole batch was pasted at once.
+        static LOADER: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
+            LazyLock::new(|| async_channel::bounded(1));
+        let target = Rc::downgrade(&self.preview);
+        let source = Arc::downgrade(&self.original.bytes);
+        cx.spawn(async move |chat, cx| {
+            let (enter, leave) = &*LOADER;
+            if enter.send(()).await.is_err() {
+                return;
+            }
+            if target.strong_count() > 0 {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let source = source.upgrade()?;
+                        render_image::decode::prepare(source.as_slice(), 384).ok()
+                    })
+                    .await;
+                let _ = chat.update(cx, |_, cx| {
+                    if let Some(target) = target.upgrade() {
+                        let _ = target
+                            .set(result.map(|p| render_image::Bitmap::new(p.image, Some(cx))));
+                        cx.notify();
+                    }
+                });
+            }
+            let _ = leave.try_recv();
+        })
+        .detach();
     }
 
-    pub(super) fn encode(self) -> anyhow::Result<ImageAttachment> {
-        ImageAttachment::from_bytes(self.name, &self.preview.bytes)
+    fn thumbnail(&self, aspect: f32, cx: &App) -> Stateful<Div> {
+        let source = self.original.bytes.clone();
+        let name = SharedString::from(self.original.name.clone());
+        let frame =
+            div()
+                .id("preview")
+                .size_full()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    let source = source.clone();
+                    render_image::open(name.clone(), move || Ok((*source).clone()), window, cx);
+                });
+        match self.preview.get() {
+            Some(Some(bitmap)) => {
+                let weak = Arc::downgrade(bitmap);
+                let image =
+                    img(move |_: &mut Window, _: &mut App| render_image::load(&weak).map(Ok));
+                frame.child(render_image::retain(
+                    "bitmap-lease",
+                    self.id,
+                    Arc::downgrade(bitmap),
+                    render_image::contained(image.rounded(cx.theme().radius), aspect)
+                        .id(("bitmap", self.id)),
+                ))
+            }
+            status => {
+                let icon = if status.is_none() {
+                    Lucide::LoaderCircle
+                } else {
+                    Lucide::ImageOff
+                };
+                frame
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(icon).small().tone(IconTone::Muted))
+            }
+        }
     }
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Attachments {
-    items: Vec<Attachment>,
+    items: Vec<DraftImage>,
 }
 
 impl Attachments {
@@ -72,11 +137,17 @@ impl Attachments {
     }
 
     pub(super) fn images(&self) -> Vec<Attachment> {
-        self.items.clone()
+        self.items
+            .iter()
+            .map(|item| item.original.clone())
+            .collect()
     }
 
     pub(super) fn image_names(&self) -> Vec<String> {
-        self.items.iter().map(|item| item.name.clone()).collect()
+        self.items
+            .iter()
+            .map(|item| item.original.name.clone())
+            .collect()
     }
 
     pub(super) fn render_pending(&self, cx: &App) -> Option<AnyElement> {
@@ -93,7 +164,7 @@ impl Attachments {
                         .max_w_full()
                         .h(prefs::scaled(height))
                         .flex_none()
-                        .tip_text(item.name.as_str())
+                        .tip_text(item.original.name.as_str())
                         .child(item.thumbnail(width / height, cx))
                 }))
                 .into_any_element()
@@ -103,8 +174,12 @@ impl Attachments {
     fn budget(&self) -> Budget {
         Budget {
             slots: MAX_INPUT_IMAGES.saturating_sub(self.items.len()),
-            bytes: MAX_IMAGE_BYTES
-                .saturating_sub(self.items.iter().map(|item| item.preview.bytes.len()).sum()),
+            bytes: MAX_IMAGE_BYTES.saturating_sub(
+                self.items
+                    .iter()
+                    .map(|item| item.original.bytes.len())
+                    .sum(),
+            ),
         }
     }
 
@@ -120,34 +195,39 @@ impl Attachments {
     #[cfg(test)]
     pub(super) fn add(&mut self, name: String, bytes: Vec<u8>) -> Result<(), String> {
         self.add_prepared(attachment_io::prepare(name, bytes)?)
+            .map(|_| ())
     }
 
-    fn add_prepared(&mut self, prepared: Prepared) -> Result<(), String> {
+    fn add_prepared(&mut self, prepared: Prepared) -> Result<&DraftImage, String> {
         let Prepared {
             aspect,
             name,
-            mime_type,
             bytes,
         } = prepared;
-        let format = ImageFormat::from_mime_type(mime_type)
-            .ok_or_else(|| format!("{name}: поддерживаются PNG, JPEG, WebP и GIF"))?;
         if self.items.len() >= MAX_INPUT_IMAGES {
             return Err(format!(
                 "{name}: к сообщению можно приложить не больше {MAX_INPUT_IMAGES} изображений"
             ));
         }
-        let total: usize = self.items.iter().map(|item| item.preview.bytes.len()).sum();
+        let total: usize = self
+            .items
+            .iter()
+            .map(|item| item.original.bytes.len())
+            .sum();
         if total + bytes.len() > MAX_IMAGE_BYTES {
             return Err(format!("{name}: изображения сообщения вместе больше 5 МиБ"));
         }
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        self.items.push(Attachment {
+        self.items.push(DraftImage {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            name,
+            original: Attachment {
+                name,
+                bytes: Arc::new(bytes),
+            },
             aspect,
-            preview: Arc::new(Image::from_bytes(format, bytes)),
+            preview: Rc::default(),
         });
-        Ok(())
+        Ok(self.items.last().unwrap())
     }
 }
 
@@ -344,8 +424,9 @@ impl Chat {
     fn finish_attachments(&mut self, batch: Batch, cx: &mut Context<Self>) {
         let mut errors = batch.errors;
         for image in batch.images {
-            if let Err(error) = self.attachments.add_prepared(image) {
-                errors.push(error);
+            match self.attachments.add_prepared(image) {
+                Ok(item) => item.load_preview(cx),
+                Err(error) => errors.push(error),
             }
         }
         if !errors.is_empty() {
@@ -369,7 +450,7 @@ impl Chat {
                 .h(prefs::scaled(THUMB))
                 .flex_none()
                 .frame(cx)
-                .tip_text(item.name.as_str())
+                .tip_text(item.original.name.as_str())
                 .child(
                     item.thumbnail(width / THUMB, cx).relative().child(
                         div()
@@ -519,14 +600,14 @@ mod tests {
         draft.add(name.to_owned(), png(24)).unwrap();
         let saved = std::mem::take(&mut draft);
         assert!(draft.is_empty());
-        let tooltip: SharedString = saved.items[0].name.as_str().into();
+        let tooltip: SharedString = saved.items[0].original.name.as_str().into();
         let send = saved.images();
         assert_eq!(saved.image_names(), [name, name]);
 
         draft = saved;
         assert!(draft.remove(draft.items[0].id));
         assert_eq!(draft.len(), 1);
-        assert_eq!(draft.items[0].preview.bytes, png(24));
+        assert_eq!(*draft.items[0].original.bytes, png(24));
         assert_eq!(tooltip.as_str(), name);
 
         let sent = send
@@ -580,5 +661,99 @@ mod tests {
             .collect();
         assert_eq!(images.len(), MAX_INPUT_IMAGES);
         assert_eq!(images[0].mime_type, "image/png");
+    }
+
+    // Keep all uses of the process-wide preview loader on one test dispatcher.
+    #[::core::prelude::v1::test]
+    fn async_draft_preview_follows_draft_owners_not_the_send_worker() {
+        use super::{Batch, attachment_io, render_image};
+        use crate::ui::chat::{Chat, Session};
+        use gpui_kit::{AppContext as _, WeakEntity};
+        use std::{cell::Cell, io::Cursor, rc::Rc, sync::Arc};
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let chat = app.add_empty_window().update(|window, cx| {
+            cx.new(|cx| {
+                Chat::base(
+                    None,
+                    WeakEntity::new_invalid(),
+                    Session::new("draft-preview".into()),
+                    Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                )
+            })
+        });
+        app.run_until_parked();
+        let notified = Rc::new(Cell::new(false));
+        let _observe = app.update(|cx| {
+            let notified = notified.clone();
+            cx.observe(&chat, move |_, _| notified.set(true))
+        });
+
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(512, 256, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        let start = |app: &mut ::gpui::TestAppContext| {
+            chat.update(app, |chat, cx| {
+                let mut batch = Batch::default();
+                let image = attachment_io::prepare("red.png".into(), bytes.clone()).unwrap();
+                batch.images.push(image);
+                chat.finish_attachments(batch, cx);
+                std::mem::take(&mut chat.attachments)
+            })
+        };
+
+        // Removing the last owner before the first poll must not schedule a decode.
+        let canceled = start(&mut app);
+        let source = Arc::downgrade(&canceled.items[0].original.bytes);
+        let target = Rc::downgrade(&canceled.items[0].preview);
+        drop(canceled);
+        assert!(source.upgrade().is_none() && target.upgrade().is_none());
+        let dispatched = app.dispatcher.tick(false);
+        let decoded = app.dispatcher.tick(true);
+        app.run_until_parked();
+        assert!(dispatched && !decoded, "canceled preview scheduled work");
+        assert!(!notified.get());
+
+        // Run the worker, then release the draft before the UI receives its result.
+        let stale = start(&mut app);
+        let dispatched = app.dispatcher.tick(false);
+        let decoded = app.dispatcher.tick(true);
+        drop(stale);
+        app.run_until_parked();
+        assert!(dispatched && decoded, "expected a background decode");
+        assert!(!notified.get(), "stale preview notified the chat");
+
+        let mut draft = start(&mut app);
+        let mut queued = draft.clone();
+        let item = &draft.items[0];
+        let id = item.id;
+        assert_eq!(item.aspect, Some(2.0));
+        assert!(item.preview.get().is_none());
+        assert!(Rc::ptr_eq(&item.preview, &queued.items[0].preview));
+        let send = draft.images().pop().unwrap();
+        assert!(Arc::ptr_eq(&send.bytes, &item.original.bytes));
+        app.run_until_parked();
+        assert!(notified.get());
+        let token = Arc::downgrade(item.preview.get().unwrap().as_ref().unwrap());
+        assert!(draft.remove(id));
+        let frame = render_image::load(&token).unwrap();
+        let size = frame.size(0);
+        assert_eq!((size.width.0, size.height.0), (384, 192));
+        assert_eq!(&frame.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+
+        assert!(queued.remove(id));
+        assert!(render_image::load(&token).is_none());
+        assert_eq!(Arc::strong_count(&send.bytes), 1);
+        let sent = send.encode().unwrap();
+        assert_eq!(sent.name, "red.png");
+        assert_eq!(sent.decode().unwrap(), bytes);
+        app.run_until_parked();
     }
 }

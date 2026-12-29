@@ -47,7 +47,6 @@ impl Budget {
 pub(super) struct Prepared {
     pub name: String,
     pub aspect: Option<f32>,
-    pub mime_type: &'static str,
     pub bytes: Vec<u8>,
 }
 
@@ -61,12 +60,10 @@ pub(super) fn prepare(name: String, bytes: Vec<u8>) -> Result<Prepared, String> 
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err(format!("{name}: image exceeds 5 MiB"));
     }
-    let mime_type =
-        image_mime_type(&bytes).ok_or_else(|| format!("{name}: unsupported image format"))?;
+    image_mime_type(&bytes).ok_or_else(|| format!("{name}: unsupported image format"))?;
     Ok(Prepared {
         aspect: crate::ui::render_image::decode::aspect(&bytes),
         name,
-        mime_type,
         bytes,
     })
 }
