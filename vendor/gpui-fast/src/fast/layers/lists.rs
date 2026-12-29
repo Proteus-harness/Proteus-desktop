@@ -2578,28 +2578,23 @@ pub(crate) fn end_list(
     frame.translation = frame_translation;
 
     // The rows shown and up to two viewports' height of rows on each side.
-    let layer = window.fast_layers.layers.get_mut(&id).unwrap();
-    let mode = layer
-        .rows
-        .frame
-        .as_ref()
-        .map_or(Mode::Repaint, |frame| frame.mode);
+    let mode = frame.mode;
     // The frame promoting the layer paints the whole overscan, which the
     // frames compositing it pay back; one painting the rows afresh after
     // that paints only those the list shows; one keeping them adds rows
     // around them within its budget (see [`RENDER_PER_FRAME_VIEWPORTS`]), the
     // rows the layer holds for free.
     let promoting = layer.record.is_none();
-    let toward_end = scrolls_toward_end(layer.rows.last_translation, frame_translation);
-    // The rows between the first the layer holds and the last are taken
-    // for held: a row among them it lacks is rendered all the same.
-    let held = match (
-        mode,
-        layer.rows.rows.first_key_value(),
-        layer.rows.rows.last_key_value(),
-    ) {
-        (Mode::Extend, Some((first, _)), Some((last, _))) => *first..*last + 1,
-        _ => 0..0,
+    let toward_end = scrolls_toward_end(rows.last_translation, frame_translation);
+    // A gap in the layer and a row whose reads changed both cost a new
+    // render. Count rows the list already prepainted against the budget too.
+    let changed = frame.changed.clone();
+    let prepainted: BTreeSet<usize> = frame.prepainted.iter().copied().collect();
+    let reusable = |window: &Window, row: usize| {
+        mode == Mode::Extend
+            && !prepainted.contains(&row)
+            && !changed.contains(&row)
+            && window.fast_layers.layers[&id].rows.rows.contains_key(&row)
     };
     let extent = match mode {
         Mode::Repaint if !promoting => Pixels::ZERO,
@@ -2632,7 +2627,7 @@ pub(crate) fn end_list(
     while end < item_count && end_y < viewport.bottom() {
         let height = height_of(end, window, cx, &mut rendered);
         tops.insert(end, (end_y, height));
-        if !held.contains(&end) {
+        if !reusable(window, end) {
             missing += height;
         }
         end_y += height;
@@ -2644,7 +2639,7 @@ pub(crate) fn end_list(
         let height = height_of(start, window, cx, &mut rendered);
         start_y -= height;
         tops.insert(start, (start_y, height));
-        if !held.contains(&start) {
+        if !reusable(window, start) {
             missing += height;
         }
     }
@@ -2658,36 +2653,37 @@ pub(crate) fn end_list(
         Mode::Repaint if promoting => (extent, extent),
         Mode::Repaint => (Pixels::ZERO, Pixels::ZERO),
     };
-    // A row the layer lacks is added only if it fits what is left, or was
-    // rendered to learn its height: that is paid for already.
+    // Don't start work without a budget. A focused row already prepainted
+    // by the list, or a row rendered to learn its height, is paid for.
+    let mut overscan_height = |row, left: &mut Pixels| {
+        let free = reusable(window, row);
+        let needs_render = !free && !prepainted.contains(&row);
+        if needs_render && *left <= Pixels::ZERO {
+            return None;
+        }
+        let height = height_of(row, window, cx, &mut rendered);
+        if !free {
+            if needs_render && height > *left && !rendered.contains_key(&row) {
+                return None;
+            }
+            *left -= height;
+        }
+        Some(height)
+    };
     let mut left = end_budget;
     while end < item_count && end_y < bottom {
-        if !held.contains(&end) && left <= Pixels::ZERO {
+        let Some(height) = overscan_height(end, &mut left) else {
             break;
-        }
-        let height = height_of(end, window, cx, &mut rendered);
-        if !held.contains(&end) {
-            if height > left && !rendered.contains_key(&end) {
-                break;
-            }
-            left -= height;
-        }
+        };
         tops.insert(end, (end_y, height));
         end_y += height;
         end += 1;
     }
     let mut left = start_budget;
     while start > 0 && start_y > top {
-        if !held.contains(&(start - 1)) && left <= Pixels::ZERO {
+        let Some(height) = overscan_height(start - 1, &mut left) else {
             break;
-        }
-        let height = height_of(start - 1, window, cx, &mut rendered);
-        if !held.contains(&(start - 1)) {
-            if height > left && !rendered.contains_key(&(start - 1)) {
-                break;
-            }
-            left -= height;
-        }
+        };
         start -= 1;
         start_y -= height;
         tops.insert(start, (start_y, height));
@@ -2702,12 +2698,6 @@ pub(crate) fn end_list(
         .frame
         .as_ref()
         .map_or(Mode::Repaint, |frame| frame.mode);
-    let changed = layer
-        .rows
-        .frame
-        .as_ref()
-        .map(|frame| frame.changed.clone())
-        .unwrap_or_default();
     let sort = sort_rows(
         window,
         layer,
@@ -2726,7 +2716,6 @@ pub(crate) fn end_list(
     frame.visible = visible;
     // The rows the list prepainted itself, those whose hovers changed among
     // them, are painted into the layer afresh.
-    let prepainted: BTreeSet<usize> = frame.prepainted.iter().copied().collect();
     let kept: BTreeSet<usize> = match frame.mode {
         Mode::Extend => sort
             .unrendered

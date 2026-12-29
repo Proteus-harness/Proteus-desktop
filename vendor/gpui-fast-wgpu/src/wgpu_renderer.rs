@@ -187,6 +187,8 @@ pub(crate) struct WgpuResources {
     pub(crate) atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
     pub(crate) globals_buffer: wgpu::Buffer,
+    // The gamma uniform belongs to this buffer, not to an individual frame.
+    uploaded_gamma: Option<GammaParams>,
     pub(crate) globals_bind_group: wgpu::BindGroup,
     pub(crate) instance_data: InstanceData,
 }
@@ -1284,6 +1286,7 @@ impl WgpuRendererCore {
                 atlas_sampler,
                 atlas_texture_bind_groups: FxHashMap::default(),
                 globals_buffer,
+                uploaded_gamma: None,
                 globals_bind_group,
                 instance_data,
             },
@@ -1360,11 +1363,22 @@ impl WgpuRendererCore {
             is_bgr: self.is_bgr as u32,
             _pad: 0,
         };
-        self.resources.queue.write_buffer(
-            &self.resources.globals_buffer,
-            self.gamma_offset,
-            bytemuck::bytes_of(&gamma_params),
-        );
+        // Keep the GPU copy until the actual shader bytes change (e.g. RGB
+        // to BGR). Device recovery creates fresh resources with no copy.
+        if self
+            .resources
+            .uploaded_gamma
+            .as_ref()
+            .map(bytemuck::bytes_of)
+            != Some(bytemuck::bytes_of(&gamma_params))
+        {
+            self.resources.queue.write_buffer(
+                &self.resources.globals_buffer,
+                self.gamma_offset,
+                bytemuck::bytes_of(&gamma_params),
+            );
+            self.resources.uploaded_gamma = Some(gamma_params);
+        }
 
         self.record_frame(scene, target_view, size, clear_color, queries)
             .inspect_err(|_| {

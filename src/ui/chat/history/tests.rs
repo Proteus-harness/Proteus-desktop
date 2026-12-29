@@ -454,6 +454,26 @@ fn unchanged_snapshot_cancels_request_and_same_edge_can_retry_without_duplicate_
 }
 
 #[test]
+fn page_admission_reopens_after_a_failed_read_but_waits_for_a_queued_seek() {
+    let (mut history, _) = fixture();
+    let request = history.begin_request(HistoryRead::Live).unwrap();
+    assert!(history.page_blocked());
+    // A failed page releases the slot without advancing the cursor.
+    history.finish_request(request).unwrap();
+    assert!(!history.page_blocked());
+
+    let retry = history.begin_request(HistoryRead::Live).unwrap();
+    history.seek = Some(ScrollTarget {
+        row: 500,
+        fraction: 0.,
+    });
+    history.finish_request(retry).unwrap();
+    assert!(history.page_blocked());
+    assert!(history.cancel_seek());
+    assert!(!history.page_blocked());
+}
+
+#[test]
 fn return_to_tail_invalidates_an_in_flight_page_without_poisoning_next_request() {
     let (mut history, live) = fixture();
     let requested = history.request(Direction::Older, &live).unwrap();

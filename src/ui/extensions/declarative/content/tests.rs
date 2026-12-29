@@ -1367,6 +1367,65 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
     visual.update(|_, cx| assert!(child.read(cx).rendered.read(cx).layout_pending(cx)));
 }
 
+#[::core::prelude::v1::test]
+fn embedded_host_lookup_retains_a_row_through_unrelated_runtime_updates() {
+    use super::*;
+
+    struct Row(Entity<DeclarativeView>, Rc<Cell<usize>>);
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.1.set(self.1.get() + 1);
+            let view = self.0.read(cx);
+            assert!(view.host(cx).is_some());
+            div().child(view.error(cx).unwrap_or_default())
+        }
+    }
+    struct Thread(Entity<Row>);
+    impl Render for Thread {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(self.0.clone())
+        }
+    }
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    let (content, runtime) =
+        window.update(|window, cx| unstarted_content(current(Some(1)), window, cx));
+    let count = Rc::new(Cell::new(0));
+    let thread = window.update(|window, cx| {
+        window.set_view_retention(true);
+        runtime.update(cx, |runtime, _| runtime.error = None);
+        let surface = content.read(cx).rendered.clone();
+        let row = cx.new(|_| Row(surface, count.clone()));
+        window.replace_root(cx, |_, _| Thread(row))
+    });
+    let draw = |window: &mut ::gpui::VisualTestContext| {
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    };
+    draw(window);
+    let initial = count.get();
+    assert!(initial > 0);
+    // A reply for another message updates Runtime silently. A simultaneous
+    // scroll notifies the thread but must leave this row reusable.
+    window.update(|_, cx| {
+        runtime.update(cx, |_, _| {});
+        cx.notify(thread.entity_id());
+    });
+    draw(window);
+    assert_eq!(count.get(), initial);
+    runtime.update(window, |runtime, cx| {
+        runtime.error = Some("worker stopped".into());
+        cx.notify();
+    });
+    draw(window);
+    assert!(count.get() > initial);
+}
+
 #[test]
 fn shared_error_and_recovery_reach_an_already_mounted_content_view() {
     use std::{cell::RefCell, rc::Rc};

@@ -55,3 +55,18 @@ capacity are copied to exact-sized storage before being queued.
 actual headless target. The Linux `chat_scrolling --fps` example identifies
 the adapter and polls this device at packet boundaries. It does not change
 the swapchain, pacing or presentation of native windows.
+
+## Frame recording: dynamic clipping and text uniforms
+
+`fast/frame.rs` binds the clip group on the first draw step of each pass
+and whenever its dynamic offset changes. The group itself is fixed for the
+pass. Offset zero is an explicit transition back to unmasked drawing, not
+an instruction to keep the previous mask. `wgpu-core` 31.0.1 only skips
+redundant bindings **without** dynamic offsets. Verify both storage and
+texture transports with `rounded_overflow`, including nested clips and
+`rounded_overflow_inside_scroll_tiles_matches_direct_pixels`.
+
+`WgpuResources` remembers the exact gamma uniform bytes for its globals
+buffer. The first frame, changes to the subpixel order, and recovery on a
+new device still upload the values before drawing. Unchanged frames omit
+that queue write. This reduces command recording, not the number of draws.

@@ -32,8 +32,7 @@ impl Chat {
         let open = !self.chain_open(head);
         set_open(&mut self.open_chains, &entries[rows.clone()], open);
         let reveal = chain_reveal_key(cx.entity_id(), head);
-        let animated = motion::moves(cx) && !cx.reduce_motion();
-        motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
+        let animated = motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
         self.scroller
             .update(cx, |scroller, cx| scroller.toggled(rows, animated, cx));
         cx.notify();

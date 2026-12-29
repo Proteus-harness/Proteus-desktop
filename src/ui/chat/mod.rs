@@ -488,12 +488,25 @@ impl Chat {
                 .submit_on_enter(enter_sends)
                 .submit_on_secondary_enter()
         });
+        let owner = cx.weak_entity();
         let subscriptions = vec![
-            cx.subscribe(
+            App::subscribe(
+                cx,
                 &scroller,
-                |this, _, event: &scroller::HistoryEdge, cx| match *event {
-                    scroller::HistoryEdge::Page(direction) => this.load_history(direction, cx),
-                    scroller::HistoryEdge::StartupFill => this.fill_startup_tail(cx),
+                move |_, event: &scroller::HistoryEdge, cx| {
+                    let Some(chat) = owner.upgrade() else { return };
+                    // Even a no-op Chat update invalidates retained rows. Codex must
+                    // still see direction changes while its own read is in flight.
+                    if matches!(event, scroller::HistoryEdge::Page(_)) {
+                        let state = chat.read(cx);
+                        if state.codex.is_none() && state.history.page_blocked() {
+                            return;
+                        }
+                    }
+                    chat.update(cx, |this, cx| match *event {
+                        scroller::HistoryEdge::Page(direction) => this.load_history(direction, cx),
+                        scroller::HistoryEdge::StartupFill => this.fill_startup_tail(cx),
+                    });
                 },
             ),
             cx.subscribe(&scroller, |this, _, _: &scroller::LatestRequested, cx| {

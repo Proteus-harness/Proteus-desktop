@@ -78,6 +78,13 @@ on the same surviving row. The regular `scroll_by` API is unchanged.
 
 # Reusing offscreen rows within a single prepaint
 
+When extending a layer, the variable-height list charges missing and
+invalidated rows to its existing overscan budget, not just rows outside
+the old index range. Visible rows take priority. A burst of updates to a
+shared model must neither repaint multiple screens in one frame nor leave
+stale rows in the layer. `a_burst_of_row_model_changes_spends_the_visible_budget_first`
+compares the first frame and subsequent scrolling with layers disabled.
+
 The variable-height list can measure a new row just beyond the viewport
 and then ask its layer to paint that same row. It now keeps up to 32 of
 those elements until the layer finishes planning this frame. The layer

@@ -273,8 +273,12 @@ impl History {
         self.pending_read.is_some_and(|(id, _)| id == self.epoch)
     }
 
+    pub(super) fn page_blocked(&self) -> bool {
+        self.loading() || self.seek.is_some()
+    }
+
     pub(super) fn request_pending(&self) -> bool {
-        self.loading() || self.seek.is_some() || self.context_seek.is_some()
+        self.page_blocked() || self.context_seek.is_some()
     }
 
     pub(super) fn read_in_flight(&self) -> bool {
@@ -1118,7 +1122,7 @@ impl Chat {
             self.codex_history(direction, cx);
             return;
         }
-        if self.history.loading() || self.history.seek.is_some() {
+        if self.history.page_blocked() {
             return;
         }
         let Some(cursor) = self.history.request(direction, &self.session.transcript) else {

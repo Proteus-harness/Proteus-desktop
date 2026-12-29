@@ -367,8 +367,20 @@ impl DeclarativeView {
         Some(format!("{chat}:{row}:{}:{node}", host.extension()).into())
     }
 
+    /// Embedded views observe shared errors through `_runtime` and their own
+    /// target through `show_with_revision` / `rehost`. Resolving a link or
+    /// checking an error must not subscribe the entire row to traffic for
+    /// every other message in the same renderer process.
+    fn runtime_for_render<'a>(&self, cx: &'a App) -> &'a Runtime {
+        if self.is_embedded_content() {
+            self.runtime.read_observed(cx)
+        } else {
+            self.runtime.read(cx)
+        }
+    }
+
     pub(super) fn host(&self, cx: &App) -> Option<crate::ui::extensions::Host> {
-        self.runtime.read(cx).host_for(&self.view).cloned()
+        self.runtime_for_render(cx).host_for(&self.view).cloned()
     }
 
     pub(super) fn badge_preview(&self, face: &Face, path: &str, cx: &Context<Self>) -> AnyElement {
@@ -687,16 +699,7 @@ impl DeclarativeView {
         self.failure
             .clone()
             .or_else(|| self.images.error())
-            // _runtime already propagates shared errors. Attaching another
-            // row to the same runtime need not invalidate this one.
-            .or_else(|| {
-                let runtime = if self.is_embedded_content() {
-                    self.runtime.read_observed(cx)
-                } else {
-                    self.runtime.read(cx)
-                };
-                runtime.error.clone()
-            })
+            .or_else(|| self.runtime_for_render(cx).error.clone())
     }
 
     pub(super) fn popup_closed(&self, cx: &App) -> u64 {

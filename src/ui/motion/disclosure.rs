@@ -119,17 +119,18 @@ pub(in crate::ui) fn toggled(key: impl Into<SharedString>, open: bool, cx: &mut 
     record_toggle(key.into(), open, None, cx);
 }
 
-/// Start a disclosure whose geometry is driven by one retained view.
+/// Whether this disclosure started a transition. The list must hold its
+/// anchor for the animation only when there is a tween to drive.
 pub(in crate::ui) fn toggled_in(
     owner: EntityId,
     key: impl Into<SharedString>,
     open: bool,
     cx: &mut App,
-) {
-    record_toggle(key.into(), open, Some(owner), cx);
+) -> bool {
+    record_toggle(key.into(), open, Some(owner), cx)
 }
 
-fn record_toggle(key: SharedString, open: bool, owner: Option<EntityId>, cx: &mut App) {
+fn record_toggle(key: SharedString, open: bool, owner: Option<EntityId>, cx: &mut App) -> bool {
     let animate = moves(cx) && !cx.reduce_motion();
     let now = Instant::now();
     let toggles = cx.default_global::<Toggles>();
@@ -142,7 +143,7 @@ fn record_toggle(key: SharedString, open: bool, owner: Option<EntityId>, cx: &mu
         .retain(|_, toggle| toggle.tween.running(now));
     if !animate {
         toggles.entries.remove(&key);
-        return;
+        return false;
     }
     let from = toggles
         .entries
@@ -158,6 +159,7 @@ fn record_toggle(key: SharedString, open: bool, owner: Option<EntityId>, cx: &mu
             owner,
         },
     );
+    true
 }
 
 /// Content of a disclosure. While `toggled` animates it, the content is
@@ -470,6 +472,39 @@ mod tests {
             assert!(!toggles.running_in(Some(other.entity_id()), start));
             assert!(!toggles.running_in(None, start));
             assert!(!toggles.running_in(Some(thread.entity_id()), start + SLOW));
+        });
+    }
+
+    #[test]
+    fn owned_disclosure_only_requests_an_anchor_hold_for_a_real_transition() {
+        use crate::{
+            preferences::MotionPreference::{Full, Off, Reduced},
+            ui::prefs,
+        };
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        app.add_empty_window().update(|window, cx| {
+            prefs::initialize_visual_window(window, cx);
+            let owner = cx.new(|_| ());
+            for (policy, reduced, animated) in [
+                (Full, false, true),
+                (Full, true, false),
+                (Reduced, false, false),
+                (Off, true, false),
+            ] {
+                prefs::update_visual(cx, |config| config.motion = policy);
+                cx.set_reduce_motion(reduced);
+                for open in [true, false] {
+                    assert_eq!(
+                        super::toggled_in(owner.entity_id(), "body", open, cx),
+                        animated
+                    );
+                }
+            }
         });
     }
 

@@ -136,7 +136,7 @@ impl Chat {
             self.full_blocks.remove(&key);
             self.expanded.insert(key);
         }
-        motion::toggled_in(
+        let animated = motion::toggled_in(
             self.thread_view.entity_id(),
             reveal_key(cx.entity_id(), key),
             open,
@@ -153,7 +153,7 @@ impl Chat {
             }
             let rows = nesting::disclosure_rows(entries, row);
             self.scroller
-                .update(cx, |scroller, cx| scroller.toggled(rows, true, cx));
+                .update(cx, |scroller, cx| scroller.toggled(rows, animated, cx));
         }
         cx.notify();
     }
@@ -172,16 +172,15 @@ impl Chat {
         } else if blocks.is_empty() {
             self.full_blocks.remove(&key);
         }
-        motion::toggled_in(
+        let animated = motion::toggled_in(
             self.thread_view.entity_id(),
             super::tool_row::full_reveal_key(cx.entity_id(), key, &part),
             open,
             cx,
         );
         if open {
-            self.toggled_row(key, true, cx);
+            self.toggled_row(key, animated, cx);
         } else if let Some(row) = self.row_of(key) {
-            let animated = motion::moves(cx) && !cx.reduce_motion();
             self.scroller.update(cx, |scroller, cx| {
                 scroller.collapse_result(row, animated, cx)
             });

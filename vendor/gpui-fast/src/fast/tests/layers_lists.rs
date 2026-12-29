@@ -2569,6 +2569,55 @@ mod list {
         compare_with_layers_off(cx, with_layers, without_layers, &[-25.; 12], "scroll down");
     }
 
+    /// When the visible rows alone exhaust the budget, invalidated overscan
+    /// leaves the layer and is rendered with its new tint as it comes back.
+    #[crate::test]
+    fn a_burst_of_row_model_changes_spends_the_visible_budget_first(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let (with_layers, tints, _, log) = cells_page(cx, true);
+        let (without_layers, direct_tints, _, direct_log) = cells_page(cx, true);
+        compare_with_layers_off(cx, with_layers, without_layers, &[-20.; 3], "promote");
+        assert_eq!(decision(cx, with_layers), Some(Decision::Composite));
+        let held = held_rows(cx, with_layers);
+        log.borrow_mut().clear();
+        direct_log.borrow_mut().clear();
+        cx.update(|cx| {
+            for &row in &held {
+                for tint in [&tints[row], &direct_tints[row]] {
+                    tint.update(cx, |value, cx| {
+                        *value += 1;
+                        cx.notify();
+                    });
+                }
+            }
+        });
+
+        // Inspect the first draw after notification, before the next wheel
+        // tick is free to grow the overscan again with a fresh budget.
+        for (window, renders) in [(with_layers, &log), (without_layers, &direct_log)] {
+            if renders.borrow().is_empty() {
+                draw(cx, window);
+            }
+        }
+        let quads = |cx: &mut TestAppContext, handle| {
+            with_window(cx, handle, |window, _| {
+                expanded_quads(&window.rendered_frame.scene)
+            })
+        };
+        assert_eq!(quads(cx, with_layers), quads(cx, without_layers));
+        assert!(composites(cx, with_layers));
+        let shown = rendered(&direct_log);
+        assert!(held.len() > shown.len());
+        assert_eq!(rendered(&log), shown);
+        assert_eq!(
+            held_rows(cx, with_layers),
+            shown.into_iter().collect::<Vec<_>>()
+        );
+        compare_with_layers_off(cx, with_layers, without_layers, &[-25.; 12], "scroll down");
+    }
+
     /// What a [`SharedWritePage`] and its rows write, and its rows read.
     struct Recent {
         tint: usize,

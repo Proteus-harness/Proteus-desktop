@@ -870,6 +870,10 @@ pub(crate) fn draw_scene(
     });
     let mut bound = PassState::default();
     let mut viewport = None;
+    // The group is fixed for this pass, but the dynamic offset selects a
+    // clip stack (zero means unmasked). wgpu-core 31 deliberately does not
+    // deduplicate dynamic bindings. Start unbound even on the next tile.
+    let mut bound_clip = None;
     for step in steps {
         let upload = &graph.uploads[step.scene];
         let scene = graph.scenes[step.scene].scene;
@@ -878,7 +882,10 @@ pub(crate) fn draw_scene(
         let clip_offset = step
             .clip
             .map_or(0, |index| (index as u32 + 1) * clip_alignment);
-        pass.set_bind_group(3, clip_binding, &[clip_offset]);
+        if bound_clip != Some(clip_offset) {
+            pass.set_bind_group(3, clip_binding, &[clip_offset]);
+            bound_clip = Some(clip_offset);
+        }
         if viewport != Some(step.depth) {
             pass.set_viewport(
                 0.,
