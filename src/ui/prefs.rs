@@ -99,8 +99,11 @@ pub fn init(cx: &mut App, loaded: anyhow::Result<Preferences>) {
         Ok(value) => (value, None),
         Err(error) => (Preferences::default(), Some(format!("{error:#}"))),
     };
-    let (writer, receiver) = match persistence::Writer::new(|value| {
-        preferences::save(value).map_err(|error| format!("{error:#}"))
+    let mut last_saved = value.clone();
+    let (writer, receiver) = match persistence::Writer::new(move |value: &Preferences| {
+        preferences::save_changes(&last_saved, value).map_err(|error| format!("{error:#}"))?;
+        last_saved.clone_from(value);
+        Ok(())
     }) {
         Ok((writer, receiver)) => (Some(writer), Some(receiver)),
         Err(error) => {

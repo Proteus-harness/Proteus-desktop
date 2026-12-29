@@ -1,32 +1,21 @@
-//! A loading spinner turning on the shared tick: every frame of a running
-//! animation redraws the window, and a spinner reads as turning long before
-//! the display's rate.
-//!
-//! An open arc turning at an even pace: its gap shows which way it goes, and
-//! without easing it never seems to stop and start again.
-
+//! Spin a single open arc in the retained scene. Scrolling, list item reuse and
+//! loading a chat do not reset the phase or require a new timer per spinner.
 use std::time::Duration;
 
-use gpui_kit::component::{Icon, IconName, Sizable, Size};
+use gpui_kit::component::{Sizable, Size};
 use gpui_kit::*;
 
-use super::ticker;
-
 const TURN: Duration = Duration::from_millis(1_200);
+const ARC: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M12 3a9 9 0 1 0 9 9" fill="none" stroke="black" stroke-linecap="round" stroke-width="3"/></svg>"#;
 
 #[derive(IntoElement)]
 pub(in crate::ui) struct Spinner {
     size: Size,
-    id: ElementId,
 }
 
 impl Spinner {
-    #[track_caller]
     pub(in crate::ui) fn new() -> Self {
-        Self {
-            size: Size::Medium,
-            id: ElementId::CodeLocation(*std::panic::Location::caller()),
-        }
+        Self { size: Size::Medium }
     }
 }
 
@@ -39,38 +28,23 @@ impl Sizable for Spinner {
 
 impl RenderOnce for Spinner {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let view = window.with_global_id(self.id, |id, window| {
-            window.with_element_state(id, |view: Option<Entity<SpinnerView>>, _| {
-                let view = view.unwrap_or_else(|| cx.new(|_| SpinnerView { size: self.size }));
-                if view.read(cx).size != self.size {
-                    view.update(cx, |view, cx| {
-                        view.size = self.size;
-                        cx.notify();
-                    });
-                }
-                (view.clone(), view)
-            })
-        });
-        div().child(view)
-    }
-}
-
-struct SpinnerView {
-    size: Size,
-}
-
-impl Render for SpinnerView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let turn = if super::plays(cx) {
-            ticker::next_tick(window, cx);
-            ticker::phase(TURN)
-        } else {
-            0.
+        let arc = svg()
+            .data(ARC)
+            .flex_shrink_0()
+            .text_color(window.text_style().color);
+        let arc = match self.size {
+            Size::XSmall => arc.size_3(),
+            Size::Small => arc.size_3p5(),
+            Size::Medium => arc.size_4(),
+            Size::Large => arc.size_6(),
+            Size::Size(px) => arc.size(px),
         };
-        div().child(
-            Icon::new(IconName::LoaderCircle)
-                .with_size(self.size)
-                .transform(Transformation::rotate(percentage(turn))),
-        )
+        if super::plays(cx) && !cx.reduce_motion() {
+            arc.with_timed_transformation(
+                TimedTransformation::rotation(TURN, Transformation::default()).with_max_fps(30.),
+            )
+        } else {
+            arc
+        }
     }
 }

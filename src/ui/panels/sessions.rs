@@ -1016,11 +1016,41 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn a_project_update_keeps_the_same_rows_and_scroll_offset() {
+        with_session_panel(|workspace, window, cx| {
+            let paths = ["/test/ФинУчет", "/test/ATI", "/test/УАТ", "/test/TMS"];
+            for path in paths {
+                workspace
+                    .sessions
+                    .make_mut()
+                    .extend(project_chats(path, 5, 1));
+            }
+            let _ = workspace.render_sessions(window, cx);
+            let slots = |workspace: &Workspace| {
+                [1, 3, 2, 0].map(|i| chat_slot(workspace, &project_chat(paths[i], 0)))
+            };
+            let before = slots(workspace);
+            assert!(before.windows(2).all(|pair| pair[0] < pair[1]));
+            let top = ListOffset {
+                item_ix: before[1],
+                offset_in_item: px(7.),
+            };
+            workspace.session_list.scroll.scroll_to(top);
+            let rows = workspace.sessions.make_mut();
+            rows[0].updated_at_ms = Some(900);
+            rows.rotate_right(1);
+            let _ = workspace.render_sessions(window, cx);
+            assert_eq!(slots(workspace), before);
+            assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
+        });
+    }
+
+    #[::core::prelude::v1::test]
     fn overlapping_folder_toggles_keep_the_scrolled_chat_and_its_offset() {
         with_session_panel(|workspace, window, cx| {
             let earlier = Path::new("/synthetic/first");
             let middle = "/synthetic/middle";
-            let later = Path::new("/synthetic/last");
+            let later = Path::new("/synthetic/third");
             workspace.sessions = project_chats(earlier.to_str().unwrap(), 300, 5).into();
             workspace
                 .sessions

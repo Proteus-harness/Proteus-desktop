@@ -710,10 +710,131 @@ fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
     Ok(kept)
 }
 
-/// Writes a sibling file first, so a crash never leaves half a file.
-pub fn save(preferences: &Preferences) -> Result<()> {
+/// Independent Desktop processes can share a settings directory. Serialize
+/// read/merge/replace on a stable sibling, never on the inode being replaced.
+/// This is called on the background writer only.
+pub fn save_changes(before: &Preferences, after: &Preferences) -> Result<()> {
     let path = path().context("no HOME or XDG_CONFIG_HOME for preferences")?;
-    save_at(preferences, &path)
+    save_changes_at(before, after, &path)
+}
+
+fn save_changes_at(before: &Preferences, after: &Preferences, path: &Path) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .read(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let Some(existing) = read_existing(path)? else {
+        return save_at(after, path);
+    };
+    let mut disk = parse(&existing, path)?;
+    if &disk == before {
+        return publish(after, path);
+    }
+    // Only local edits win. A sidebar action in another app must not reset
+    // this app's session labels, other projects' pins or the active layout.
+    macro_rules! changed {
+        ($($field:ident),*) => {$(
+            if before.$field != after.$field {
+                disk.$field.clone_from(&after.$field);
+            }
+        )*};
+    }
+    changed!(
+        codex_selection,
+        theme,
+        themes,
+        fonts,
+        motion,
+        hints,
+        label_truncation,
+        send,
+        notifications,
+        show_frame_meter,
+        show_memory_meter,
+        view,
+        extensions,
+        catalogs,
+        sidebar,
+        shortcuts,
+        visual_configs
+    );
+    if before.tabs_workspace != after.tabs_workspace || before.tabs != after.tabs {
+        disk.tabs_workspace.clone_from(&after.tabs_workspace);
+        disk.tabs.clone_from(&after.tabs);
+    }
+    disk.sessions
+        .apply_changes(&before.sessions, &after.sessions);
+    for path in before.pinned_projects.difference(&after.pinned_projects) {
+        disk.pinned_projects.remove(path);
+    }
+    disk.pinned_projects.extend(
+        after
+            .pinned_projects
+            .difference(&before.pinned_projects)
+            .cloned(),
+    );
+    if before.recent != after.recent {
+        for path in before
+            .recent
+            .iter()
+            .filter(|p| !after.recent.iter().any(|q| q == *p))
+        {
+            disk.recent.forget(path);
+        }
+        // Several touches can coalesce into a single background write. Replay
+        // only the moved prefix; don't raise unchanged older entries over a
+        // different process's newly opened workspace.
+        let old: Vec<_> = before.recent.iter().collect();
+        let mut previous = old.iter().rev();
+        let new: Vec<_> = after.recent.iter().collect();
+        let mut moved = new.len();
+        for path in new.iter().rev() {
+            if !previous.any(|item| item == path) {
+                break;
+            }
+            moved -= 1;
+        }
+        for path in new[..moved].iter().rev() {
+            disk.recent.touch(path);
+        }
+    }
+    publish(&disk, path)
+}
+
+#[test]
+fn separate_desktop_writers_preserve_unrelated_changes_and_removals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.json");
+    let empty = Preferences::default();
+    let mut a = empty.clone();
+    let mut b = empty.clone();
+    let x = crate::tabs::ChatKey::Proteus("/a/chat".into());
+    let y = crate::tabs::ChatKey::Proteus("/b/chat".into());
+    a.sessions.rename(&x, "first");
+    a.pinned_projects.insert("/a".into());
+    a.recent.touch(Path::new("/a"));
+    b.sessions.rename(&y, "second");
+    b.pinned_projects.insert("/b".into());
+    b.recent.touch(Path::new("/c"));
+    b.recent.touch(Path::new("/b"));
+    b.theme = ThemePreference::Light;
+    save_changes_at(&empty, &a, &path).unwrap();
+    save_changes_at(&empty, &b, &path).unwrap();
+    let merged = load_at(&path).unwrap();
+    assert_eq!(merged.sessions.title(&x), Some("first"));
+    assert_eq!(merged.sessions.title(&y), Some("second"));
+    assert_eq!(merged.pinned_projects.len(), 2);
+    assert_eq!(
+        merged.recent.iter().collect::<Vec<_>>(),
+        ["/b", "/c", "/a"].map(Path::new)
+    );
+    save_changes_at(&a, &empty, &path).unwrap();
+    assert_eq!(load_at(&path).unwrap(), b);
 }
 
 /// Explicit destination for the serial background writer and isolated fixtures.
@@ -725,6 +846,10 @@ pub(crate) fn save_at(preferences: &Preferences, path: &Path) -> Result<()> {
     if let Some(existing) = read_existing(path)? {
         check_schema(&existing, path)?;
     }
+    publish(preferences, path)
+}
+
+fn publish(preferences: &Preferences, path: &Path) -> Result<()> {
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())

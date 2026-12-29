@@ -205,6 +205,17 @@ impl SessionMarks {
         }
     }
 
+    /// Replay local edits without dropping labels or pins on unrelated chats.
+    pub(crate) fn apply_changes(&mut self, before: &Self, after: &Self) {
+        self.0
+            .retain(|key, _| !before.0.contains_key(key) || after.0.contains_key(key));
+        for (key, mark) in &after.0 {
+            if before.0.get(key) != Some(mark) {
+                self.0.insert(key.clone(), mark.clone());
+            }
+        }
+    }
+
     /// Sets a custom title; blank input returns to the automatic one.
     pub fn rename(&mut self, dir: &ChatKey, title: &str) {
         let mut words = title.split_whitespace();
@@ -291,8 +302,7 @@ impl SessionMarks {
     }
 
     /// An open project may need only a prefix and the active branch; a
-    /// closed one (None) needs only its heading. Still count every root
-    /// and include hidden descendants in the project's latest date.
+    /// closed one (None) needs only its heading and root count.
     pub fn arrange_with_limits<'a, Limit: Into<Option<usize>>>(
         &'a self,
         sessions: &'a [ConversationSummary],
@@ -423,14 +433,12 @@ impl SessionMarks {
             archived_count,
             ..Listing::default()
         };
-        // Keep the Vec in first-seen order: equal activity dates must stay stable.
         let mut project_indices = HashMap::new();
         let mut pending = Vec::new();
         let roots = (0..sessions.len()).filter(|&i| {
             included[i] != Inclusion::Hidden
                 && (next_sibling.is_empty() || next_sibling[i] == Some(ROOT))
         });
-        let mut scan = Vec::new();
         for root in roots {
             let mark = mark_at(root);
             let project = if mark.archived || mark.pinned {
@@ -446,7 +454,6 @@ impl SessionMarks {
                         listing.projects.push(Project {
                             path,
                             rows: Vec::new(),
-                            latest: 0,
                             root_count: 0,
                             // A later row may sort ahead of the current prefix.
                             limit: root_limit(path).into().map(|limit| {
@@ -466,15 +473,7 @@ impl SessionMarks {
                     .limit
                     .is_none_or(|limit| project.root_count > limit && active_root != Some(root))
                 {
-                    // An omitted family still contributes to project recency,
-                    // but cannot change row order or the current selection.
-                    project.latest = project.latest.max(subtree_latest(
-                        root,
-                        sessions,
-                        &children,
-                        &next_sibling,
-                        &mut scan,
-                    ));
+                    // The folder order does not depend on hidden descendants.
                     continue;
                 }
                 Some(project)
@@ -482,7 +481,6 @@ impl SessionMarks {
             // Only unfinished ancestors need a stack. Build each row in sibling
             // order, using its completed children as the cursor until sorting.
             let mut row = make_row(root);
-            let mut latest = 0;
             loop {
                 let child = match row.children.last() {
                     Some(previous) => next_sibling[previous.index],
@@ -495,7 +493,6 @@ impl SessionMarks {
                     row = make_row(child);
                     continue;
                 }
-                latest = latest.max(row.summary.updated_at_ms.unwrap_or(0));
                 sort_siblings(&mut row.children);
                 let Some(mut parent) = pending.pop() else {
                     break;
@@ -505,7 +502,6 @@ impl SessionMarks {
                 row = parent;
             }
             if let Some(project) = project {
-                project.latest = project.latest.max(latest);
                 project.rows.push(row);
             } else if mark.archived {
                 listing.archived.push(row);
@@ -518,9 +514,18 @@ impl SessionMarks {
         for project in &mut listing.projects {
             sort_siblings(&mut project.rows);
         }
-        listing
-            .projects
-            .sort_by_key(|project| std::cmp::Reverse(project.latest));
+        // Sort by the visible folder label, not by the last activity of a
+        // running chat. Same-name folders retain their order across reloads.
+        listing.projects.sort_by_cached_key(|project| {
+            let name = project.path.file_name().unwrap_or(project.path.as_os_str());
+            let folded = name.to_string_lossy().to_lowercase();
+            let folded = if folded.contains('ё') {
+                folded.replace('ё', "е")
+            } else {
+                folded
+            };
+            (folded, project.path)
+        });
         listing
     }
 }
@@ -624,34 +629,6 @@ impl Children {
         match self {
             Self::Dense(children) => children.get(parent).copied(),
             Self::Sparse(children) => children.get(&parent).copied(),
-        }
-    }
-}
-
-/// Read recency without allocating rows. Only deferred siblings use the stack.
-fn subtree_latest(
-    root: usize,
-    sessions: &[ConversationSummary],
-    children: &Children,
-    siblings: &[Option<usize>],
-    pending: &mut Vec<usize>,
-) -> u64 {
-    let mut latest = 0;
-    let mut row = root;
-    loop {
-        latest = latest.max(sessions[row].updated_at_ms.unwrap_or(0));
-        // Only descendant slots hold sibling indices; the root sentinel
-        // cannot escape this subtree.
-        let sibling = (row != root).then(|| siblings[row]).flatten();
-        if let Some((first, _, len)) = children.get(row)
-            && len != 0
-        {
-            pending.extend(sibling);
-            row = first;
-        } else if let Some(next) = sibling.or_else(|| pending.pop()) {
-            row = next;
-        } else {
-            return latest;
         }
     }
 }
@@ -814,14 +791,12 @@ pub struct Project<'a> {
     /// Includes roots left out of a folded project's rows.
     pub root_count: usize,
     limit: Option<usize>,
-    /// Latest activity among this project's included roots and descendants.
-    latest: u64,
 }
 
 #[derive(Default)]
 pub struct Listing<'a> {
     pub pinned: Vec<Row<'a>>,
-    /// Projects with sessions to show, the one that changed last first.
+    /// Projects in alphabetical folder order, independent of message activity.
     pub projects: Vec<Project<'a>>,
     pub archived: Vec<Row<'a>>,
     /// Archived sessions, shown or not.
@@ -1046,7 +1021,7 @@ mod tests {
     }
 
     #[test]
-    fn folded_projects_keep_newest_activity_counts_and_active_branch() {
+    fn folded_projects_keep_counts_and_active_branch() {
         let mut sessions = [
             changed("/1", "/a", Some(1), Some("match")),
             changed("/2", "/b", Some(5), Some("match")),
@@ -1117,12 +1092,11 @@ mod tests {
             let heads = |list: &super::Listing<'_>| {
                 list.projects
                     .iter()
-                    .map(|p| (p.path.to_path_buf(), p.latest, p.root_count))
+                    .map(|p| (p.path.to_path_buf(), p.root_count))
                     .collect::<Vec<_>>()
             };
             assert_eq!(heads(&closed), heads(&complete));
             assert_eq!(closed.projects[0].path, Path::new("/closed"));
-            assert_eq!(closed.projects[0].latest, 40);
             assert_eq!(closed.projects[0].root_count, 2);
             assert!(closed.projects[0].rows.is_empty());
             assert_eq!(
@@ -1143,7 +1117,7 @@ mod tests {
     }
 
     #[test]
-    fn sessions_group_by_project_latest_first() {
+    fn sessions_group_by_project_alphabetically() {
         let sessions = [
             changed("/s/a1", "/a", Some(10), None),
             changed("/s/b1", "/b", Some(30), None),
@@ -1159,11 +1133,11 @@ mod tests {
             .collect();
         assert_eq!(
             projects,
-            [Path::new("/b"), Path::new("/a"), Path::new("/c")]
+            [Path::new("/a"), Path::new("/b"), Path::new("/c")]
         );
         assert_eq!(
             shown(&listing),
-            ["/s/b1", "/s/a1", "/s/a2", "/s/c1"].map(key)
+            ["/s/a1", "/s/a2", "/s/b1", "/s/c1"].map(key)
         );
     }
 
@@ -1237,28 +1211,29 @@ mod tests {
     }
 
     #[test]
-    fn project_recency_uses_visible_descendants_and_keeps_equal_keys_stable() {
-        let first = changed("/s/first", "/z", Some(5), Some("root"));
-        let second = changed("/s/second", "/m", Some(10), Some("root"));
-        let third = changed("/s/third", "/a", Some(10), Some("root"));
-        let mut child = changed("/s/child", "/elsewhere", Some(20), Some("child"));
-        child.parent = Some(first.key.clone());
-        let sessions = [first, second, third, child];
+    fn folder_order_uses_the_label_and_survives_activity_and_catalog_reversal() {
+        let mut sessions = [
+            changed("/1", "/one/ФинУчет", Some(20), None),
+            changed("/2", "/two/уат", Some(13), None),
+            changed("/3", "/one/TMS OZON", None, None),
+            changed("/4", "/two/ati", Some(1), None),
+            changed("/5", "/one/ATI", Some(10), None),
+            changed("/6", "/two/Ёлка", Some(2), None),
+        ];
         let marks = SessionMarks::default();
-        let projects = |search| {
-            marks
-                .arrange(&sessions, &view(false, search))
-                .projects
-                .into_iter()
-                .map(|project| project.path)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(projects(""), ["/z", "/m", "/a"].map(Path::new));
-        assert_eq!(projects("root"), ["/m", "/a", "/z"].map(Path::new));
+        for _ in 0..2 {
+            let listing = marks.arrange(&sessions, &view(false, ""));
+            assert_eq!(
+                shown(&listing),
+                ["/5", "/4", "/3", "/6", "/2", "/1"].map(key)
+            );
+            sessions.reverse();
+            sessions[0].updated_at_ms = Some(500);
+        }
     }
 
     #[test]
-    fn project_sort_uses_included_descendants_and_preserves_first_seen_ties() {
+    fn filtering_out_a_new_descendant_does_not_move_its_project() {
         let mut child = changed("/s/child", "/elsewhere", Some(50), Some("child"));
         child.parent = Some(key("/s/a1"));
         let sessions = [
@@ -1270,20 +1245,19 @@ mod tests {
         ];
         let marks = SessionMarks::default();
         let listing = marks.arrange(&sessions, &view(false, ""));
-        assert_eq!(shown(&listing), ["/s/b", "/s/a1", "/s/a2", "/s/c"].map(key));
+        assert_eq!(shown(&listing), ["/s/a1", "/s/a2", "/s/b", "/s/c"].map(key));
         assert_eq!(
-            dirs(&listing.projects[1].rows[0].children),
+            dirs(&listing.projects[0].rows[0].children),
             [key("/s/child")]
         );
-        // Filtering out the newest descendant changes the project order.
         assert_eq!(
             shown(&marks.arrange(&sessions, &view(false, "root"))),
-            ["/s/b", "/s/c", "/s/a1", "/s/a2"].map(key)
+            ["/s/a1", "/s/a2", "/s/b", "/s/c"].map(key)
         );
     }
 
     #[test]
-    fn project_sort_does_not_count_activity_of_detached_pins_or_archived_chats() {
+    fn alphabetical_projects_exclude_detached_pins_and_archives() {
         let mut archived = changed("/s/archived", "/a", Some(200), Some("archived"));
         archived.parent = Some(key("/s/a"));
         let mut pinned = changed("/s/pinned", "/a", Some(100), Some("pinned"));
@@ -1301,9 +1275,9 @@ mod tests {
         assert_eq!(dirs(&listing.pinned), [key("/s/pinned")]);
         assert_eq!(dirs(&listing.archived), [key("/s/archived")]);
         assert_eq!(listing.archived_count, 1);
-        assert_eq!(listing.projects[0].path, Path::new("/b"));
-        assert_eq!(listing.projects[1].path, Path::new("/a"));
-        assert!(listing.projects[1].rows[0].children.is_empty());
+        assert_eq!(listing.projects[0].path, Path::new("/a"));
+        assert_eq!(listing.projects[1].path, Path::new("/b"));
+        assert!(listing.projects[0].rows[0].children.is_empty());
     }
 
     #[test]
@@ -1385,7 +1359,7 @@ mod tests {
     }
 
     #[test]
-    fn folded_projects_keep_hidden_recency_and_the_whole_active_family() {
+    fn folded_projects_keep_the_whole_active_family() {
         let mut other_project = linked(7, None, "another project");
         other_project.workspace_path = "/other".into();
         let sessions = [
@@ -1407,10 +1381,9 @@ mod tests {
             },
             |_| 1,
         );
-        assert_eq!(listing.projects[0].path, Path::new("/w"));
-        assert_eq!(listing.projects[0].latest, 10);
-        assert_eq!(listing.projects[0].root_count, 3);
-        let rows = &listing.projects[0].rows;
+        assert_eq!(listing.projects[1].path, Path::new("/w"));
+        assert_eq!(listing.projects[1].root_count, 3);
+        let rows = &listing.projects[1].rows;
         assert_eq!(dirs(rows), [key("/s/1"), key("/s/5")]);
         assert!(rows.last().unwrap().contains(&key("/s/6")));
         assert!(rows.last().unwrap().on_active_path);

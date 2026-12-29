@@ -29,6 +29,25 @@ fn pending_read(view: &mut SettingsView) -> (u64, u64) {
     (view.profile_revision, view.edit_revision)
 }
 
+#[::core::prelude::v1::test]
+fn invalidated_first_read_does_not_leave_tools_loading_without_a_request() {
+    let mut cx = context();
+    let (_, view) = new_view(&mut cx);
+    view.update(&mut cx, |view, cx| {
+        view.state = LoadState::Loading;
+        let (profile, edit) = pending_read(view);
+        view.edit_revision += 1;
+        view.finish_load(Ok(snapshot("old")), profile, edit, cx);
+        assert!(!view.reloading);
+        assert!(matches!(view.state, LoadState::Failed(_)));
+        let (profile, edit) = pending_read(view);
+        view.state = LoadState::Loading;
+        view.finish_load(Ok(snapshot("fresh")), profile, edit, cx);
+        assert_eq!(view.snapshot().unwrap().model.as_deref(), Some("fresh"));
+        assert!(!view.tools_page(cx).is_empty());
+    });
+}
+
 fn module_snapshot(a: i64, b: i64) -> ConfigBuilderSnapshot {
     let mut result = snapshot("initial");
     result.module_config.insert(

@@ -319,6 +319,14 @@ impl SettingsView {
             ),
             Err(error) => self.state = LoadState::Failed(format!("{error:#}").into()),
         }
+        // An invalidated first read has no previous page to fall back to.
+        // Never leave Tools and the other profile pages spinning without a
+        // pending request. Keep newer edits and expose the normal retry action.
+        if matches!(self.state, LoadState::Loading) {
+            self.state = LoadState::Failed(
+                "Профиль изменился во время загрузки. Загрузите список заново.".into(),
+            );
+        }
         cx.notify();
     }
 

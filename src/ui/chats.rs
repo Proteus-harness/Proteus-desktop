@@ -842,7 +842,9 @@ impl Workspace {
                     Some(index) if self.sessions[index].activity.as_ref() != Some(activity) => {
                         self.sessions.make_mut()[index].activity = Some(activity.clone());
                     }
-                    Some(_) => {}
+                    // A repeated stream baseline is not a UI change. Child
+                    // documents and attention have already been updated above.
+                    Some(_) => return,
                     None => self.refresh_sessions(cx),
                 }
             }
@@ -951,8 +953,16 @@ impl Workspace {
                             }
                         }
                     });
-                // Catalog omission does not prove deletion.
-                self.update_tabs(cx, |_| ());
+                // Catalog omission does not prove deletion. A metadata read
+                // must not clone and persist the workspace, or send a navigation
+                // event to every extension, unless a document actually vanished.
+                if self.layout.panes().into_iter().any(|pane| {
+                    pane.tabs
+                        .iter()
+                        .any(|id| !super::tabs::tab_available(id, cx))
+                }) {
+                    self.update_tabs(cx, |_| ());
+                }
                 self.sessions_arrived
                     .get_or_insert_with(std::time::Instant::now);
                 self.set_sessions(sessions, cx);
