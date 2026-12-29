@@ -191,6 +191,12 @@ pub(in crate::ui) fn reveal_at(
     Some(Reveal::new(ElementId::Name(key), progress, child).into_any_element())
 }
 
+/// The moving edge of a disclosure spanning independently measured list rows.
+/// Let GPUI measure the natural row (including padding) before clipping it.
+pub(in crate::ui) fn clip_row(id: impl Into<ElementId>, part: f32, row: AnyElement) -> AnyElement {
+    Reveal::new(id, Some(part), row).into_any_element()
+}
+
 /// A disclosure with a persistent preview instead of an empty closed state.
 /// Both endpoints are measured at the same width; the shared transition
 /// animates between their heights and reverses from its current position.
@@ -255,7 +261,7 @@ fn progress(key: &str, open: bool, cx: &App) -> Option<f32> {
     progress_at(key, open, Instant::now(), cx)
 }
 
-fn progress_at(key: &str, open: bool, at: Instant, cx: &App) -> Option<f32> {
+pub(in crate::ui) fn progress_at(key: &str, open: bool, at: Instant, cx: &App) -> Option<f32> {
     if !moves(cx) || cx.reduce_motion() {
         return None;
     }

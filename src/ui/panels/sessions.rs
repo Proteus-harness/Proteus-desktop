@@ -116,10 +116,18 @@ impl Item {
     }
 }
 
-struct BranchReveal {
+/// One moving edge for a whole run of virtual rows. Keep complete rows at
+/// their natural height: clipping every child by the same percentage would
+/// show a strip of every label at once. At most one row straddles the edge.
+struct RowReveal {
     rows: Range<usize>,
-    key: SharedString,
-    open: bool,
+    progress: f32,
+}
+
+impl RowReveal {
+    fn visible_part(&self, index: usize) -> f32 {
+        (self.progress * self.rows.len() as f32 - (index - self.rows.start) as f32).clamp(0., 1.)
+    }
 }
 
 struct SessionLayout<'a> {
@@ -128,7 +136,7 @@ struct SessionLayout<'a> {
     searching: bool,
     at: Instant,
     limit: usize,
-    reveals: Vec<BranchReveal>,
+    reveals: Vec<RowReveal>,
     items: Vec<Item>,
     session_slots: Vec<usize>,
     first_match: Option<usize>,
@@ -144,7 +152,12 @@ impl SessionLayout<'_> {
 
     // A few children can themselves expose thousands of rows. Count only
     // visible descendants, stopping at the viewport plus overdraw budget.
-    fn fits(&self, rows: &[Row], remaining: &mut usize, cx: &App) -> bool {
+    fn fits(&self, rows: &[Row], cx: &App) -> bool {
+        let mut remaining = self.limit;
+        self.count_visible(rows, &mut remaining, cx)
+    }
+
+    fn count_visible(&self, rows: &[Row], remaining: &mut usize, cx: &App) -> bool {
         if rows.len() > *remaining {
             return false;
         }
@@ -153,7 +166,7 @@ impl SessionLayout<'_> {
             row.children.is_empty()
                 || (!self.open(row)
                     && !motion::moving_at(&branch_key(&row.summary.key), false, self.at, cx))
-                || self.fits(&row.children, remaining, cx)
+                || self.count_visible(&row.children, remaining, cx)
         })
     }
 
@@ -203,11 +216,10 @@ impl SessionLayout<'_> {
         if row.children.is_empty() {
             return;
         }
-        let moving = branch_fits.then(|| branch_key(dir)).filter(|key| {
-            let mut remaining = self.limit;
-            motion::moving_at(key, open, self.at, cx)
-                && self.fits(&row.children, &mut remaining, cx)
-        });
+        let moving = branch_fits
+            .then(|| motion::progress_at(&branch_key(dir), open, self.at, cx))
+            .flatten()
+            .filter(|_| self.fits(&row.children, cx));
         if open || moving.is_some() {
             let child_group = if row.mark.archived {
                 None
@@ -222,13 +234,7 @@ impl SessionLayout<'_> {
                 child_group.as_ref(),
                 cx,
             );
-            if let Some(key) = moving {
-                self.reveals.push(BranchReveal {
-                    rows: start..self.items.len(),
-                    key,
-                    open,
-                });
-            }
+            self.reveal_from(start, moving);
         }
     }
 
@@ -242,6 +248,15 @@ impl SessionLayout<'_> {
     ) {
         for row in rows {
             self.add(row, depth, appearing, order_group, cx);
+        }
+    }
+
+    fn reveal_from(&mut self, start: usize, progress: Option<f32>) {
+        if let Some(progress) = progress {
+            self.reveals.push(RowReveal {
+                rows: start..self.items.len(),
+                progress,
+            });
         }
     }
 
@@ -277,13 +292,20 @@ impl Workspace {
                 active: current.as_ref(),
             },
             |path| {
-                self.session_list.project_open(path).then(|| {
+                let open = self.session_list.project_open(path);
+                // Closing rows stay mounted until the last frame. Never build
+                // the unbounded tail of a collapsed, previously expanded folder.
+                if !open && (layout.searching || !motion::moving_at(&fold_key(path), false, at, cx))
+                {
+                    return None;
+                }
+                Some(
                     if layout.searching || self.session_list.expanded.contains(path) {
-                        usize::MAX
+                        if open { usize::MAX } else { layout.limit }
                     } else {
                         PROJECT_ROWS
-                    }
-                })
+                    },
+                )
             },
         );
         if !preferences.pinned_projects.is_empty() {
@@ -303,7 +325,7 @@ impl Workspace {
             let path: Rc<Path> = project.path.into();
             let open = self.session_list.project_open(project.path);
             let all = layout.searching || self.session_list.expanded.contains(project.path);
-            let animate = !all || project.root_count <= layout.limit;
+            let animate = !layout.searching && (!all || project.root_count <= layout.limit);
             let has_more = self
                 .codex_catalogs
                 .get(project.path)
@@ -319,12 +341,14 @@ impl Workspace {
                     has_more,
                 },
             });
-            if !open {
+            let moving = animate
+                .then(|| motion::progress_at(&fold_key(project.path), open, at, cx))
+                .flatten()
+                .filter(|_| layout.fits(&project.rows, cx));
+            if !open && moving.is_none() {
                 continue;
             }
-            // The rows exist at their final height from the first frame.
-            // A reveal only changes their opacity while the list scrolls.
-            let appearing = animate && layout.opening(&fold_key(project.path), cx);
+            let start = layout.items.len();
             let animate_more = project.root_count.saturating_sub(PROJECT_ROWS) <= layout.limit;
             let opening_more = all && animate_more && layout.opening(&more_key(project.path), cx);
             let group =
@@ -332,8 +356,7 @@ impl Workspace {
             let omitted = project.root_count - project.rows.len();
             let hidden = omitted
                 + visit_project_rows(&project.rows, all, |row, extra| {
-                    let appearing = appearing || (opening_more && extra);
-                    layout.add(row, 1, appearing, group.as_ref(), cx);
+                    layout.add(row, 1, opening_more && extra, group.as_ref(), cx);
                 });
             if !layout.searching && (project.root_count > PROJECT_ROWS || has_more) {
                 layout.items.push(Item::More {
@@ -344,6 +367,7 @@ impl Workspace {
                     animate: animate_more,
                 });
             }
+            layout.reveal_from(start, moving);
         }
         if layout.searching {
             if !listing.archived.is_empty() {
@@ -398,29 +422,32 @@ impl Workspace {
             cx.processor(move |this, index: usize, _, cx| {
                 // Keep the list's wheel hitbox full width. GPUI Fast snaps
                 // virtual row origins, so apply the side insets to the row.
-                let mut row = div()
+                // Intersect a nested branch with its folder, never multiply
+                // two heights. Fully clipped rows need no widgets or hitboxes.
+                let part = reveals
+                    .iter()
+                    .filter(|r| r.rows.contains(&index))
+                    .map(|r| r.visible_part(index))
+                    .fold(1.0_f32, f32::min);
+                if part <= 0. {
+                    return div().h_0().into_any_element();
+                }
+                let row = div()
                     .pb(kit::compact_row_gap())
                     .pl_2()
                     // Always leave the track clear: expanding a group must not
                     // reflow existing titles, timestamps or row actions.
                     .pr_4()
                     .w_full()
-                    .children(
-                        items
-                            .get(index)
-                            .map(|item| this.render_panel_item(item, entering, cx)),
-                    )
+                    .children(items.get(index).map(|item| {
+                        this.render_panel_item(item, entering && reveals.is_empty(), cx)
+                    }))
                     .into_any_element();
-                // Keep each chat in its own anchorable slot. Clip the gap
-                // too, and sample nested disclosures at the same instant.
-                for reveal in reveals.iter().filter(|r| r.rows.contains(&index)) {
-                    let body = motion::reveal_at(reveal.key.clone(), reveal.open, at, cx, || row);
-                    row = div()
-                        .id(("session-reveal", index))
-                        .children(body)
-                        .into_any_element();
+                if part < 1. {
+                    motion::clip_row(("session-reveal", index), part, row)
+                } else {
+                    row
                 }
-                row
             }),
         )
         .size_full()
@@ -904,6 +931,51 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn moving_edge_never_slices_the_labels_of_several_rows_at_once() {
+        for (progress, expected) in [(0., [0., 0., 0.]), (0.5, [1., 0.5, 0.]), (1., [1., 1., 1.])] {
+            let reveal = RowReveal {
+                rows: 7..10,
+                progress,
+            };
+            assert_eq!([7, 8, 9].map(|i| reveal.visible_part(i)), expected);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn folding_a_project_includes_the_more_button_and_respects_reduced_motion() {
+        with_session_panel(|ws, window, cx| {
+            let path = Path::new("/a");
+            let mut rows = project_chats("/a", 10, 8);
+            rows.extend(project_chats("/b", 1, 1));
+            ws.sessions = rows.into();
+            let _ = ws.render_sessions(window, cx);
+            let next = project_chat("/b", 0);
+            let expanded = chat_slot(ws, &next);
+            assert!(!ws.session_list.toggle_project(path));
+            motion::toggled(fold_key(path), false, cx);
+            let now = Instant::now();
+            let _ = ws.render_sessions_at(window, cx, now + motion::SLOW / 2);
+            assert_eq!(chat_slot(ws, &next), expanded);
+            let _ = ws.render_sessions_at(window, cx, now + motion::SLOW);
+            assert_eq!(chat_slot(ws, &next), expanded - PROJECT_ROWS - 1);
+            cx.set_reduce_motion(true);
+            for open in [true, false] {
+                assert_eq!(ws.session_list.toggle_project(path), open);
+                motion::toggled(fold_key(path), open, cx);
+                let _ = ws.render_sessions(window, cx);
+                assert_eq!(
+                    chat_slot(ws, &next),
+                    if open {
+                        expanded
+                    } else {
+                        expanded - PROJECT_ROWS - 1
+                    }
+                );
+            }
+        });
+    }
+
+    #[::core::prelude::v1::test]
     fn nested_branch_moves_the_following_chat_without_combining_slots() {
         // List prepaint and icon loading need a current GPUI view, not a bare Div.
         struct Panel {
@@ -1119,14 +1191,12 @@ mod tests {
             motion::toggled(fold_key(later), true, cx);
             let at = Instant::now();
             let _ = workspace.render_sessions_at(window, cx, at);
-            let shifted = ListOffset {
-                item_ix: top.item_ix - 5,
-                ..top
-            };
-            assert_eq!(chat_slot(workspace, &anchor), shifted.item_ix);
-            assert_eq!(workspace.session_list.scroll.logical_scroll_top(), shifted);
+            // Both bodies still occupy distinct slots while moving. The
+            // earlier folder only leaves the list after it fully closes.
+            assert_eq!(chat_slot(workspace, &anchor), top.item_ix);
+            assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
 
-            // Reverse both while the first pair of fades is in flight.
+            // Reverse both while the first pair of reveals is in flight.
             assert!(workspace.session_list.toggle_project(earlier));
             motion::toggled(fold_key(earlier), true, cx);
             assert!(!workspace.session_list.toggle_project(later));
@@ -1137,6 +1207,15 @@ mod tests {
             assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
             let _ = workspace.render_sessions_at(window, cx, reversed_at + motion::SLOW);
             assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
+            assert!(!workspace.session_list.toggle_project(earlier));
+            motion::toggled(fold_key(earlier), false, cx);
+            let _ = workspace.render_sessions_at(window, cx, Instant::now() + motion::SLOW);
+            let shifted = ListOffset {
+                item_ix: top.item_ix - 5,
+                ..top
+            };
+            assert_eq!(chat_slot(workspace, &anchor), shifted.item_ix);
+            assert_eq!(workspace.session_list.scroll.logical_scroll_top(), shifted);
         });
     }
 }
