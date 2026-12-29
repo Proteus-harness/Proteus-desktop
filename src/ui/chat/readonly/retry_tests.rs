@@ -192,3 +192,74 @@ fn failed_finished_child_retry_cannot_apply_after_close_or_revision_change() {
         server.join().unwrap();
     }
 }
+
+#[::core::prelude::v1::test]
+fn folded_saved_tail_loads_its_prompt_without_a_live_session_or_permanent_header() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = Api::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "fixture",
+    );
+    let server = std::thread::spawn(move || {
+        let tools: Vec<_> = (1..=50).map(|id| serde_json::json!({
+            "role":"system", "text":"", "images":[], "streaming":false,
+            "tool":{"call_id":id.to_string(), "name":"shell", "args":{}, "status":"done", "result":"ok", "metadata":{}}
+        })).collect();
+        for (start, messages) in [
+            (1, tools),
+            (
+                0,
+                vec![
+                    serde_json::json!({"role":"user","text":"Original prompt","images":[],"streaming":false}),
+                ],
+            ),
+        ] {
+            // The timeline may request its turn index before the older page.
+            loop {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&socket).lines();
+                let request = lines.next().unwrap().unwrap();
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let timeline = request.starts_with("GET /history/turns?");
+                let body = if timeline {
+                    serde_json::json!({"revision":"saved", "total":51, "user_rows":[0]})
+                } else {
+                    assert!(request.starts_with("GET /history/page?"), "{request}");
+                    if start == 0 {
+                        assert!(request.contains("before=1&") && request.contains("revision=saved"),"{request}");
+                    }
+                    serde_json::json!({"revision":"saved", "total":51, "start":start, "messages":messages})
+                }.to_string();
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                if !timeline {
+                    break;
+                }
+            }
+        }
+    });
+    let mut app = app();
+    let cx = app.add_empty_window();
+    let (_workspace, chat, _id) = open(cx, api);
+    cx.update(|window, cx| {
+        window.replace_root(cx, |window, cx| {
+            gpui_kit::component::Root::new(chat.clone(), window, cx)
+        })
+    });
+    for _ in 0..5 {
+        draw(cx);
+    }
+    cx.update(|_, cx| {
+        chat.update(cx, |chat, cx| {
+            assert!(chat.render_readonly_header(cx).is_none());
+            let entries = chat.display_transcript().entries();
+            assert_eq!(entries.len(), 51);
+            assert_eq!(entries[0].text.as_ref(), "Original prompt");
+            assert!(chat._pump.is_none() && chat.session.durable_id().is_none());
+        })
+    });
+    server.join().unwrap();
+}

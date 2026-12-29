@@ -890,7 +890,12 @@ impl Chat {
             // snapshot can identify the session before its archive is verified.
             // Neither should spend the initial fill: by the next snapshot a
             // list with autoscroll off may already have stopped following.
-            if self.session.durable_id().is_some() && self.history.cursor.is_some() {
+            // A saved child has no pump: its history page *is* the baseline.
+            // Waiting for an SSE identity here leaves a short folded tail alone
+            // at the very bottom, even when its prompt is one page away.
+            if (self.readonly.is_some() || self.session.durable_id().is_some())
+                && self.history.cursor.is_some()
+            {
                 state.start_tail_fill(
                     self.history.can_fill_startup_tail(&self.session.transcript),
                     cx,
@@ -907,7 +912,12 @@ impl Chat {
             .as_ref()
             .is_some_and(|window| window.unseen_edit);
         self.scroller.update(cx, |state, cx| {
-            state.align_short_tail(self.history.align_short_tail(&self.session.transcript), cx);
+            // A read-only document starts at the top even if its first row
+            // is a tool. The live-chat tail alignment hides snapshot handoffs.
+            state.align_short_tail(
+                self.readonly.is_none() && self.history.align_short_tail(&self.session.transcript),
+                cx,
+            );
             state.set_history_range(range, self.history.seek.is_some(), unseen_edit, cx);
         });
     }

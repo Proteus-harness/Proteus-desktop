@@ -369,18 +369,19 @@ impl Chat {
             .error
             .as_ref()
             .filter(|_| self.history.saved_tail_read().is_none());
-        let status = error.cloned().unwrap_or_else(|| {
-            if reading {
-                "Чтение сохранённой истории…"
-            } else if !binding.loaded {
-                "История ещё не загружена"
-            } else if self.display_transcript().entries().is_empty() {
-                "Пока нет сохранённых сообщений"
-            } else {
-                "Сохранённый чат субагента · только просмотр"
-            }
-            .into()
-        });
+        // Once there is content, even a periodic tail refresh should not
+        // insert a header or move the reader. The tab tooltip identifies the document.
+        let status: SharedString = if let Some(error) = error {
+            error.clone()
+        } else if !self.display_transcript().entries().is_empty() {
+            return None;
+        } else if reading {
+            "Чтение сохранённой истории…".into()
+        } else if !binding.loaded {
+            "История ещё не загружена".into()
+        } else {
+            "Пока нет сохранённых сообщений".into()
+        };
         let retry = (error.is_some() && !reading).then(|| {
             let archived = self.history.archived();
             let button = kit::button(if archived {
