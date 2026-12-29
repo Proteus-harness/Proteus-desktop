@@ -316,8 +316,8 @@ fn session_project<'a>(
     Some(&summary.workspace_path)
 }
 
-/// Project navigation moves received rows to the end. Repeated IDs use the
-/// last record and its position, unlike regular sidebar metadata refresh.
+/// Project navigation refreshes existing rows in place. A newly discovered
+/// or relocated session uses the position of its last record in the page.
 fn merge_project_codex_rows(
     sessions: &mut Vec<ConversationSummary>,
     incoming: Vec<crate::agents::codex::Summary>,
@@ -325,20 +325,38 @@ fn merge_project_codex_rows(
     if incoming.is_empty() {
         return;
     }
-    // The last occurrence also owns the row's order for project navigation.
     let winners = crate::agents::codex::last_catalog_rows(&incoming);
-    sessions
-        .retain(|row| !matches!(&row.key, ChatKey::Codex(id) if winners.contains_key(id.as_str())));
-    let mut keep = vec![false; incoming.len()];
-    for index in winners.into_values() {
-        keep[index] = true;
+    #[derive(Clone, Copy)]
+    enum Target {
+        Superseded,
+        Append,
+        Replace(usize),
     }
-    sessions.extend(
-        incoming
-            .into_iter()
-            .zip(keep)
-            .filter_map(|(row, keep)| keep.then(|| crate::conversations::from_codex_owned(row))),
-    );
+    let mut targets = vec![Target::Superseded; incoming.len()];
+    for &index in winners.values() {
+        targets[index] = Target::Append;
+    }
+    let mut retained = 0;
+    sessions.retain(|old| {
+        if let ChatKey::Codex(id) = &old.key
+            && let Some(&i) = winners.get(id.as_str())
+        {
+            if !matches!(targets[i], Target::Append) || old.workspace_path != incoming[i].cwd {
+                return false;
+            }
+            targets[i] = Target::Replace(retained);
+        }
+        retained += 1;
+        true
+    });
+    drop(winners);
+    for (row, slot) in incoming.into_iter().zip(targets) {
+        match slot {
+            Target::Superseded => (),
+            Target::Append => sessions.push(crate::conversations::from_codex_owned(row)),
+            Target::Replace(i) => sessions[i] = crate::conversations::from_codex_owned(row),
+        }
+    }
 }
 
 fn project_chats<'a>(
@@ -566,6 +584,11 @@ mod tests {
         assert_eq!(sessions[2].key, b);
         assert_eq!(sessions[3].key, a);
         assert_eq!(sessions[3].preview.as_deref(), Some("final"));
+        merge_project_codex_rows(&mut sessions, vec![make("a", "next"), make("b", "earlier")]);
+        assert_eq!(sessions[..2], untouched);
+        assert_eq!(sessions[2].key, b);
+        assert_eq!(sessions[3].key, a);
+        assert_eq!(sessions[3].preview.as_deref(), Some("next"));
         assert_eq!(
             latest(&sessions, Path::new("/project"), AgentKind::Codex),
             Some(b)

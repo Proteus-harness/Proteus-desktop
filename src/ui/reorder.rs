@@ -231,6 +231,7 @@ impl<G: PartialEq + 'static> VirtualPreview<G> {
 
 #[derive(Default)]
 struct VirtualGeometry {
+    grab: Option<Point<Pixels>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     ordinal: Option<usize>,
     shift: Shift,
@@ -248,23 +249,24 @@ struct VirtualRow<G: Clone + PartialEq + 'static> {
 }
 
 struct RowPreview {
+    shift: Point<Pixels>,
     label: SharedString,
     size: Size<Pixels>,
 }
 
 impl Render for RowPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        drag::lifted(
-            div()
-                .flex()
-                .items_center()
-                .w(self.size.width)
-                .h(self.size.height)
-                .px_2()
-                .text_sm()
-                .overflow_hidden()
-                .child(fade::faded(self.label.clone())),
-            cx,
+        let content = h_flex()
+            .size_full()
+            .px_2()
+            .text_sm()
+            .overflow_hidden()
+            .child(fade::faded(self.label.clone()));
+        div().w(self.size.width).h(self.size.height).child(
+            drag::lifted(content, cx)
+                .relative()
+                .left(self.shift.x)
+                .top(self.shift.y),
         )
     }
 }
@@ -332,13 +334,23 @@ impl<G: Clone + PartialEq + 'static> RenderOnce for VirtualRow<G> {
         let valid = move |dragged: &VirtualDrag<G>| dragged.group == group && dragged.id != id;
         let valid_drop = valid.clone();
         let valid_motion = valid.clone();
+        let press = geometry.clone();
         div()
             .id("virtual-reorder-slot")
             .relative()
             .w_full()
+            // GPUI anchors the preview to the first mouse *move*. When a user
+            // holds a row and moves quickly, that can be several rows away.
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                press.update(cx, |slot, _| {
+                    slot.grab = Some(event.position - slot.bounds.get().origin);
+                });
+            })
             .on_drag(target, {
                 let bounds = bounds.clone();
-                move |dragged, _, _, cx| {
+                move |dragged, offset, _, cx| {
+                    let shift =
+                        geometry.update(cx, |slot, _| offset - slot.grab.take().unwrap_or(offset));
                     drag::start(source_key.clone(), cx);
                     cx.set_global(ActiveVirtualPreview(Rc::new(VirtualPreview {
                         group: dragged.group.clone(),
@@ -348,6 +360,7 @@ impl<G: Clone + PartialEq + 'static> RenderOnce for VirtualRow<G> {
                         target: Cell::new(None),
                     })));
                     cx.new(|_| RowPreview {
+                        shift,
                         label: label.clone(),
                         size: bounds.get().size,
                     })
@@ -384,6 +397,7 @@ impl<G: Clone + PartialEq + 'static> RenderOnce for VirtualRow<G> {
             })
             .child(
                 row.relative()
+                    .active(|style| style.cursor_grab().opacity(0.76))
                     .top(offset)
                     .when(is_source, |row| row.opacity(0.)),
             )

@@ -152,3 +152,66 @@ fn compact_item_drag_starts_with_the_first_native_move() {
     );
     assert_eq!(view.read_with(cx, |view, _| view.moved), 1);
 }
+
+#[::core::prelude::v1::test]
+fn virtual_session_hold_drops_once_without_opening_the_chat() {
+    #[derive(Default)]
+    struct Sessions {
+        opened: usize,
+        drops: Vec<(SharedString, usize, bool)>,
+    }
+    impl Render for Sessions {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .w(px(220.))
+                .children(["a", "b", "c"].into_iter().enumerate().map(|(ix, name)| {
+                    let target = cx.entity().downgrade();
+                    let body = div()
+                        .id(("session", ix))
+                        .w_full()
+                        .h(px(30.))
+                        .child(name)
+                        .on_click(cx.listener(|this, _, _, _| this.opened += 1));
+                    virtual_row(
+                        body,
+                        "project",
+                        name.into(),
+                        ix,
+                        name.into(),
+                        name.into(),
+                        move |id, after, cx| {
+                            target
+                                .update(cx, |this, _| this.drops.push((id.clone(), ix, after)))
+                                .unwrap();
+                        },
+                        cx,
+                    )
+                }))
+        }
+    }
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::component::theme::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let (view, cx) = app.add_window_view(|_, _| Sessions::default());
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    let from = point(px(70.), px(15.));
+    let to = point(px(70.), px(82.));
+    cx.simulate_mouse_move(from, None, Modifiers::none());
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.executor().advance_clock(motion::HOLD);
+    draw(cx);
+    // The first pointer move can span the entire list.
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    draw(cx);
+    assert!(cx.update(|_, cx| cx.has_active_drag()));
+    view.read_with(cx, |v, _| assert!(v.drops.is_empty()));
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    draw(cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.drops, [("a".into(), 2, true)]);
+        assert_eq!(v.opened, 0);
+    });
+}

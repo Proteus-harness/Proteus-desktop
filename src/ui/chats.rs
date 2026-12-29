@@ -971,16 +971,19 @@ impl Workspace {
         {
             // Fresh sessions are deliberately omitted until the first input.
             // The open receipt supplies the project, the stream the real UUID.
-            rows.make_mut().push(ConversationSummary {
-                key: session.key.clone(),
-                proteus_session_id: title.session_id,
-                workspace_path: path.clone(),
-                parent: None,
-                message_count: session.transcript.entries().len(),
-                updated_at_ms: None,
-                preview: Some(title.text.clone()),
-                activity: None,
-            });
+            rows.make_mut().insert(
+                0,
+                ConversationSummary {
+                    key: session.key.clone(),
+                    proteus_session_id: title.session_id,
+                    workspace_path: path.clone(),
+                    parent: None,
+                    message_count: session.transcript.entries().len(),
+                    updated_at_ms: None,
+                    preview: Some(title.text.clone()),
+                    activity: None,
+                },
+            );
         }
     }
 

@@ -147,27 +147,49 @@ impl CatalogRows {
     }
 
     pub(crate) fn refresh_core(&mut self, incoming: Vec<AppSessionSummary>) {
-        if let Some(rows) = Arc::get_mut(&mut self.0) {
-            refresh_proteus(rows, incoming);
-        } else {
-            // The native rows will be replaced, not edited. Only copy the
-            // existing Codex rows that must survive this window's refresh.
-            let codex = self
-                .iter()
-                .filter(|row| matches!(row.key, ChatKey::Codex(_)));
-            let codex_count = codex.clone().count();
-            if codex_count == self.len() && incoming.is_empty() {
-                return;
-            }
-            let mut retained = if codex_count == 0 {
-                Vec::new()
-            } else {
-                Vec::with_capacity(codex_count.saturating_add(incoming.len()))
-            };
-            retained.extend(codex.cloned());
-            refresh_proteus(&mut retained, incoming);
-            *self = Self::from(retained);
+        // Core lists by last activity. A background turn finishing must update
+        // metadata, not move a row under the pointer. Preserve the first
+        // catalog's order (including interleaved drivers) for this window.
+        // The normal unchanged native-only case needs no index or sort.
+        if self.is_empty()
+            || (self.len() == incoming.len()
+                && self.iter().zip(&incoming).all(|(old, new)| {
+                    matches!(&old.key, ChatKey::Proteus(dir) if dir == &new.session_dir)
+                        && old.proteus_session_id == Some(new.session_id)
+                }))
+        {
+            *self = Self::from(from_proteus(incoming));
+            return;
         }
+        let codex = self
+            .iter()
+            .filter(|row| matches!(row.key, ChatKey::Codex(_)));
+        let count = codex.clone().count();
+        if count == self.len() && incoming.is_empty() {
+            return;
+        }
+        // Resolve parent UUIDs against the *server* order first. Only copy
+        // foreign rows; detached windows still own their old snapshot.
+        let mut next = Vec::with_capacity(if count == 0 {
+            0
+        } else {
+            count + incoming.len()
+        });
+        next.extend(codex.cloned());
+        refresh_proteus(&mut next, incoming);
+        let ranks: HashMap<_, _> = self
+            .iter()
+            .enumerate()
+            .map(|(i, row)| ((&row.key, row.proteus_session_id), i))
+            .collect();
+        // A reused directory is a different conversation. New sessions lead
+        // in server order, without pinning automatic ranks in preferences.
+        let rank =
+            |row: &ConversationSummary| ranks.get(&(&row.key, row.proteus_session_id)).copied();
+        if next[count..].iter().any(|row| rank(row).is_some()) {
+            next.sort_by_cached_key(rank);
+        }
+        *self = Self::from(next);
     }
 }
 
@@ -292,7 +314,6 @@ pub fn refresh_proteus(rows: &mut Vec<ConversationSummary>, sessions: Vec<AppSes
     }
 }
 
-#[cfg(test)]
 pub fn from_proteus(sessions: Vec<AppSessionSummary>) -> Vec<ConversationSummary> {
     let mut rows = Vec::new();
     refresh_proteus(&mut rows, sessions);
@@ -532,6 +553,71 @@ mod tests {
         assert_eq!(rows[2].parent.as_ref(), Some(&rows[150].key));
         assert_eq!(rows[3].parent, None);
         assert_eq!(rows[150].message_count, 150);
+    }
+
+    #[test]
+    fn activity_refresh_keeps_open_chats_in_place_and_new_ones_lead() {
+        let record = |number: u128, tick: u64| {
+            AppSessionSummary::new(
+                format!("/sessions/{number}").into(),
+                SessionId::from_u128(number),
+                "/workspace".into(),
+                tick as usize,
+                Some(tick),
+                Some(format!("{number}:{tick}")),
+            )
+        };
+        let mut catalog = CatalogRows::default();
+        catalog.refresh_core((1..=5).map(|n| record(n, 1)).collect());
+        let keys = |rows: &CatalogRows| rows.iter().map(|s| s.key.clone()).collect::<Vec<_>>();
+        let initial = keys(&catalog);
+        let detached = catalog.clone();
+        for (tick, active) in [4, 3, 1, 5, 2].into_iter().enumerate() {
+            let mut update: Vec<_> = (1..=5)
+                .map(|n| record(n, if n == active { 100 + tick as u64 } else { 2 }))
+                .collect();
+            update.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
+            catalog.refresh_core(update);
+            assert_eq!(keys(&catalog), initial);
+            assert_eq!(catalog[active as usize - 1].message_count, 100 + tick);
+        }
+        assert_eq!(detached[3].message_count, 1);
+        let mut replacement = record(1, 8);
+        replacement.session_id = SessionId::from_u128(10);
+        catalog.refresh_core(vec![record(6, 9), replacement, record(5, 7), record(3, 5)]);
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|s| s.proteus_session_id.unwrap().as_u128())
+                .collect::<Vec<_>>(),
+            [6, 10, 3, 5]
+        );
+    }
+
+    #[test]
+    fn interleaved_codex_and_native_siblings_keep_their_slots() {
+        let record = |n| {
+            AppSessionSummary::new(
+                format!("/{n}").into(),
+                SessionId::from_u128(n),
+                "/p".into(),
+                1,
+                None,
+                None,
+            )
+        };
+        let mut rows = from_proteus(vec![record(1), record(2)]);
+        rows.insert(
+            1,
+            from_codex(&crate::agents::codex::Summary {
+                id: "codex".into(),
+                cwd: "/p".into(),
+                ..Default::default()
+            }),
+        );
+        let mut catalog = CatalogRows::from(rows.clone());
+        catalog.refresh_core(vec![record(2), record(1)]);
+        assert_eq!(&*catalog, rows);
     }
 
     #[test]
