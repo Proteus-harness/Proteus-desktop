@@ -30,6 +30,7 @@ pub(crate) mod reorder;
 mod search;
 mod selection;
 mod settings;
+mod control_metrics;
 mod shared;
 mod state;
 mod tabs;

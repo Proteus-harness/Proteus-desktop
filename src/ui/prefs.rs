@@ -348,7 +348,8 @@ fn apply_sizes(view: preferences::ViewPreferences, cx: &mut App) {
     let font_size = px(f32::from(view.interface_text) * scale);
     let mono_font_size = px(BASE_MONO_FONT * scale);
     let surface_radius = px(f32::from(view.surface_radius) * scale);
-    let control_radius = surface_radius / 2.;
+    let control_radius =
+        px(super::control_metrics::CornersFor(f32::from(surface_radius)).control());
     if theme.font_size != font_size
         || theme.mono_font_size != mono_font_size
         || theme.radius != control_radius

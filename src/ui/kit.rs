@@ -50,15 +50,15 @@ pub(crate) use workspace_surface::WorkspaceSurface;
 
 /// Caption and row metrics shared by the chat list and settings navigation.
 pub(crate) fn compact_row_line_height() -> Rems {
-    prefs::scaled(23.)
+    prefs::scaled(super::control_metrics::CAPTION_LINE)
 }
 
 pub(crate) fn compact_row_height() -> Rems {
-    prefs::scaled(28.)
+    prefs::scaled(super::control_metrics::COMPACT_ROW_HEIGHT)
 }
 
 pub(crate) fn compact_row_gap() -> Rems {
-    prefs::scaled(2.)
+    prefs::scaled(super::control_metrics::COMPACT_ROW_GAP)
 }
 
 /// Shared button captions and quiet surfaces. Icons, sizes, focus and
@@ -86,9 +86,11 @@ impl ButtonLabel for Button {
     }
 
     fn settings_selector(self, cx: &App) -> Self {
-        self.custom(settings_button_variant(cx, true))
-            .border_1()
-            .border_on_hover(true)
+        super::shared::selector_face(
+            self.custom(settings_button_variant(cx, true)),
+            cx.theme().radius,
+        )
+        .border_on_hover(true)
     }
 
     fn quiet(self, cx: &App) -> Self {
@@ -129,7 +131,7 @@ fn settings_button_variant(cx: &App, selector: bool) -> ButtonCustomVariant {
 }
 
 pub(crate) fn settings_selector_border(cx: &App) -> Hsla {
-    cx.theme().foreground.opacity(0.14)
+    super::shared::selector_border(cx.theme().foreground)
 }
 
 pub(crate) fn button(id: impl Into<ElementId>) -> Button {

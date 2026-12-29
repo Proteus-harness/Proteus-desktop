@@ -1,6 +1,10 @@
 //! Render primitives shared verbatim with the Android GPUI client. Only use
 //! the common GPUI surface; platform input and interaction stay with callers.
-use gpui_kit::{Div, ElementId, Hsla, InteractiveElement, Stateful, Styled, div, px, relative};
+use super::control_metrics as metrics;
+use gpui_kit::{
+    Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Rems,
+    SharedString, Stateful, Styled, Window, div, px, relative, rems,
+};
 
 pub(crate) const OUTSIDE_CONTEXT_OPACITY: f32 = 0.65;
 
@@ -106,4 +110,156 @@ pub(crate) fn input_body() -> Div {
 
 pub(crate) fn dock_color(background: Hsla, field: Hsla) -> Hsla {
     background.blend(field.opacity(1. / 3.))
+}
+
+fn scaled(value: f32) -> Rems {
+    rems(value / 16.)
+}
+
+fn horizontal() -> Div {
+    div().flex().flex_row().items_center()
+}
+
+/// The common horizontal SettingsRow. Touch hosts put their extra height in
+/// the controls' hit slots instead of adding padding to those slots again.
+pub(crate) fn setting_line() -> Div {
+    setting_row()
+        .flex_row()
+        .min_h(scaled(metrics::SETTING_HEIGHT))
+        .py(scaled(metrics::SETTING_PAD_Y))
+        .gap_x_2()
+        .items_center()
+}
+
+pub(crate) fn setting_title() -> Div {
+    horizontal()
+        .min_w_0()
+        .gap_2()
+        .text_sm()
+        .line_height(scaled(metrics::CAPTION_LINE))
+}
+
+pub(crate) fn item_controls() -> Div {
+    horizontal().flex_wrap().gap_2().justify_end()
+}
+
+pub(crate) fn package_icon(icon: impl IntoElement) -> Div {
+    horizontal()
+        .size(scaled(36.))
+        .flex_none()
+        .justify_center()
+        .child(icon)
+}
+
+/// An extension or widget: one icon column spanning the name and optional tags.
+pub(crate) fn package_heading(
+    icon: impl IntoElement,
+    title: impl IntoElement,
+    tags: Option<Div>,
+) -> Div {
+    horizontal().flex_1().min_w_0().gap_3().child(icon).child(
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
+                horizontal()
+                    .min_w_0()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .children(tags),
+    )
+}
+
+pub(crate) fn selector_border(ink: Hsla) -> Hsla {
+    ink.opacity(0.14)
+}
+
+/// Apply after the generic faded-label minimum. Desktop retains its native
+/// Button (including keyboard, focus and clipping); mobile supplies a Div.
+pub(crate) fn selector_face<T: Styled>(face: T, radius: Pixels) -> T {
+    face.min_w_0()
+        .max_w_full()
+        .h(scaled(metrics::FACE_HEIGHT))
+        .min_h(scaled(metrics::FACE_HEIGHT))
+        .px(scaled(metrics::FACE_PAD_X))
+        .gap(scaled(metrics::CARET_GAP))
+        .text_sm()
+        .rounded(radius)
+        .border_1()
+}
+
+/// Intrinsic width of the custom content, before panel and item padding.
+pub(crate) fn menu_option_width(label: SharedString, window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let run = window.text_style().to_run(label.len());
+    window
+        .text_system()
+        .shape_line(label, scaled(14.).to_pixels(rem), &[run], None)
+        .width()
+        .ceil()
+        + scaled(metrics::CHECK + metrics::CHECK_GAP).to_pixels(rem)
+}
+
+/// Keep the check slot even when empty. Only the committed surface extends
+/// through the native row padding; neither caption nor touch hitbox does.
+pub(crate) fn menu_option(
+    caption: impl IntoElement,
+    check: Option<impl IntoElement>,
+    radius: Pixels,
+    selected_fill: Hsla,
+) -> Div {
+    let mut row = horizontal()
+        .relative()
+        .gap(scaled(metrics::CHECK_GAP))
+        .min_w_0()
+        .flex_grow(1.)
+        .text_sm()
+        .min_h(scaled(metrics::OPTION_HEIGHT));
+    if check.is_some() {
+        row = row.child(
+            div()
+                .absolute()
+                .left(scaled(-metrics::OPTION_PAD_X))
+                .right(scaled(-metrics::OPTION_PAD_X))
+                .top_0()
+                .bottom_0()
+                .rounded(radius)
+                .bg(selected_fill),
+        );
+    }
+    row.child(div().flex_1().min_w_0().child(caption)).child(
+        div()
+            .flex_none()
+            .size(scaled(metrics::CHECK))
+            .children(check),
+    )
+}
+
+/// Keep the track stationary when the number gains a digit. The caller
+/// supplies the platform's tabular numeral feature and the interactive track.
+pub(crate) fn settings_slider(
+    track: impl IntoElement,
+    readout: impl IntoElement,
+    reservation: impl IntoElement,
+) -> Div {
+    horizontal()
+        .w(scaled(metrics::SLIDER_WIDTH))
+        .min_w_0()
+        .max_w_full()
+        .gap_3()
+        .child(div().flex_1().min_w_0().child(track))
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .text_sm()
+                .text_right()
+                .child(div().invisible().child(reservation))
+                .child(div().absolute().right_0().top_0().child(readout)),
+        )
 }

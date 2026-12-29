@@ -6,7 +6,7 @@
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use crate::ui::prefs;
+use crate::ui::{control_metrics, prefs, shared};
 
 pub(in crate::ui::settings) fn package_heading(
     icon: Icon,
@@ -28,28 +28,13 @@ pub(in crate::ui::settings) fn package_heading_with_icon(
         .peek()
         .is_some()
         .then(|| h_flex().min_w_0().flex_wrap().gap_1().children(tags));
-    h_flex()
-        .flex_1()
-        .min_w_0()
-        .gap_3()
-        .items_center()
-        .child(icon)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(h_flex().min_w_0().text_sm().font_medium().child(title))
-                .children(tag_row),
-        )
+    shared::package_heading(icon, title, tag_row)
 }
 
 /// One icon column spans the title and metadata on every package surface.
 pub(in crate::ui::settings) fn package_icon(icon: Icon) -> Div {
-    h_flex()
-        .size(prefs::scaled(36.))
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .child(icon.size(prefs::scaled(20.)).flex_none())
+    shared::package_icon(
+        icon.size(prefs::scaled(control_metrics::PACKAGE_ICON))
+            .flex_none(),
+    )
 }

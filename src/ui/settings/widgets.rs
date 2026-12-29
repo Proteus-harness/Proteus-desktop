@@ -288,12 +288,7 @@ pub(super) fn item_row(
 ) -> kit::SettingsRow {
     kit::settings_row(
         title,
-        h_flex()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .justify_end()
-            .children(trailing),
+        crate::ui::shared::item_controls().children(trailing),
         RowFit::Fixed,
     )
 }
@@ -561,12 +556,7 @@ pub(super) fn selector_menu(
 ) -> AnyElement {
     crate::ui::context::menu_button(
         ElementId::Name(format!("settings-menu-{id:?}").into()),
-        kit::button(id)
-            .faded_label(label)
-            .px_1p5()
-            .small()
-            .min_w_0()
-            .max_w_full(),
+        kit::button(id).faded_label(label).small(),
         true,
         build,
     )

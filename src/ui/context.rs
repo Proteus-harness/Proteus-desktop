@@ -5,7 +5,7 @@
 //! its own element. This one is placed like the dropdowns: below the
 //! element, flipped above it when there is no room, sliding in the same way.
 
-use super::{kit::ButtonLabel as _, motion, prefs};
+use super::{control_metrics as metrics, kit::ButtonLabel as _, motion, prefs};
 use gpui_kit::base::Placement;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenu;
@@ -318,7 +318,7 @@ fn click(state: &Entity<MenuState>, build: &Build, inset: Rems, window: &mut Win
 fn menu_inset(cx: &App) -> Rems {
     // The native menu already has 4 px of padding. Add only the corner clearance.
     let radius = f32::from(prefs::visual(cx).view.surface_radius);
-    prefs::scaled(((radius * 0.3).ceil() - 4.).max(0.))
+    prefs::scaled(metrics::CornersFor(radius).menu_inset())
 }
 
 /// Builds the menu afresh, so its items reflect the moment it opens, and
@@ -331,10 +331,10 @@ fn open(state: &Entity<MenuState>, build: &Build, inset: Rems, window: &mut Wind
     let build = build.clone();
     let previous_focus = window.focused(cx);
     let inset = inset.to_pixels(window.rem_size()) * 2.;
-    let max_height = prefs::scaled(360.)
+    let max_height = prefs::scaled(metrics::MENU_MAX_HEIGHT)
         .to_pixels(window.rem_size())
         .min((motion::popup_inner_height(window) - inset).max(px(0.)));
-    let max_width = prefs::scaled(560.)
+    let max_width = prefs::scaled(metrics::MENU_MAX_WIDTH)
         .to_pixels(window.rem_size())
         .min((motion::popup_inner_width(window) - inset).max(px(0.)));
     let menu = PopupMenu::build(window, cx, move |menu, window, cx| {

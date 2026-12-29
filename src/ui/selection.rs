@@ -1,6 +1,6 @@
 //! Selection shared by navigation and data rows: an inset rounded surface,
 //! independent of table rules and the keyboard-only focus outline.
-use super::prefs;
+use super::{control_metrics, prefs, shared};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -57,55 +57,19 @@ pub(crate) fn menu_option_with_color(
     let label = label.into();
     PopupMenuItem::element(move |window, cx| {
         let theme = cx.theme();
-        let font = prefs::scaled(14.).to_pixels(window.rem_size());
-        let style = window.text_style();
-        let natural_width = window
-            .text_system()
-            .shape_line(label.clone(), font, &[style.to_run(label.len())], None)
-            .width()
-            .ceil();
-        let check_size = prefs::scaled(14.);
-        let gap = prefs::scaled(8.);
-        h_flex()
-            .id("menu-option")
-            .aria_label(label.clone())
-            .aria_selected(selected)
-            .relative()
-            .w(natural_width
-                + check_size.to_pixels(window.rem_size())
-                + gap.to_pixels(window.rem_size()))
-            .gap(gap)
-            .min_w_0()
-            .flex_grow(1.)
-            .text_sm()
-            .min_h(prefs::scaled(26.))
-            .when_some(foreground(theme), |row, color| row.text_color(color))
-            // Keep native menu padding in the layout. Only the selected
-            // paint extends into it; negative margins on the caption used
-            // to reduce its measured room and fade fitting final letters.
-            .when(selected, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .left(px(-8.))
-                        .right(px(-8.))
-                        .top_0()
-                        .bottom_0()
-                        .rounded(theme.radius)
-                        .bg(theme.tokens.sidebar_accent),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(super::fade::caption("menu-option-caption", label.clone())),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .size(check_size)
-                    .children(selected.then(|| Icon::new(IconName::Check).size(check_size))),
-            )
+        let width = shared::menu_option_width(label.clone(), window);
+        let check = selected
+            .then(|| Icon::new(IconName::Check).size(prefs::scaled(control_metrics::CHECK)));
+        shared::menu_option(
+            super::fade::caption("menu-option-caption", label.clone()),
+            check,
+            theme.radius,
+            *theme.tokens.sidebar_accent,
+        )
+        .id("menu-option")
+        .aria_label(label.clone())
+        .aria_selected(selected)
+        .w(width)
+        .when_some(foreground(theme), |row, color| row.text_color(color))
     })
 }

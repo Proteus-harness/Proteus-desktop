@@ -32,7 +32,6 @@ impl RenderOnce for ConfigSelector {
             this.selector = self;
             let root = div().id("config-trigger").relative();
             let button = kit::button("config-open-agent")
-                .settings_selector(cx)
                 .small()
                 .faded_label("Сменить");
             this.render_menu(root, button, 440., window, cx)

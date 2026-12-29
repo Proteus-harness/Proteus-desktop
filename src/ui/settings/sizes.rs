@@ -4,7 +4,6 @@
 #[cfg(test)]
 mod tests;
 
-use gpui_kit::component::h_flex;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::*;
 
@@ -135,36 +134,14 @@ pub(super) fn slider(state: &Entity<SliderState>, unit: &'static str, cx: &App) 
     let state_value = state.read(cx);
     let value = state_value.value().end().round() as u16;
     let digits = (state_value.max_value().round() as u16).to_string().len();
-    h_flex()
-        .w(prefs::scaled(240.))
-        .min_w_0()
-        .max_w_full()
-        .gap_3()
-        .child(div().flex_1().min_w_0().child(Slider::new(state).compact()))
-        .child(
-            div()
-                .relative()
-                .flex_none()
-                .text_sm()
-                .text_right()
-                .font_features(FontFeatures::new([(
-                    FontFeatureTag::expect_valid(*b"tnum"),
-                    1,
-                )]))
-                // Reserve the full readout width: crossing 999 -> 1000 must
-                // not shrink the track underneath an active drag.
-                .child(
-                    div()
-                        .invisible()
-                        .child(format!("{} {unit}", "0".repeat(digits))),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .right_0()
-                        .top_0()
-                        .child(format!("{value} {unit}")),
-                ),
-        )
-        .into_any_element()
+    crate::ui::shared::settings_slider(
+        Slider::new(state).compact(),
+        format!("{value} {unit}"),
+        format!("{} {unit}", "0".repeat(digits)),
+    )
+    .font_features(FontFeatures::new([(
+        FontFeatureTag::expect_valid(*b"tnum"),
+        1,
+    )]))
+    .into_any_element()
 }

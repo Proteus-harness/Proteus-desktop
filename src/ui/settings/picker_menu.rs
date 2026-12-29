@@ -99,6 +99,7 @@ pub(super) trait PickerOwner: Sized + 'static {
             }))
             .child(
                 button
+                    .settings_selector(cx)
                     .open(open)
                     .track_focus(&state.focus)
                     .child(motion::menu_chevron(
@@ -227,12 +228,8 @@ impl<T: Clone + 'static> RenderOnce for Searchable<T> {
         control.update(cx, |this, cx| {
             let root = div().id(id).relative().min_w_0().max_w_full();
             let button = kit::button(self.id.clone())
-                .settings_selector(cx)
                 .small()
-                .px_1p5()
-                .faded_label(self.label.clone())
-                .min_w_0()
-                .max_w_full();
+                .faded_label(self.label.clone());
             this.selector = self;
             this.render_menu(root, button, 300., window, cx)
         })

@@ -11,7 +11,7 @@ use gpui_kit::*;
 use crate::preferences::{FontPreferences, Preferences};
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::picker::{Choice, Picker};
-use crate::ui::{fade, kit, motion, prefs, theme};
+use crate::ui::{control_metrics as metrics, fade, kit, motion, prefs, theme};
 
 #[derive(Clone, Copy)]
 enum Target {
@@ -229,9 +229,11 @@ impl Render for FontControl {
             .relative()
             .min_w_0()
             .max_w_full()
-            .w(width + prefs::scaled(32.).to_pixels(window.rem_size()));
+            .w(width
+                + prefs::scaled(2. * metrics::FACE_PAD_X + metrics::CARET_GAP + metrics::CARET)
+                    .to_pixels(window.rem_size())
+                + px(2.));
         let button = kit::button("font-trigger")
-            .settings_selector(cx)
             .small()
             .faded_label(value)
             .render_label(move |label, clipped, _, _| {
@@ -243,8 +245,6 @@ impl Render for FontControl {
                     .into_any_element()
             })
             .accessibility_label(self.target.label())
-            .px_1p5()
-            .min_w_0()
             .w_full();
         self.render_menu(root, button, 300., window, cx)
     }

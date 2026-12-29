@@ -6,15 +6,15 @@
 use gpui_kit::component::h_flex;
 use gpui_kit::*;
 
-use crate::ui::prefs;
+use crate::ui::{control_metrics as metrics, prefs, shared};
 
 pub(super) fn settings_row_height() -> Rems {
     // A card's transparent separator supplies the extra pixel between rows.
-    prefs::scaled(35.)
+    prefs::scaled(metrics::SETTING_HEIGHT)
 }
 
 pub(super) fn settings_row_padding() -> Rems {
-    prefs::scaled(4.)
+    prefs::scaled(metrics::SETTING_PAD_Y)
 }
 
 /// How a row places its control.
@@ -48,7 +48,7 @@ pub(crate) fn settings_row(
         fit,
         // The standard switch is 36px wide. Wider controls opt into a useful
         // minimum; their preferred width still belongs to the control itself.
-        minimum_control_width: 36.,
+        minimum_control_width: metrics::SWITCH_WIDTH,
         style: StyleRefinement::default(),
     }
 }
@@ -68,27 +68,16 @@ impl Styled for SettingsRow {
 
 impl RenderOnce for SettingsRow {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let title = h_flex()
-            .min_w_0()
-            .gap_2()
-            .items_center()
-            .text_sm()
-            .line_height(super::compact_row_line_height())
-            .child(self.title);
-        let row = crate::ui::shared::setting_row();
+        let title = shared::setting_title().child(self.title);
         let mut row = if matches!(self.fit, RowFit::Below) {
-            row.flex_col()
+            shared::setting_row()
+                .flex_col()
                 .py_1p5()
                 .gap_1p5()
                 .child(title)
                 .child(div().w_full().min_w_0().child(self.control))
         } else {
-            let row = row
-                .flex_row()
-                .min_h(settings_row_height())
-                .py(settings_row_padding())
-                .gap_x_2()
-                .items_center();
+            let row = shared::setting_line();
             if matches!(self.fit, RowFit::Fill) {
                 row.w_full()
                     .flex_wrap()
