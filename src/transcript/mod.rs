@@ -1363,6 +1363,7 @@ mod reasoning;
 mod reasoning_tests;
 pub(crate) mod subagent;
 mod text_run;
+mod tool_members;
 
 pub(crate) use text_run::{TextRun, TextRunOutcome};
 

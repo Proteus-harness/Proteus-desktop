@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{Entry, Role, subagent::ProgressRows};
+use super::{Entry, Role, subagent::ProgressRows, tool_members::ToolMembers};
 
 impl Entry {
     /// A live child card and a task with a saved session occupy the same
@@ -44,19 +44,16 @@ pub(crate) fn tool_group_with(
     if rows.len() == 1 {
         return Some(ToolGroup::Unfolded(rows));
     }
-    // Count logical members, not wire rows. A task and its overlay alone
-    // need one direct link; a summary next to a call is a second member.
-    let mut seen = false;
-    let mut call = false;
+    // A task and its progress overlay share one link. Stop as soon as
+    // folding is certain, without resolving aliases in the rest of the run.
+    let mut members = ToolMembers::default();
     for entry in &entries[rows.clone()] {
         if progress.hides(entries, entry) {
             continue;
         }
-        call |= entry.is_call();
-        if seen && call {
+        if members.push(entry.role == Role::Reasoning) {
             return Some(ToolGroup::Folded(rows));
         }
-        seen = true;
     }
     Some(ToolGroup::Unfolded(rows))
 }

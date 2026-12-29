@@ -13,6 +13,8 @@ use std::{
 use tokio::time::{sleep, timeout};
 use url::Url;
 
+mod parity;
+
 const CHAT: &str = "synthetic";
 
 #[derive(Clone, Copy, Default)]
@@ -201,12 +203,7 @@ impl Turn {
             } else {
                 Default::default()
             },
-            older: Some(HistoryCursor {
-                watch: Uuid::from_u128(15),
-                epoch: Uuid::from_u128(16),
-                before: 101,
-                text_end: None,
-            }),
+            older: Some(parity::cursor()),
             truncated: true,
         }
     }
@@ -269,46 +266,7 @@ fn quota_is_optional_on_old_frames_and_round_trips_spent_windows() {
 
 impl Backend for Fixture {
     fn history(&self, chat: &str, cursor: HistoryCursor) -> Result<HistoryPage, Error> {
-        if chat != CHAT
-            || cursor.watch != Uuid::from_u128(15)
-            || cursor.epoch != Uuid::from_u128(16)
-            || !matches!(cursor.before, 101 | 1)
-        {
-            return Err(Error::Stale);
-        }
-        let start = cursor.before.saturating_sub(100);
-        let messages = (start..cursor.before)
-            .map(|i| Message {
-                id: format!("saved-{i}"),
-                outside_context: i == 1,
-                role: if i == 0 { Role::User } else { Role::Tool },
-                text: if i == 0 {
-                    "Начало чата".into()
-                } else {
-                    "shell · done".into()
-                },
-                prefix: None,
-                child: (i == 1).then(|| ChildLink {
-                    watch: cursor.watch,
-                    id: Uuid::from_u128(17),
-                    title: "Субагент".into(),
-                }),
-                streaming: false,
-                timestamp_ms: None,
-                tool_name: None,
-                tool_status: None,
-                tool_layout: None,
-                turn: None,
-            })
-            .collect();
-        Ok(HistoryPage {
-            messages,
-            older: (start > 0).then_some(HistoryCursor {
-                before: start,
-                ..cursor
-            }),
-            clipped: false,
-        })
+        parity::history(chat, cursor)
     }
     fn child(
         &self,
@@ -435,7 +393,9 @@ impl Backend for Fixture {
         let mut rx = self.turn.subscribe();
         self.viewers.fetch_add(1, Ordering::SeqCst);
         loop {
-            if !updates.publish(rx.borrow_and_update().state()) {
+            let mut state = rx.borrow_and_update().state();
+            state.messages.insert(0, parity::live_tool());
+            if !updates.publish(state) {
                 break;
             }
             if !matches!(updates.wait(rx.changed()), Some(Ok(()))) {
@@ -718,7 +678,9 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
         "not_found"
     );
     let mut stream = open(&peer, json!({"op":"watch","chat":CHAT})).await;
-    assert_eq!(next_state(&mut stream).await["messages"], json!([]));
+    let initial = next_state(&mut stream).await;
+    assert_eq!(initial["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(initial["messages"][0]["id"], "row-5");
     let mut task =
         json!({"op":"send","id":"038edb7e-78ba-42e3-8774-d63d583ebf95","chat":CHAT,"text":"Проба"});
     assert_eq!(rpc(&peer, task.clone()).await["type"], "ok");
@@ -736,8 +698,8 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     assert_eq!(windows[1]["used_percent"], 32.0);
     assert_eq!(state["live_usage"]["output_tokens"], 80);
     assert!(state["live_usage"].get("tps").is_none());
-    assert_eq!(state["messages"][1]["streaming"], true);
-    assert!(state["messages"][1].get("outside_context").is_none());
+    assert_eq!(state["messages"][2]["streaming"], true);
+    assert!(state["messages"][2].get("outside_context").is_none());
     let history = rpc(
         &peer,
         json!({"op":"history", "chat":CHAT, "cursor":state["older"]}),
@@ -786,10 +748,10 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
     assert_eq!(rpc(&peer, json!({"op":"cancel","id":"a771666e-8157-4458-9cfb-68d127a18545","chat":CHAT,"run_id":"turn"})).await["type"], "ok");
     let stopped = next_state(&mut stream).await;
-    assert_eq!(stopped["messages"][1]["text"], "Остановлено");
+    assert_eq!(stopped["messages"][2]["text"], "Остановлено");
     assert!(stopped.get("live_usage").is_none());
     assert!(stopped.get("quota").is_none());
-    assert_eq!(stopped["messages"][1]["outside_context"], true);
+    assert_eq!(stopped["messages"][2]["outside_context"], true);
     stream.stop(0u32.into()).unwrap();
     viewer_count(&fixture, 0).await;
     assert_eq!(service.status().devices[0].route, Route::Direct);
@@ -1003,8 +965,10 @@ async fn public_relay_without_direct_transport() {
     tokio::join!(client.close(), server.close());
 }
 
-/// Companion to Android DesktopInteropTest. Normal cargo test neither opens a
-/// public relay nor writes invitations. The harness owns an empty directory.
+/// Localhost: unset PROTEUS_TEST_USE_RELAY and export PROTEUS_TEST_PAIRING_FILE
+/// as an absolute path to a new `ticket` in an empty private directory.
+/// `cargo test --locked -p proteus-remote --lib tests::android_interop -- --ignored --exact`
+/// Then run Android remote::tests::desktop_interop with the same ticket.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Start explicitly with the Android interop harness and a private temporary directory"]
