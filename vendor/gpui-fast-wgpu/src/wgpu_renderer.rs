@@ -2519,6 +2519,12 @@ impl QueryPool {
 
 #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 impl WgpuHeadlessRenderer {
+    /// The actual adapter and device backing this offscreen target. Benchmarks
+    /// can fence a series of frames without downloading a screenshot.
+    pub fn context(&self) -> &WgpuContext {
+        &self.context
+    }
+
     pub fn new() -> anyhow::Result<Self> {
         let (context, target_format) = WgpuContext::new_headless()?;
         crate::fast::dynamic_textures::init(&context);

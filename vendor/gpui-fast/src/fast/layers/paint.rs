@@ -515,7 +515,7 @@ pub(crate) fn insert_layer(
             } else {
                 &[]
             };
-        if layer.rows.raster_content_supported
+        if let Some(reach) = layer.rows.raster_bounds
             && layer.rows.raster_tiles
             && list_tile_viewport(&window.next_frame.scene, viewport, translation, changed)
             && let Some(backdrop) = list_tile_backdrop(
@@ -539,7 +539,11 @@ pub(crate) fn insert_layer(
             };
             let scene = &mut window.next_frame.scene;
             let before = sampling.then(|| scene.paint_operations.len());
-            insert_tile_quads(scene, layer, viewport, translation);
+            // Only a list with a proven opaque backdrop gets here. Its tiles
+            // outside the rows' actual ink would just copy that backdrop back.
+            // Keep the full viewport for backdrop, policy and input checks.
+            let visible = list_composite_bounds(viewport, reach, translation);
+            insert_tile_quads(scene, layer, visible, translation);
             let stats = &mut window.layout_engine.as_mut().unwrap().retention.stats;
             stats.layer_frames_composited += 1;
             if before.is_some_and(|before| primitive_added(scene, before)) {
@@ -611,6 +615,28 @@ pub(crate) fn list_tile_backdrop(
     background::opaque_quad(scene, end, viewport)
 }
 
+fn list_composite_bounds(
+    viewport: Bounds<ScaledPixels>,
+    reach: Bounds<ScaledPixels>,
+    translation: Point<ScaledPixels>,
+) -> Bounds<ScaledPixels> {
+    if reach.is_empty() {
+        return Bounds::default();
+    }
+    let ink = reach + translation;
+    let rounded = Bounds::from_corners(
+        point(
+            ScaledPixels(ink.left().0.floor()),
+            ScaledPixels(ink.top().0.floor()),
+        ),
+        point(
+            ScaledPixels(ink.right().0.ceil()),
+            ScaledPixels(ink.bottom().0.ceil()),
+        ),
+    );
+    viewport.intersect(&rounded)
+}
+
 fn list_tile_viewport(
     scene: &Scene,
     viewport: Bounds<ScaledPixels>,
@@ -680,6 +706,36 @@ mod list_tile_tests {
             point(ScaledPixels(100.), ScaledPixels(100.)),
             size2(ScaledPixels(width), ScaledPixels(height)),
         )
+    }
+
+    #[test]
+    fn list_composites_only_pixels_reached_by_translated_rows() {
+        let viewport = unaligned_viewport(1280., 800.);
+        let shift = point(ScaledPixels(-15.), ScaledPixels(261.));
+        let ink = Bounds::new(
+            point(ScaledPixels(548.25), ScaledPixels(-182.5)),
+            size2(ScaledPixels(432.5), ScaledPixels(442.75)),
+        );
+        // Round outwards before clipping: keep both partially covered edge
+        // pixels. The first column is pure backdrop; the last is too.
+        let visible = list_composite_bounds(viewport, ink, shift);
+        assert_eq!(
+            visible,
+            Bounds::from_corners(
+                point(ScaledPixels(533.), ScaledPixels(100.)),
+                point(ScaledPixels(966.), ScaledPixels(522.)),
+            )
+        );
+        assert_eq!(viewport_tiles(visible, shift), (1..2, -1..1));
+        assert!(list_composite_bounds(viewport, Bounds::default(), shift).is_empty());
+        assert!(
+            list_composite_bounds(viewport, ink, point(ScaledPixels(900.), ScaledPixels(0.)))
+                .is_empty()
+        );
+        assert_eq!(
+            list_composite_bounds(viewport, viewport, Point::default()),
+            viewport
+        );
     }
 
     #[test]

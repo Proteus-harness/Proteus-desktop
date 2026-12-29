@@ -44,7 +44,7 @@ fn press(position: Point<Pixels>) -> MouseDownEvent {
 
 const BURST_EVENTS: usize = 18;
 
-fn pointer_wheel(window: &mut Window, cx: &mut App, origin: Point<Pixels>, delta: f32) {
+pub(super) fn pointer_wheel(window: &mut Window, cx: &mut App, origin: Point<Pixels>, delta: f32) {
     window.dispatch_event(
         ScrollEvent {
             position: origin,

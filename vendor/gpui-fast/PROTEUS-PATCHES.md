@@ -28,6 +28,16 @@ the visible tiles need new pixels in this frame. A change outside the
 viewport alone leaves the rendering path unchanged. Hover prediction walks
 the translated hitboxes in reverse order without building a temporary list.
 
+An opted-in list over a proven opaque backdrop composites only the union of
+its retained rows’ clipped drawing bounds, rounded out to device pixels and
+intersected with the viewport. This uses the same bounds as the tile hashes,
+including transformed glyphs and shadow blur. The viewport for input, the
+background proof, the tile budget and replay decisions are unchanged.
+
+`HeadlessAppContext::submit_frame` submits the last GPUI scene to an attached
+test renderer without a pixel readback. The chat scrolling example checks
+motion, then waits for GPU completion separately from submission.
+
 The layout tree keeps up to 1,536 unclaimed list nodes for a return scroll.
 Nodes claimed by the current frame stay outside this limit. The limit counts
 individual layout nodes, so it also covers rows with many child elements.

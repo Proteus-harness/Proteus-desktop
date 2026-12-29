@@ -93,6 +93,18 @@ impl HasDisplayHandle for TestWindow {
 }
 
 impl TestWindow {
+    /// Submit without reading pixels back; unlike the window callback, propagate errors.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn submit_scene(&self, scene: &Scene) -> anyhow::Result<()> {
+        let scale = self.scale_factor();
+        let mut state = self.0.lock();
+        let size = state.bounds.size.to_device_pixels(scale);
+        let Some(renderer) = &mut state.renderer else {
+            anyhow::bail!("no headless renderer configured")
+        };
+        renderer.render_scene(scene, size)
+    }
+
     #[cfg(feature = "bench-support")]
     pub(crate) fn take_gpu_stats(&self) -> anyhow::Result<crate::GpuStats> {
         match self.0.lock().renderer.as_mut() {

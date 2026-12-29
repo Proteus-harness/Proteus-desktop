@@ -48,3 +48,10 @@ and maximum texture dimensions are unchanged.
 The upload queue reuses tight owned buffers from GPUI's `insert_cow` and
 swizzles RGBA targets in place. Borrowed buffers and vectors with spare
 capacity are copied to exact-sized storage before being queued.
+
+## Headless scrolling measurements
+
+`WgpuHeadlessRenderer::context` exposes the adapter and device behind the
+actual headless target. The Linux `chat_scrolling --fps` example identifies
+the adapter and polls this device at packet boundaries. It does not change
+the swapchain, pacing or presentation of native windows.

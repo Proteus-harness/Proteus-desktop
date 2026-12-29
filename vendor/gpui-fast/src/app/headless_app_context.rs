@@ -168,6 +168,18 @@ impl HeadlessAppContext {
         app.update_window(window, f)
     }
 
+    /// Submit the latest drawn scene to the window's headless renderer, without
+    /// GPU readback or waiting for completion. Requires a renderer factory.
+    pub fn submit_frame(&mut self, window: AnyWindowHandle) -> Result<()> {
+        self.update_window(window, |_, window, _| {
+            window
+                .platform_window
+                .as_test()
+                .ok_or_else(|| anyhow::anyhow!("expected a test window"))?
+                .submit_scene(&window.rendered_frame.scene)
+        })?
+    }
+
     /// Captures a screenshot from a window.
     ///
     /// Requires that the context was created with a renderer factory that

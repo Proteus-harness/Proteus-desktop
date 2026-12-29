@@ -90,8 +90,9 @@ pub(crate) struct LayerRows {
     pub(crate) list: bool,
     /// Whether this list opts into raster tile composition.
     pub(crate) raster_tiles: bool,
-    /// Whether every retained row can be rasterized into those tiles.
-    pub(crate) raster_content_supported: bool,
+    /// Device-pixel reach of every retained row in content space, or None if
+    /// any row needs replay. The reach stays valid across offset-only frames.
+    pub(crate) raster_bounds: Option<Bounds<ScaledPixels>>,
     /// Whether the layer is a `list`'s, whose rows the view holding it may
     /// render again without the layer being painted afresh (see
     /// [`LayerRows::rerendered`]).
@@ -137,6 +138,7 @@ impl LayerRows {
 
     fn clear(&mut self) {
         self.rows.clear();
+        self.raster_bounds = None;
         self.added_since_repaint = 0;
         self.last_translation = None;
     }
@@ -3480,8 +3482,16 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         );
     }
     rows.list = true;
-    rows.raster_content_supported =
-        rows.raster_tiles && rows.rows.values().all(|row| row.tile_hashes.is_some());
+    rows.raster_bounds = if rows.raster_tiles {
+        rows.rows.values().try_fold(Bounds::default(), |bounds, row| {
+            row.tile_hashes.as_ref()?;
+            let (LayerPart::Row { bounds: reach, .. } | LayerPart::Scene { bounds: reach, .. }) =
+                &row.part;
+            Some(bounds.join(reach.as_ref()?))
+        })
+    } else {
+        None
+    };
     rows.repaints_shown_rows = frame.list.is_some();
     // A repaint for a change of the content that left every row it painted
     // again as the layer held it — the view holding the list notified for
@@ -3527,7 +3537,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
     // are replayed in order with the rest (see [`paint::replays`]): nothing
     // is drawn over the content.
     let content = LayerContent::from_parts(rows.rows.values_mut().map(|row| &mut row.part));
-    let hashes = if rows.raster_content_supported {
+    let hashes = if rows.raster_bounds.is_some() {
         let mut region = Bounds {
             origin: viewport.origin + to_content,
             size: viewport.size,
@@ -3550,7 +3560,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
     // Carry the previous bake across row changes; insert_layer checks the
     // current backdrop before submitting tiles and dirties all on a change.
     let (background, dirty) = match &old {
-        Some(old) if layer.rows.raster_content_supported => {
+        Some(old) if layer.rows.raster_bounds.is_some() => {
             (old.background, dirty_tiles(&old.tile_hashes, &hashes))
         }
         _ => (Rgba::default(), paint::all_tiles(&hashes)),

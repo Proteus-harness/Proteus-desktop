@@ -488,6 +488,12 @@ impl ChatScroller {
         !self.following
     }
 
+    /// Geometry relative to the current native anchor, including retained rows.
+    /// Unlike a scrollbar coordinate, this does not estimate unseen heights.
+    pub(super) fn row_bounds(&self, row: usize) -> Option<Bounds<Pixels>> {
+        self.list.bounds_for_item(row)
+    }
+
     pub(super) fn visible_rows(&self) -> Range<usize> {
         let count = self.row_count();
         self.list
@@ -1156,7 +1162,7 @@ impl ChatScroller {
 
     /// Pixels to the scrollable end, including retained blank room.
     fn gap(&self, offset: Option<Pixels>) -> Pixels {
-        if let Some(tail) = self.list.bounds_for_item(self.row_count()) {
+        if let Some(tail) = self.row_bounds(self.row_count()) {
             // Scrollbar maximums omit list padding; using them near the end
             // stops a glide 2 * EDGE early. Item bounds omit top padding too,
             // so account for both edges to match the native end anchor.
@@ -1431,7 +1437,7 @@ impl ChatScroller {
         if self.tail.height() <= px(0.) {
             return false;
         }
-        let Some(tail) = self.list.bounds_for_item(self.row_count()) else {
+        let Some(tail) = self.row_bounds(self.row_count()) else {
             // The list stopped measuring before reaching its last row:
             // natural content still fills the viewport without this tail.
             self.clear_tail();

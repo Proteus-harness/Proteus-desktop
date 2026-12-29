@@ -86,31 +86,39 @@ struct Fixture {
     _observe: Subscription,
 }
 
+#[cfg(target_os = "linux")]
+#[path = "fps.rs"]
+mod fps;
+
+fn initial_scroller(cx: &mut App) -> Entity<scroller::ChatScroller> {
+    cx.new(|cx| {
+        let mut scroller = scroller::ChatScroller::new(false);
+        scroller.splice(0..0, ROWS, cx);
+        scroller.set_archived(true, cx);
+        scroller.set_history_range(
+            Some(row_layout::HistoryRange {
+                start: 0,
+                rows: ROWS,
+                total: ROWS,
+            }),
+            false,
+            false,
+            cx,
+        );
+        scroller.scroll_to_history(
+            row_layout::ScrollTarget {
+                row: 40,
+                fraction: 0.,
+            },
+            cx,
+        );
+        scroller
+    })
+}
+
 impl Fixture {
     fn new(cx: &mut Context<Self>) -> Self {
-        let scroller = cx.new(|cx| {
-            let mut scroller = scroller::ChatScroller::new(false);
-            scroller.splice(0..0, ROWS, cx);
-            scroller.set_archived(true, cx);
-            scroller.set_history_range(
-                Some(row_layout::HistoryRange {
-                    start: 0,
-                    rows: ROWS,
-                    total: ROWS,
-                }),
-                false,
-                false,
-                cx,
-            );
-            scroller.scroll_to_history(
-                row_layout::ScrollTarget {
-                    row: 40,
-                    fraction: 0.,
-                },
-                cx,
-            );
-            scroller
-        });
+        let scroller = initial_scroller(cx);
         let scroller_notifications = Rc::new(Cell::new(0));
         let notifications = scroller_notifications.clone();
         let observe = cx.observe(&scroller, move |_, _, cx| {
@@ -300,6 +308,11 @@ impl Render for Fixture {
 
 pub(crate) fn run() {
     let args: Vec<_> = std::env::args().collect();
+    #[cfg(target_os = "linux")]
+    if args.get(1).is_some_and(|arg| arg == "--fps") {
+        fps::run(&args[2..]).expect("headless scroll benchmark");
+        return;
+    }
     let report = args
         .iter()
         .position(|arg| arg == "--verify")
