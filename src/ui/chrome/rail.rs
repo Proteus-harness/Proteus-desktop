@@ -22,15 +22,38 @@ pub(in crate::ui) struct SessionPulse;
 impl Render for SessionPulse {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::ui::motion;
-        let amount = motion::Shimmer::phase(window, cx)
-            .map_or(1., |phase| motion::Shimmer::strength(0.5, phase));
+        let phase = motion::Shimmer::phase(window, cx);
         let theme = cx.theme();
-        let color = theme
-            .muted_foreground
-            .blend(theme.foreground.opacity(amount));
-        Icon::new(Lucide::MessagesSquare)
-            .with_size(gpui_kit::component::Size::Medium)
-            .tone(IconTone::Custom(color))
+        let (base, light) = (theme.link, theme.foreground);
+        let path = resolve_icon_path(Lucide::MessagesSquare.path(), cx);
+        // A single opacity value blinks. Sweep the *same* cached glyph across
+        // its width instead; snap the mask edges so no seams appear at zoom.
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let strips = if phase.is_some() { 8 } else { 1 };
+                let width = bounds.size.width / strips as f32;
+                for i in 0..strips {
+                    let x = (i as f32 + 0.5) / strips as f32;
+                    let amount = phase.map_or(0., |t| motion::Shimmer::strength(x, t));
+                    let mut mask = bounds;
+                    mask.origin.x += width * i as f32;
+                    mask.size.width = width;
+                    window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+                        let _ = window.paint_svg(
+                            bounds,
+                            path.clone(),
+                            None,
+                            Default::default(),
+                            base.blend(light.opacity(amount)),
+                            cx,
+                        );
+                    });
+                }
+            },
+        )
+        .size_4()
+        .flex_none()
     }
 }
 

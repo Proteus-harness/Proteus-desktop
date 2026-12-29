@@ -14,7 +14,6 @@ use crate::ui::chat::ChatState;
 use crate::ui::context::RightClickMenu as _;
 use crate::ui::kit;
 use crate::ui::kit::{ButtonLabel as _, Hint as _};
-use crate::ui::motion::Spinner;
 use crate::ui::tip::Tip as _;
 use crate::ui::workspace::Workspace;
 use crate::ui::{format, motion, prefs, reorder};
@@ -71,23 +70,20 @@ impl Workspace {
             .chats
             .get(&tab_id)
             .map(|chat| chat.view.read(cx).session.state());
-        let indicator = match status {
-            Some(AppSessionActivityStatus::Running) => {
-                Some(Spinner::new().xsmall().into_any_element())
-            }
+        let waiting = matches!(
+            status,
             Some(
-                AppSessionActivityStatus::WaitingApproval | AppSessionActivityStatus::WaitingInput,
-            ) => Some(
-                Icon::new(IconName::CircleAlert)
-                    .xsmall()
-                    .tone(IconTone::Warning)
-                    .into_any_element(),
-            ),
-            _ if matches!(live, Some(crate::ui::chat::ChatState::Busy(_))) => {
-                Some(Spinner::new().xsmall().into_any_element())
-            }
-            _ => None,
-        };
+                AppSessionActivityStatus::WaitingApproval | AppSessionActivityStatus::WaitingInput
+            )
+        );
+        let busy = !waiting
+            && (status == Some(AppSessionActivityStatus::Running)
+                || matches!(live, Some(ChatState::Busy(_))));
+        let indicator = waiting.then(|| {
+            Icon::new(IconName::CircleAlert)
+                .xsmall()
+                .tone(IconTone::Warning)
+        });
 
         let workspace = cx.entity().downgrade();
         let title = mark
@@ -220,7 +216,7 @@ impl Workspace {
                     .relative()
                     .text_sm()
                     .line_height(caption_height)
-                    .child(crate::ui::fade::faded(title.clone()))
+                    .child(crate::ui::fade::activity_label(title.clone(), busy))
                     .child(actions())
                     .into_any_element(),
             })

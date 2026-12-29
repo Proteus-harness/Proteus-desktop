@@ -20,7 +20,7 @@ use super::session_row::Look;
 use crate::sessions::{Row, View};
 use crate::ui::chrome::folder_name;
 use crate::ui::context::RightClickMenu as _;
-use crate::ui::fade::faded;
+use crate::ui::fade::activity_label;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::tip::Tip as _;
@@ -84,6 +84,7 @@ enum Item {
 
 #[derive(Clone, Copy)]
 struct ProjectCount {
+    working: bool,
     roots: usize,
     searching: bool,
     has_more: bool,
@@ -321,6 +322,40 @@ impl Workspace {
         if !listing.projects.is_empty() {
             layout.items.push(Item::Heading("Проекты"));
         }
+        // Folded folders do not build their rows. Sample live state just once,
+        // including local Codex sessions not yet reported by the catalog.
+        let mut working = std::collections::HashSet::new();
+        if listing
+            .projects
+            .iter()
+            .any(|p| !self.session_list.project_open(p.path))
+        {
+            for summary in self.sessions.iter().filter(|s| {
+                s.activity.as_ref().is_some_and(|a| {
+                    a.status == proteus_contracts::app_protocol::AppSessionActivityStatus::Running
+                })
+            }) {
+                if !preferences
+                    .sessions
+                    .get_ref(&summary.key)
+                    .is_some_and(|m| m.archived)
+                {
+                    working.insert(summary.workspace_path.as_path());
+                }
+            }
+            for open in self.chats.values() {
+                let session = &open.view.read(cx).session;
+                if session.running()
+                    && !preferences
+                        .sessions
+                        .get_ref(&session.key)
+                        .is_some_and(|m| m.archived)
+                    && let Some(path) = self.known_project(Some(&session.key))
+                {
+                    working.insert(path);
+                }
+            }
+        }
         for (index, project) in listing.projects.iter().enumerate() {
             let path: Rc<Path> = project.path.into();
             let open = self.session_list.project_open(project.path);
@@ -336,6 +371,7 @@ impl Workspace {
                 open,
                 animate,
                 count: ProjectCount {
+                    working: !open && working.contains(project.path),
                     roots: project.root_count,
                     searching: layout.searching,
                     has_more,
@@ -581,7 +617,12 @@ impl Workspace {
                 .small()
                 .flex_none(),
             )
-            .child(div().flex_1().min_w_0().child(faded(folder_name(&path))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(activity_label(folder_name(&path).into(), count.working)),
+            )
             .when(pinned, |row| {
                 row.child(
                     Icon::new(Lucide::Pin)

@@ -21,6 +21,16 @@ impl Shimmer {
         })
     }
 
+    pub(in crate::ui) fn running_runs(
+        text: &str,
+        style: &TextStyle,
+        phase: Option<f32>,
+        cx: &App,
+    ) -> Vec<TextRun> {
+        let theme = cx.theme();
+        caption_runs(text, style, theme.link, theme.foreground, phase)
+    }
+
     pub(in crate::ui) fn strength(position: f32, phase: f32) -> f32 {
         let center = phase * 1.4 - 0.2;
         (1. - (position - center).abs() / 0.2).max(0.)

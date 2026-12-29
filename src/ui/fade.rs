@@ -140,6 +140,7 @@ pub(in crate::ui) fn bottom(background: Hsla, height: Rems) -> Div {
 /// A label clipped at its right edge, fading out there when it does not fit.
 /// The font, colour and decorations come from the surrounding text style.
 pub(in crate::ui) struct Faded {
+    activity: Option<Option<f32>>,
     text: SharedString,
     clipped: Option<Rc<Cell<bool>>>,
     /// Cut at the start and keep the end visible.
@@ -155,9 +156,45 @@ pub(in crate::ui) fn faded(text: impl Into<SharedString>) -> Faded {
         text
     };
     Faded {
+        activity: None,
         text,
         start: false,
         clipped: None,
+    }
+}
+
+/// Keep the ordinary label's exact clipping/ellipsis and width. Only the
+/// mounted busy caption subscribes to the shared tick, never its owner list.
+pub(in crate::ui) fn activity_label(text: SharedString, busy: bool) -> AnyElement {
+    if busy {
+        ActivityLabel(text).into_any_element()
+    } else {
+        faded(text).into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
+struct ActivityLabel(SharedString);
+
+impl RenderOnce for ActivityLabel {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        window.with_global_id("running-title".into(), |id, window| {
+            window.with_element_state(id, |old: Option<Entity<RunningTitle>>, _| {
+                let view = old
+                    .filter(|v| v.read(cx).0 == self.0)
+                    .unwrap_or_else(|| cx.new(|_| RunningTitle(self.0)));
+                (view.clone(), view)
+            })
+        })
+    }
+}
+
+struct RunningTitle(SharedString);
+impl Render for RunningTitle {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut label = faded(self.0.clone());
+        label.activity = Some(super::motion::Shimmer::phase(window, cx));
+        label
     }
 }
 
@@ -356,6 +393,30 @@ impl Element for Faded {
         }) = prepaint.take()
         else {
             return;
+        };
+        // Apply the sweep to what is on screen, not the hidden suffix of a long title.
+        let line = if let Some(phase) = self.activity {
+            let style = window.text_style();
+            let visible = line
+                .index_for_x(bounds.size.width)
+                .unwrap_or(line.text.len());
+            let end = line
+                .text
+                .ceil_char_boundary(visible)
+                .max(line.text.chars().next().map_or(0, char::len_utf8));
+            let mut runs =
+                super::motion::Shimmer::running_runs(&line.text[..end], &style, phase, cx);
+            if end < line.text.len() {
+                runs.push(style.to_run(line.text.len() - end));
+            }
+            window.text_system().shape_line(
+                line.text.clone(),
+                style.font_size.to_pixels(window.rem_size()),
+                &runs,
+                None,
+            )
+        } else {
+            line
         };
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let mut paint_line = |window: &mut Window| {
