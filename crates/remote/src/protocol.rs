@@ -69,6 +69,12 @@ pub(crate) enum Request {
         chat: String,
         text: String,
     },
+    Queue {
+        id: Uuid,
+        chat: String,
+        message_id: Uuid,
+        command: QueueOp,
+    },
     Cancel {
         id: Uuid,
         chat: String,
@@ -106,6 +112,11 @@ pub enum Action {
         chat: String,
         setting: String,
         value: String,
+    },
+    Queue {
+        chat: String,
+        message_id: Uuid,
+        command: QueueOp,
     },
     Cancel {
         chat: String,
@@ -193,6 +204,19 @@ impl Request {
                     },
                 )
             }
+            Self::Queue {
+                id,
+                chat,
+                message_id,
+                command,
+            } if valid_id(&chat) && !message_id.is_nil() => (
+                id,
+                Action::Queue {
+                    chat,
+                    message_id,
+                    command,
+                },
+            ),
             Self::Cancel { id, chat, run_id } if valid_id(&chat) && valid_id(&run_id) => {
                 (id, Action::Cancel { chat, run_id })
             }

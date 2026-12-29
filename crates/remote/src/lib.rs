@@ -20,8 +20,8 @@ use uuid::Uuid;
 use access::{Access, Shared};
 pub use access::{Device, Invitation, Permit, Phase, Route, Status};
 pub use protocol::{
-    Ack, Action, Chat, Choice, Error, Folder, Folders, MAX_TEXT, Message, Prompt, Question, Role,
-    State, valid_folder_name,
+    Ack, Action, Chat, Choice, Error, Folder, Folders, MAX_TEXT, Message, Prompt, Question,
+    QueueControl, QueueOp, Role, State, valid_folder_name,
 };
 pub use protocol::{
     ChildLink, ChildPage, ContextBreakdown, ContextCategory, ContextUsage, HistoryCursor,

@@ -14,7 +14,9 @@ use proteus_contracts::{
     app_protocol::{AppSessionActivity, http::SendRequest},
     contracts::{ApprovalCacheScope, UserInputAnswer, UserInputRequest, UserInputResponse},
 };
-use proteus_remote::{Ack, Action, ActionId, Backend, Chat, Error, Folders, Permit, Updates};
+use proteus_remote::{
+    Ack, Action, ActionId, Backend, Chat, Error, Folders, Permit, QueueOp, Updates,
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -355,6 +357,36 @@ impl Backend for Chats {
                 {
                     address.title = first;
                 }
+            }
+            Action::Queue {
+                chat,
+                message_id,
+                command,
+            } => {
+                let (dir, _) = self.resolve(&chat)?;
+                let pending = self.api.pending(&dir).map_err(|_| Error::Unavailable)?;
+                let item = pending
+                    .queued_user_messages
+                    .iter()
+                    .find(|row| row.message_id == message_id)
+                    .ok_or(Error::Stale)?;
+                match command {
+                    QueueOp::Resend if !item.retained => return Err(Error::Stale),
+                    QueueOp::Edit { bytes } if !projection::queue_control(item, bytes).editable => {
+                        return Err(Error::Unsupported);
+                    }
+                    _ => {}
+                }
+                permit.check()?;
+                // Core arbitrates consumption. A missing HTTP acknowledgement is
+                // not proof that the message is still queued: allow recovery.
+                match command {
+                    QueueOp::Resend => self.api.resend_queued(&dir, message_id),
+                    QueueOp::Edit { .. } | QueueOp::Discard => {
+                        self.api.delete_queued(&dir, message_id)
+                    }
+                }
+                .map_err(|_| Error::Unavailable)?;
             }
             Action::Cancel { chat, run_id } => {
                 let (dir, _) = self.resolve(&chat)?;

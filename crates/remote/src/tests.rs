@@ -24,6 +24,7 @@ struct Turn {
     answered: bool,
     stopped: bool,
     queued: bool,
+    edited: bool,
 }
 
 struct Fixture {
@@ -116,7 +117,7 @@ impl Turn {
         }
         if self.queued {
             messages.push(Message {
-                id: "queued-3".into(),
+                id: format!("queued-{}", Uuid::from_u128(3)),
                 outside_context: false,
                 role: Role::User,
                 text: if active {
@@ -188,6 +189,18 @@ impl Turn {
             run_id: active.then(|| "turn".into()),
             messages,
             requests,
+            queue_controls: if self.queued {
+                [(
+                    Uuid::from_u128(3),
+                    QueueControl {
+                        editable: true,
+                        retained: !active,
+                    },
+                )]
+                .into()
+            } else {
+                Default::default()
+            },
             older: Some(HistoryCursor {
                 watch: Uuid::from_u128(15),
                 epoch: Uuid::from_u128(16),
@@ -196,6 +209,36 @@ impl Turn {
             }),
             truncated: true,
         }
+    }
+}
+
+#[test]
+fn queue_requests_require_both_identities_and_a_valid_chat() {
+    let id = Uuid::from_u128(7);
+    let message = Uuid::from_u128(3);
+    for (action_id, chat, row, valid) in [
+        (id, CHAT, message, true),
+        (id, "", message, false),
+        (id, CHAT, Uuid::nil(), false),
+        (Uuid::nil(), CHAT, message, false),
+    ] {
+        let request: crate::protocol::Request = serde_json::from_value(json!({
+            "op":"queue", "id":action_id, "chat":chat, "message_id":row, "command":"discard"
+        }))
+        .unwrap();
+        assert_eq!(
+            matches!(
+                request.action(vec![]),
+                Ok((
+                    _,
+                    Action::Queue {
+                        command: QueueOp::Discard,
+                        ..
+                    }
+                ))
+            ),
+            valid
+        );
     }
 }
 
@@ -456,6 +499,18 @@ impl Backend for Fixture {
                     && !turn.stopped =>
             {
                 turn.queued = true
+            }
+            Action::Queue {
+                chat,
+                message_id,
+                command: QueueOp::Edit { bytes },
+            } if chat == CHAT
+                && message_id == Uuid::from_u128(3)
+                && turn.queued
+                && bytes == "Далее".len() =>
+            {
+                turn.queued = false;
+                turn.edited = true;
             }
             Action::Cancel { chat, run_id } if chat == CHAT && run_id == "turn" => {
                 turn.stopped = true
@@ -1003,11 +1058,11 @@ async fn android_interop() {
     done.expect("Android peer did not finish");
     let turn = *fixture.turn.borrow();
     assert!(turn.sent && turn.answered && turn.approved && turn.stopped);
-    assert!(turn.other_model && turn.file_seen && turn.queued);
+    assert!(turn.other_model && turn.file_seen && !turn.queued && turn.edited);
     let created = fixture.created_project.lock().unwrap().is_some();
     assert_eq!(
         fixture.calls.load(Ordering::SeqCst),
-        6 + usize::from(created)
+        7 + usize::from(created)
     );
 }
 

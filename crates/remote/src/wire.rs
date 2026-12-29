@@ -61,9 +61,29 @@ pub struct State {
     pub quota: Option<Quota>,
     pub messages: Vec<Message>,
     pub requests: Vec<Prompt>,
+    /// Present only for live, addressable queue rows. An older host can still
+    /// show the same localized labels without supporting queue operations.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub queue_controls: std::collections::BTreeMap<Uuid, QueueControl>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub older: Option<HistoryCursor>,
     pub truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueControl {
+    pub editable: bool,
+    pub retained: bool,
+}
+
+/// Edit removes the original only if the phone has the complete text. No
+/// attachment bytes or filesystem locations travel back through this API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueOp {
+    Edit { bytes: usize },
+    Discard,
+    Resend,
 }
 
 /// Provider-reported limits, without account diagnostics or model configuration.

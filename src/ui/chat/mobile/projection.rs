@@ -30,6 +30,18 @@ const TEXT_BUDGET: usize = 96 * 1024;
 const INTERVAL: Duration = Duration::from_millis(130);
 const PROMPT_LIMIT: usize = 48 * 1024;
 
+pub(super) fn queue_control(
+    row: &proteus_contracts::app_protocol::AppQueuedUserMessage,
+    bytes: usize,
+) -> proteus_remote::QueueControl {
+    proteus_remote::QueueControl {
+        editable: row.image_count == 0
+            && bytes == row.text.len()
+            && (1..=proteus_remote::MAX_TEXT).contains(&bytes),
+        retained: row.retained,
+    }
+}
+
 pub(super) fn approval(request: &AppApprovalRequest) -> Option<Prompt> {
     // A question can require approval before its typed input request exists.
     // Apply the same desktop-only rule at both points in its lifecycle.
@@ -327,6 +339,9 @@ impl View {
                 }
                 let text = tail(&item.text, remaining - prefix.len(), &mut state.truncated);
                 remaining = remaining.saturating_sub(prefix.len() + item.text.len());
+                state
+                    .queue_controls
+                    .insert(item.message_id, queue_control(item, text.len()));
                 state.messages.push(Message {
                     id: format!("queued-{}", item.message_id),
                     role: Role::User,
@@ -2355,6 +2370,7 @@ mod tests {
             AppQueuedUserMessage::new(new_message_id(), "второе"),
         ];
         queue[1].retained = true;
+        let (first, second) = (queue[0].message_id, queue[1].message_id);
         pending.queued_user_messages = queue;
         view.session.pending = Some(pending.clone().into());
         let state = view.state();
@@ -2362,12 +2378,20 @@ mod tests {
         assert!(state.truncated);
         assert_eq!(state.messages[ROWS - 2].text, "В очереди · первое");
         assert_eq!(state.messages[ROWS - 1].text, "Черновик · второе");
+        assert!(state.queue_controls[&first].editable);
+        assert!(state.queue_controls[&second].retained);
+        assert!(!queue_control(&pending.queued_user_messages[0], 1).editable);
+        pending.queued_user_messages[0].image_count = 1;
+        view.session.pending = Some(pending.clone().into());
+        assert!(!view.state().queue_controls[&first].editable);
         pending.queued_user_messages[1].text = "✦".repeat(TEXT_BUDGET);
         view.session.pending = Some(pending.into());
         let state = view.state();
         assert!(state.truncated);
         assert_eq!(state.messages.len(), 1);
         assert!(state.messages[0].text.starts_with("Черновик · ✦"));
+        assert_eq!(state.queue_controls.len(), 1);
+        assert!(!state.queue_controls[&second].editable);
         assert!(state.messages[0].text.len() <= TEXT_BUDGET);
     }
 
