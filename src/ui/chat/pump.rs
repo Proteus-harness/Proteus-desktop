@@ -231,15 +231,22 @@ impl Chat {
         let change = match event {
             AppServerEvent::SessionSnapshot { snapshot } => {
                 crate::startup_trace::first("chat.snapshot.applied");
-                if snapshot
+                if let Some(first) = snapshot
                     .transcript
                     .iter()
-                    .any(|message| message.role == "user")
+                    .find(|message| message.role == "user")
                     && self
                         .api
                         .as_ref()
                         .is_some_and(|api| api.finish_session_draft(session.dir()))
                 {
+                    if snapshot
+                        .history
+                        .as_ref()
+                        .is_none_or(|cursor| cursor.before == 0)
+                    {
+                        ChatEvent::first_input(&first.text, Some(snapshot.session_id), cx);
+                    }
                     cx.emit(ChatEvent::DraftSubmitted);
                 }
                 let settled = session.snapshot_settled_run(&snapshot, previous);
@@ -359,6 +366,10 @@ impl Chat {
                 {
                     // An authoritative echo can arrive even if the HTTP reply is lost.
                     cx.emit(ChatEvent::DraftSubmitted);
+                }
+                // A tail after paging is not the beginning of a conversation.
+                if session.transcript.entries().is_empty() && self.history.live_start() == 0 {
+                    ChatEvent::first_input(&text, session.durable_id(), cx);
                 }
                 session.feedback.submitted(&text, &images);
                 let change = session.transcript.push_user(None, &text, images);

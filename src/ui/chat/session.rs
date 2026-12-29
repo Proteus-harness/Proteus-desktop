@@ -67,7 +67,7 @@ impl Session {
     }
 
     /// Durable session identity, independent of stream/reconnect generations.
-    pub(super) fn durable_id(&self) -> Option<SessionId> {
+    pub(in crate::ui) fn durable_id(&self) -> Option<SessionId> {
         self.cursor.session_id()
     }
 

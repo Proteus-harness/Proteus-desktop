@@ -270,6 +270,7 @@ impl Chat {
         let Some(api) = self.api.clone() else {
             return;
         };
+        let session_id = self.session.durable_id();
         let images = draft.images();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -324,6 +325,19 @@ impl Chat {
                                 .feedback
                                 .complete(&request_id, result.is_ok(), message_id);
                         if first_input {
+                            // The HTTP acknowledgement and stream echo can arrive in
+                            // either order. Never title a replacement or a failed send.
+                            if this.session.durable_id() == session_id
+                                && this.session.transcript.entries().is_empty()
+                                && let Some(send) = this
+                                    .session
+                                    .feedback
+                                    .visible_sends()
+                                    .next()
+                                    .filter(|s| s.id == request_id)
+                            {
+                                ChatEvent::first_input(&send.text, session_id, cx);
+                            }
                             cx.emit(ChatEvent::DraftSubmitted);
                         }
                         let Err(SendFailure::Rejected(error)) = result else {

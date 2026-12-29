@@ -7,6 +7,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 
 use crate::agents::codex::{CatalogCursor, CodexService, Error, Page, Summary};
+use crate::tabs::ChatKey;
 use crate::ui::kit::{self, ButtonLabel as _, Hint as _};
 use crate::ui::tip::Tip as _;
 use crate::ui::workspace::Workspace;
@@ -174,12 +175,32 @@ impl Workspace {
             return self.load_codex_catalog_page(project, Read::Refresh, cx);
         }
         match result {
-            Ok(Some(page)) => {
+            Ok(Some(mut page)) => {
                 match catalog.cursor.accept(cursor, page.next_cursor) {
                     Ok(()) => catalog.failure = None,
                     // A repeated cursor ends this traversal. Only a fresh
                     // traversal can recover, while the returned rows are useful.
                     Err(error) => catalog.fail(error, true),
+                }
+                // Only a row actually present on this page can retire the hint.
+                for open in self.chats.values_mut() {
+                    let Some(title) = open
+                        .initial_title
+                        .as_ref()
+                        .filter(|t| t.session_id.is_none())
+                    else {
+                        continue;
+                    };
+                    let ChatKey::Codex(id) = &open.view.read(cx).session.key else {
+                        continue;
+                    };
+                    if let Some(row) = page.data.iter_mut().rev().find(|row| &row.id == id) {
+                        if title.can_fill(Some(&row.title), None) {
+                            row.title.clone_from(&title.text);
+                        } else {
+                            open.initial_title = None;
+                        }
+                    }
                 }
                 // A short final page or a tiny catalog costs less to scan directly.
                 if page.data.len() <= 8 || self.sessions.len() <= 32 {

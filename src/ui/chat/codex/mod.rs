@@ -33,6 +33,7 @@ pub(super) struct Binding {
     pub history_exhausted: bool,
     pub history_epoch: u64,
     pub history_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    awaiting_first_input: bool,
     pub send_generation: u64,
     pub sending: Option<Send>,
     plan: Option<controls::Plan>,
@@ -203,6 +204,7 @@ impl Chat {
             history_exhausted: false,
             history_epoch: 0,
             history_cancel: Default::default(),
+            awaiting_first_input: is_new && chat.session.transcript.entries().is_empty(),
             send_generation: 0,
             sending: None,
             plan: None,
@@ -304,6 +306,12 @@ impl Chat {
             }
             Event::Resynced { .. } => unreachable!(),
             Event::ItemUpsert(item) => {
+                if binding.awaiting_first_input
+                    && let ItemKind::User { text } = &item.kind
+                {
+                    binding.awaiting_first_input = false;
+                    ChatEvent::first_input(text, None, cx);
+                }
                 if let Some(send) = &mut binding.sending {
                     send.reconcile_user_echo(&mut self.session.transcript, &item);
                 }
@@ -512,7 +520,13 @@ impl Chat {
                 let Some(binding) = &mut this.codex else { return; };
                 let Some(send) = binding.sending.as_ref().filter(|send| send.generation == generation) else { return; };
                 match result {
-                    Ok(turn) => this.session.external.as_mut().unwrap().acknowledged(turn),
+                    Ok(turn) => {
+                        if binding.awaiting_first_input && let Some(text) = &send.draft {
+                            binding.awaiting_first_input = false;
+                            ChatEvent::first_input(text, None, cx);
+                        }
+                        this.session.external.as_mut().unwrap().acknowledged(turn);
+                    }
                     Err(error) => {
                         // A late echo can still match after a transport failure.
                         let recovery = send.draft.as_ref().map(|draft| (send.local.clone(), draft.as_str().to_owned()));

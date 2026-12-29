@@ -105,6 +105,11 @@ pub(super) enum ChatEvent {
     /// Background read projections changed the saved session list.
     CatalogUpdated,
     DraftSubmitted,
+    /// A confirmed first input can precede the catalog by an entire turn.
+    FirstInput {
+        session_id: Option<uuid::Uuid>,
+        title: String,
+    },
     /// Open this exact saved subagent conversation beside its parent.
     OpenSubagent {
         child_thread_id: String,
@@ -173,6 +178,16 @@ fn row_sizes_changed(before: ViewPreferences, after: ViewPreferences) -> bool {
 }
 
 impl ChatEvent {
+    fn first_input(text: &str, session_id: Option<uuid::Uuid>, cx: &mut Context<Chat>) {
+        let title = crate::ui::format::title_excerpt(text);
+        if !title.is_empty() {
+            cx.emit(Self::FirstInput {
+                session_id,
+                title: title.to_owned(),
+            });
+        }
+    }
+
     // Context::emit queues effects FIFO. Keep the same originating event ID
     // when several Workspaces project this shared Chat into an extension.
     fn projection_id() -> u64 {

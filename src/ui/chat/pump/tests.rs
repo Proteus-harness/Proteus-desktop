@@ -215,6 +215,102 @@ fn background_child_completion_notifies_saved_document_without_a_live_progress_r
 }
 
 #[::core::prelude::v1::test]
+fn first_confirmed_input_titles_an_unlisted_chat_until_the_catalog_catches_up() {
+    use super::super::ChatEvent;
+    use crate::tabs::ChatKey;
+    use crate::ui::{prefs, workspace::Workspace};
+    use proteus_contracts::app_protocol::{AppSessionSnapshot, AppSessionSummary};
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        prefs::init_in_memory(cx);
+    });
+    let visual = app.add_empty_window();
+    let key = ChatKey::Proteus("/fixture/new".into());
+    let dir = key.proteus_dir().unwrap().to_path_buf();
+    let tab = key.tab_id();
+    let id = uuid::Uuid::from_u128(7);
+    let (workspace, chat) = visual.update(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+        let chat = cx.new(|cx| {
+            Chat::base(
+                None,
+                workspace.downgrade(),
+                Session::new(dir.clone()),
+                Rc::new(|_, _, _| None),
+                window,
+                cx,
+            )
+        });
+        workspace.update(cx, |ws, cx| {
+            ws.select_chat_space(&key, cx);
+            ws.update_tabs(cx, |tabs| tabs.open(&tab, |_| false));
+            ws.session_projects.insert(dir.clone(), "/fixture".into());
+            ws.bind_chat(&tab, chat.clone(), cx);
+        });
+        (workspace, chat)
+    });
+    chat.update(&mut app, |chat, cx| {
+        chat.apply(PumpItem::Connected, cx);
+        chat.apply_event(
+            AppServerEvent::SessionSnapshot {
+                snapshot: Box::new(AppSessionSnapshot {
+                    session_id: id,
+                    stream_id: "first".into(),
+                    seq: 1,
+                    root_thread_id: None,
+                    transcript: vec![],
+                    history: None,
+                    execution: Default::default(),
+                }),
+            },
+            cx,
+        );
+        cx.emit(ChatEvent::Sent);
+    });
+    workspace.read_with(&app, |ws, _| {
+        assert!(ws.chats.contains_key(&tab));
+        assert!(ws.sessions.is_empty());
+    });
+    let name = "🚀".repeat(80);
+    chat.update(&mut app, |chat, cx| {
+        for text in [format!("  {name}extra\nline"), "second".into()] {
+            chat.apply_event(
+                AppServerEvent::UserMessageSubmitted {
+                    text,
+                    images: vec![],
+                },
+                cx,
+            );
+        }
+    });
+    workspace.update(&mut app, |ws, cx| {
+        let row =
+            |preview| AppSessionSummary::new(dir.clone(), id, "/fixture".into(), 1, None, preview);
+        assert_eq!(ws.test_tab_title(&tab, cx).as_str(), name);
+        for rows in [vec![], vec![row(None)]] {
+            ws.set_sessions(rows, cx);
+            assert_eq!(ws.sessions.len(), 1);
+            assert_eq!(ws.sessions[0].preview.as_deref(), Some(name.as_str()));
+            assert_eq!(ws.sessions[0].proteus_session_id, Some(id));
+        }
+        prefs::update(cx, |p| p.sessions.rename(&key, "Моё название"));
+        ws.set_sessions(vec![row(Some("Каталог".into()))], cx);
+        assert_eq!(ws.test_tab_title(&tab, cx).as_str(), "Моё название");
+        prefs::update(cx, |p| p.sessions.rename(&key, ""));
+        assert_eq!(ws.test_tab_title(&tab, cx).as_str(), "Каталог");
+        let mut reused = row(None);
+        reused.session_id = uuid::Uuid::from_u128(8);
+        ws.set_sessions(vec![reused], cx);
+        assert!(ws.sessions[0].preview.is_none());
+    });
+    chat.update(&mut app, |_, cx| {
+        ChatEvent::first_input("late", Some(id), cx)
+    });
+    workspace.read_with(&app, |ws, _| assert!(ws.sessions[0].preview.is_none()));
+}
+
+#[::core::prelude::v1::test]
 fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
     use proteus_contracts::app_protocol::{AppSessionSnapshot, AppTranscriptMessage};
     use proteus_contracts::domain::{EventContext, EventEnvelope};

@@ -252,7 +252,7 @@ impl History {
         });
     }
 
-    fn live_start(&self) -> usize {
+    pub(super) fn live_start(&self) -> usize {
         self.cursor.as_ref().map_or(0, |cursor| cursor.before)
     }
 

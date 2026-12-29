@@ -29,7 +29,22 @@ mod subagent;
 /// A chat view and the subscription to its events.
 pub(super) struct OpenChat {
     pub view: Entity<Chat>,
+    /// Only until this chat's first nonempty catalog preview arrives.
+    initial_title: Option<InitialTitle>,
     _events: Subscription,
+}
+
+struct InitialTitle {
+    session_id: Option<uuid::Uuid>,
+    text: String,
+}
+
+impl InitialTitle {
+    /// Catalogs can be in flight before the first send. Only fill a blank;
+    /// manual names still take precedence over the entire preview layer.
+    fn can_fill(&self, preview: Option<&str>, session_id: Option<uuid::Uuid>) -> bool {
+        self.session_id == session_id && preview.is_none_or(|s| s.trim().is_empty())
+    }
 }
 
 const RECENT_PARKED_CHATS: usize = 4;
@@ -703,6 +718,7 @@ impl Workspace {
             id.to_owned(),
             OpenChat {
                 view,
+                initial_title: None,
                 _events: events,
             },
         );
@@ -855,6 +871,33 @@ impl Workspace {
             ChatEvent::CatalogUpdated => {
                 self.refresh_sessions(cx);
             }
+            ChatEvent::FirstInput {
+                session_id,
+                title: text,
+            } => {
+                let Some(open) = self.chats.get_mut(tab).filter(|open| open.view == *chat) else {
+                    return;
+                };
+                let session = &chat.read(cx).session;
+                let session_id = *session_id;
+                if session_id != session.durable_id()
+                    || (session_id.is_none() && matches!(session.key, ChatKey::Proteus(_)))
+                {
+                    return;
+                }
+                if open
+                    .initial_title
+                    .as_ref()
+                    .is_some_and(|title| title.session_id == session_id)
+                {
+                    return;
+                }
+                open.initial_title = Some(InitialTitle {
+                    session_id,
+                    text: text.clone(),
+                });
+                Self::apply_initial_title(open, &mut self.sessions, &self.session_projects, cx);
+            }
             ChatEvent::DraftSubmitted => {
                 self.windows.persist(cx.entity_id(), &self.spaces, cx);
                 self.refresh_sessions(cx);
@@ -902,7 +945,45 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Reloads the session list; requests made while one runs coalesce.
+    fn apply_initial_title(
+        open: &mut OpenChat,
+        rows: &mut crate::conversations::CatalogRows,
+        projects: &HashMap<PathBuf, PathBuf>,
+        cx: &App,
+    ) {
+        let Some(title) = &open.initial_title else {
+            return;
+        };
+        let session = &open.view.read(cx).session;
+        if title.session_id != session.durable_id() {
+            open.initial_title = None;
+            return;
+        }
+        if let Some(index) = rows.iter().position(|row| row.key == session.key) {
+            let row = &rows[index];
+            if !title.can_fill(row.preview.as_deref(), row.proteus_session_id) {
+                open.initial_title = None;
+            } else {
+                rows.make_mut()[index].preview = Some(title.text.clone());
+            }
+        } else if let ChatKey::Proteus(dir) = &session.key
+            && let Some(path) = projects.get(dir)
+        {
+            // Fresh sessions are deliberately omitted until the first input.
+            // The open receipt supplies the project, the stream the real UUID.
+            rows.make_mut().push(ConversationSummary {
+                key: session.key.clone(),
+                proteus_session_id: title.session_id,
+                workspace_path: path.clone(),
+                parent: None,
+                message_count: session.transcript.entries().len(),
+                updated_at_ms: None,
+                preview: Some(title.text.clone()),
+                activity: None,
+            });
+        }
+    }
+
     /// Replace catalog metadata without pretending a session opened again.
     /// Existing scopes compare their resolved folder before sending anything.
     pub(super) fn set_sessions(
@@ -912,6 +993,15 @@ impl Workspace {
     ) {
         forget_catalogued_projects(&mut self.session_projects, &sessions);
         self.sessions.refresh_core(sessions);
+        for open in self.chats.values_mut() {
+            if open
+                .initial_title
+                .as_ref()
+                .is_some_and(|t| t.session_id.is_some())
+            {
+                Self::apply_initial_title(open, &mut self.sessions, &self.session_projects, cx);
+            }
+        }
         cx.emit(HostEvent::ContextChanged);
     }
 

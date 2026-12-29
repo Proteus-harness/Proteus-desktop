@@ -8,7 +8,11 @@ pub fn session_title(session: &ConversationSummary) -> String {
 }
 
 pub(super) fn session_title_text(session: &ConversationSummary) -> &str {
-    clip_slice(crate::sessions::preview_title(session), 80)
+    title_excerpt(crate::sessions::preview_title(session))
+}
+
+pub(super) fn title_excerpt(text: &str) -> &str {
+    clip_slice(text, 80)
 }
 
 /// Joining the same title on every frame just to compare it is unnecessary.
