@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use proteus_contracts::app_protocol::http::SessionOpened;
-use proteus_contracts::app_protocol::{AppSessionSummary, AppTranscriptPage};
+use proteus_contracts::app_protocol::{AppSessionActivity, AppSessionSummary, AppTranscriptPage};
 
 use super::chat::{Chat, ChatEvent, ComposerExtras, ComposerSlot};
 use super::extensions::{HostEvent, OpenDocument};
@@ -93,22 +93,48 @@ pub(super) struct SessionCatalogReceipt {
 #[derive(Default)]
 pub(super) struct SessionCatalogRead {
     serial: u64,
-    pending: Option<(SessionCatalogReceipt, bool)>,
+    pending: Option<PendingCatalog>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PendingCatalog {
+    receipt: SessionCatalogReceipt,
+    stale: bool,
+    // A switch starts a metadata read while the active stream keeps delivering
+    // run edges. Only retain changes for the lifetime of that specific read.
+    live: HashMap<uuid::Uuid, AppSessionActivity>,
+}
+
+impl PendingCatalog {
+    fn reconcile(mut self, rows: &mut [AppSessionSummary]) -> bool {
+        for row in rows {
+            if self.live.is_empty() {
+                break;
+            }
+            if let Some(activity) = self.live.remove(&row.session_id)
+                && row.activity.as_ref() != Some(&activity)
+            {
+                row.activity = Some(activity);
+                // Stream and snapshot have no shared sequence number. Keep the
+                // visible edge and confirm with one coalesced read, never a pin.
+                self.stale = true;
+            }
+        }
+        self.stale
+    }
+}
+
 enum CatalogReceipt {
     Ignore,
     Retry,
-    Apply { stale: bool },
+    Apply(PendingCatalog),
 }
 
 impl SessionCatalogRead {
     fn begin(&mut self, connection: u64, epoch: u64) -> Option<SessionCatalogReceipt> {
-        if let Some((receipt, stale)) = &mut self.pending
-            && receipt.connection == connection
+        if let Some(read) = &mut self.pending
+            && read.receipt.connection == connection
         {
-            *stale = true;
+            read.stale = true;
             return None;
         }
         self.serial = self.serial.checked_add(1).expect("session catalog request");
@@ -117,8 +143,20 @@ impl SessionCatalogRead {
             connection,
             epoch,
         };
-        self.pending = Some((receipt, false));
+        self.pending = Some(PendingCatalog {
+            receipt,
+            stale: false,
+            live: HashMap::new(),
+        });
         Some(receipt)
+    }
+
+    fn observe(&mut self, connection: u64, id: uuid::Uuid, activity: &AppSessionActivity) {
+        if let Some(read) = &mut self.pending
+            && read.receipt.connection == connection
+        {
+            read.live.insert(id, activity.clone());
+        }
     }
 
     fn complete(
@@ -132,24 +170,25 @@ impl SessionCatalogRead {
             // will replace the old receipt; this reply never retargets it.
             return CatalogReceipt::Ignore;
         }
-        let Some((_, stale)) = self.pending.take_if(|(active, _)| *active == receipt) else {
+        let Some(read) = self.pending.take_if(|read| read.receipt == receipt) else {
             return CatalogReceipt::Ignore;
         };
         match current {
             None => CatalogReceipt::Ignore,
             Some(_) if epoch != receipt.epoch => CatalogReceipt::Retry,
-            Some(_) => CatalogReceipt::Apply { stale },
+            Some(_) => CatalogReceipt::Apply(read),
         }
     }
 
     pub(super) fn stop(&mut self, connection: u64) {
         self.pending
-            .take_if(|(receipt, _)| receipt.connection == connection);
+            .take_if(|read| read.receipt.connection == connection);
     }
 
     fn pending_on_other_connection(&self, connection: u64) -> bool {
         self.pending
-            .is_some_and(|(receipt, _)| receipt.connection != connection)
+            .as_ref()
+            .is_some_and(|read| read.receipt.connection != connection)
     }
 }
 
@@ -840,6 +879,9 @@ impl Workspace {
                     .position(|summary| summary.key.proteus_dir() == Some(session_dir.as_path()))
                 {
                     Some(index) if self.sessions[index].activity.as_ref() != Some(activity) => {
+                        if let Some(id) = self.sessions[index].proteus_session_id {
+                            self.session_catalog.observe(*connection, id, activity);
+                        }
                         self.sessions.make_mut()[index].activity = Some(activity.clone());
                     }
                     // A repeated stream baseline is not a UI change. Child
@@ -927,23 +969,23 @@ impl Workspace {
             return false;
         }
         let current = self.current_catalog_api().map(|api| api.connection_id());
-        let stale =
-            match self
-                .session_catalog
-                .complete(receipt, current, self.session_catalog_epoch)
-            {
-                CatalogReceipt::Ignore => return false,
-                CatalogReceipt::Retry => {
-                    cx.notify();
-                    return true;
-                }
-                CatalogReceipt::Apply { stale } => stale,
-            };
+        let read = match self
+            .session_catalog
+            .complete(receipt, current, self.session_catalog_epoch)
+        {
+            CatalogReceipt::Ignore => return false,
+            CatalogReceipt::Retry => {
+                cx.notify();
+                return true;
+            }
+            CatalogReceipt::Apply(read) => read,
+        };
         let Some(sessions) = self.finish_core_job(Ok((api, Ok(sessions))), cx) else {
             return false;
         };
-        match sessions {
-            Ok(sessions) => {
+        let stale = match sessions {
+            Ok(mut sessions) => {
+                let stale = read.reconcile(&mut sessions);
                 let _ = self
                     .windows
                     .with_current_activity(receipt.connection, |tracker| {
@@ -966,9 +1008,13 @@ impl Workspace {
                 self.sessions_arrived
                     .get_or_insert_with(std::time::Instant::now);
                 self.set_sessions(sessions, cx);
+                stale
             }
-            Err(error) => self.report(format!("{error:#}"), cx),
-        }
+            Err(error) => {
+                self.report(format!("{error:#}"), cx);
+                read.stale
+            }
+        };
         cx.notify();
         stale
     }
@@ -1203,6 +1249,50 @@ mod tests {
             assert!(layout.contains(id));
         }
         assert!(layout.validate().is_ok());
+    }
+
+    #[test]
+    fn delayed_catalog_does_not_reverse_a_background_start_or_finish() {
+        use super::{AppSessionActivity, CatalogReceipt, SessionCatalogRead};
+        let mut catalog = SessionCatalogRead::default();
+        let row = AppSessionSummary::new(
+            "/sessions/chat".into(),
+            new_session_id(),
+            "/project".into(),
+            3,
+            None,
+            None,
+        );
+        let idle = AppSessionActivity::from_counts(0, 0, 0);
+        let busy = AppSessionActivity::from_counts(1, 0, 0);
+        for (old, new) in [(&idle, &busy), (&busy, &idle)] {
+            let receipt = catalog.begin(7, 0).unwrap();
+            catalog.observe(7, row.session_id, new);
+            catalog.observe(8, row.session_id, old);
+            let CatalogReceipt::Apply(read) = catalog.complete(receipt, Some(7), 0) else {
+                panic!()
+            };
+            let mut rows = [row.clone().with_activity(old.clone())];
+            assert!(read.reconcile(&mut rows));
+            assert_eq!(rows[0].activity.as_ref(), Some(new));
+            let confirm = catalog.begin(7, 0).unwrap();
+            let CatalogReceipt::Apply(read) = catalog.complete(confirm, Some(7), 0) else {
+                panic!()
+            };
+            assert!(!read.reconcile(&mut rows));
+        }
+        // Reopening a different chat at the same path must not inherit a run.
+        let receipt = catalog.begin(7, 0).unwrap();
+        catalog.observe(7, row.session_id, &busy);
+        let CatalogReceipt::Apply(read) = catalog.complete(receipt, Some(7), 0) else {
+            panic!()
+        };
+        let mut rows = [AppSessionSummary {
+            session_id: new_session_id(),
+            ..row
+        }];
+        assert!(!read.reconcile(&mut rows));
+        assert!(rows[0].activity.is_none());
     }
 
     #[test]
