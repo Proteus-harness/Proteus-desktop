@@ -88,6 +88,7 @@ mod tests {
     fn measurement(id: u32, app: u64, command: u64) -> Reading {
         let mut rows = vec![Row {
             pid: 1,
+            agent_pid: None,
             group: Group::Desktop,
             name: "desktop".into(),
             pss_kib: app,
@@ -96,6 +97,7 @@ mod tests {
         if command != 0 {
             rows.push(Row {
                 pid: id,
+                agent_pid: None,
                 group: Group::Command,
                 name: "cargo".into(),
                 pss_kib: command,

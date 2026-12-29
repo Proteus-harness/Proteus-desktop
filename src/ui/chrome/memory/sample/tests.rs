@@ -194,3 +194,44 @@ fn detached_branch_releases_claims_for_the_current_owner() {
     );
     reparent.join().unwrap();
 }
+
+#[test]
+fn repeated_modules_and_agent_trees_are_disjoint_even_with_missing_rollups() {
+    use super::super::breakdown::{display_name, families};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    process(root, 10, 1, "proteus-native", "20");
+    process(root, 20, 10, "proteus", "21 22 23 30");
+    for id in [21, 22] {
+        process(root, id, 20, "proteus-model-pack-module", "");
+    }
+    process(root, 23, 20, "proteus-policy-pack-module", "");
+    process(root, 30, 20, "proteus", "31 32 40");
+    process(root, 31, 30, "proteus-model-pack-module", "");
+    process(root, 32, 30, "proteus-shell-tool-module", "33");
+    process(root, 33, 32, "proteus-model-pack-module", "");
+    process(root, 40, 30, "proteus", "41");
+    process(root, 41, 40, "proteus-model-pack-module", "");
+    fs::remove_file(root.join("40/smaps_rollup")).unwrap();
+    let s = Tree::sample(root, 10).unwrap();
+    assert!(s.partial);
+    assert_eq!((s.total_kib, s.commands_kib, s.swap_kib), (120, 12, 30));
+    let group = |g| families(&s.rows.iter().filter(|r| r.group == g).collect::<Vec<_>>());
+    let modules = group(Group::Module);
+    assert_eq!(modules.len(), 2);
+    assert_eq!(modules[0].total, 24);
+    assert_eq!(display_name(modules[0].rows[0]), "model-pack");
+    assert_eq!(
+        modules[0].rows.iter().map(|r| r.pid).collect::<Vec<_>>(),
+        [21, 22]
+    );
+    let agents = group(Group::Subagent);
+    assert_eq!(agents.len(), 2);
+    assert_eq!((agents[0].total, agents[1].total), (36, 12));
+    assert!(agents[0].rows.iter().all(|r| r.agent_pid == Some(30)));
+    assert_eq!(agents[1].rows[0].agent_pid, Some(40));
+    assert_eq!(
+        s.rows.iter().find(|r| r.pid == 33).unwrap().group,
+        Group::Command
+    );
+}

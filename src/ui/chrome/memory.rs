@@ -11,6 +11,7 @@ use crate::ui::kit::ButtonLabel as _;
 use crate::ui::tip::Tip as _;
 use crate::ui::{kit, motion, prefs};
 
+mod breakdown;
 mod peaks;
 mod sample;
 use peaks::{Reading, Readings, View};
@@ -73,6 +74,7 @@ struct Meter {
     _subscription: Subscription,
     view: View,
     expanded: Option<Group>,
+    detail: Option<breakdown::Family>,
 }
 
 pub(super) fn readout(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
@@ -86,6 +88,7 @@ pub(super) fn readout(window: &mut Window, cx: &mut App) -> impl IntoElement + u
                 tracker,
                 view: View::Live,
                 expanded: Some(Group::Module),
+                detail: None,
             })
         })
         .read(cx)
@@ -129,7 +132,7 @@ const GROUPS: [(Group, &str); 7] = [
     (Group::Core, "Core"),
     (Group::Module, "Модули"),
     (Group::Extension, "Расширения"),
-    (Group::Subagent, "Ядра субагентов"),
+    (Group::Subagent, "Субагенты"),
     (Group::Tool, "Другие процессы"),
     (Group::Command, "Команды"),
 ];
@@ -162,6 +165,7 @@ impl Meter {
         if self.view == view {
             return;
         }
+        self.detail = None;
         self.view = view;
         self.expanded = Some(match view {
             View::Total => Group::Command,
@@ -296,6 +300,14 @@ impl Meter {
             let total = rows.iter().map(|r| r.pss_kib).sum::<u64>();
             let share = (total as f32 / self.view.total_kib(s).max(1) as f32).min(1.);
             let open = self.expanded == Some(group);
+            // One subagent may have many workers. Count owners even when
+            // their own rollup was missing in a partial snapshot.
+            let families = (group == Group::Subagent || (open && group == Group::Module))
+                .then(|| breakdown::families(&rows));
+            let count = match (&families, group) {
+                (Some(agents), Group::Subagent) => agents.len(),
+                _ => rows.len(),
+            };
             let handle = owner.clone();
             body = body.child(
                 kit::disclosure_header(
@@ -307,6 +319,7 @@ impl Meter {
                     cx.stop_propagation();
                     let _ = handle.update(cx, |this, cx| {
                         this.expanded = (this.expanded != Some(group)).then_some(group);
+                        this.detail = None;
                         cx.notify();
                     });
                 })
@@ -326,12 +339,7 @@ impl Meter {
                                 .w_full()
                                 .gap_2()
                                 .child(title)
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(rows.len().to_string()),
-                                )
+                                .child(div().text_xs().text_color(muted).child(count.to_string()))
                                 .child(div().flex_1())
                                 .child(size_label(total, true)),
                         )
@@ -351,7 +359,14 @@ impl Meter {
                         ),
                 ),
             );
-            if open {
+            if !open {
+                continue;
+            }
+            if let Some(families) = families {
+                for family in families {
+                    body = self.append_family(body, family, &owner, cx);
+                }
+            } else {
                 rows.sort_unstable_by_key(|r| (std::cmp::Reverse(r.pss_kib), r.pid));
                 body = body.children(rows.into_iter().map(|r| process_row(r, cx)));
             }
@@ -397,12 +412,9 @@ fn process_row(row: &Row, cx: &App) -> impl IntoElement + use<> {
         .py_1()
         .gap_2()
         .text_xs()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(crate::ui::fade::faded(row.name.clone())),
-        )
+        .child(div().flex_1().min_w_0().child(crate::ui::fade::faded(
+            breakdown::display_name(row).to_owned(),
+        )))
         .child(div().text_color(muted).child(format!("PID {}", row.pid)))
         .child(size_label(row.pss_kib, true))
         .tip_text(format!(

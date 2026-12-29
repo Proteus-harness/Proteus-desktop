@@ -27,6 +27,8 @@ impl Snapshot {
 #[derive(Debug, Clone)]
 pub(super) struct Row {
     pub pid: u32,
+    /// Nearest subagent Core, including the Core itself. Never inferred from activity.
+    pub agent_pid: Option<u32>,
     pub name: String,
     pub group: Group,
     pub pss_kib: u64,
@@ -54,6 +56,15 @@ pub(super) fn collect() -> Option<Snapshot> {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    Desktop,
+    Core,
+    Subagent(u32),
+    Command,
+}
+
+#[cfg(target_os = "linux")]
 struct Tree<'a> {
     root: &'a Path,
     seen: HashSet<u32>,
@@ -76,7 +87,7 @@ impl<'a> Tree<'a> {
             partial: false,
             rows: Vec::new(),
         };
-        tree.visit(pid, None, false, false, 0)?;
+        tree.visit(pid, None, Scope::Desktop, 0)?;
         let mut total_kib = 0u64;
         let mut commands_kib = 0;
         let mut swap_kib = 0u64;
@@ -100,8 +111,7 @@ impl<'a> Tree<'a> {
         &mut self,
         pid: u32,
         parent: Option<(u32, &OwnedFd)>,
-        inside_core: bool,
-        inside_command: bool,
+        scope: Scope,
         depth: u8,
     ) -> Option<()> {
         // Bound both the stack and the number of open ancestor directories.
@@ -130,7 +140,7 @@ impl<'a> Tree<'a> {
         }
         let label = fs::readlinkat(&dir, "exe", Vec::new())
             .ok()
-            .and_then(|exe| Self::label(exe.to_bytes(), parent.is_none(), inside_core));
+            .and_then(|exe| Self::label(exe.to_bytes(), parent.is_none(), scope != Scope::Desktop));
         let Some((name, mut group)) = label else {
             self.seen.remove(&pid);
             return None;
@@ -140,7 +150,7 @@ impl<'a> Tree<'a> {
         // Attribute an entire job to its launcher. Neither process lifetime
         // nor a compiler allowlist can distinguish a build from a service.
         // The native terminal starts its shell directly under Desktop.
-        if inside_command
+        if scope == Scope::Command
             || (depth == 1
                 && group == Group::Tool
                 && matches!(
@@ -150,13 +160,29 @@ impl<'a> Tree<'a> {
         {
             group = Group::Command;
         }
-        let command_children = group == Group::Command
-            || (group == Group::Module && name == "proteus-shell-tool-module");
+        // Determine the launcher's scope before regrouping the shell module:
+        // its own pages belong to its agent, its children are still commands.
+        let children = match group {
+            Group::Core => Scope::Core,
+            Group::Subagent => Scope::Subagent(pid),
+            Group::Command => Scope::Command,
+            Group::Module if name == "proteus-shell-tool-module" => Scope::Command,
+            _ => scope,
+        };
+        let agent_pid = match (group, scope) {
+            (Group::Subagent, _) => Some(pid),
+            (Group::Module, Scope::Subagent(owner)) => {
+                group = Group::Subagent;
+                Some(owner)
+            }
+            _ => None,
+        };
         let checkpoint = self.rows.len();
         let memory = self.read(&dir, "smaps_rollup").and_then(Self::rollup);
         if let Some((pss_kib, swap_kib)) = memory {
             self.rows.push(Row {
                 pid,
+                agent_pid,
                 name,
                 group,
                 pss_kib,
@@ -167,15 +193,8 @@ impl<'a> Tree<'a> {
         } else {
             self.partial = true;
         }
-        let inside_core = inside_core || group == Group::Core;
         for child in self.children(&dir) {
-            let result = self.visit(
-                child,
-                Some((pid, &dir)),
-                inside_core,
-                command_children,
-                depth + 1,
-            );
+            let result = self.visit(child, Some((pid, &dir)), children, depth + 1);
             self.partial |= result.is_none();
         }
         // Discard the whole branch if its link to Desktop no longer holds.
