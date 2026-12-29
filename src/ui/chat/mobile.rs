@@ -198,12 +198,12 @@ impl Backend for Chats {
         let (dir, _) = self.resolve(chat)?;
         let (mut page, offers) = match self.tools.history(chat, cursor)? {
             projection::Source::Loaded(page, offers) => (page, offers),
-            projection::Source::Archive(at, context) => {
+            projection::Source::Archive(at, context, summaries) => {
                 let page = self
                     .api
                     .mobile_archive_page(&dir, &at)
                     .map_err(|_| Error::Unavailable)?;
-                projection::archived(page, &at, cursor, &context)?
+                projection::archived(page, &at, cursor, &context, summaries)?
             }
         };
         self.tools.with_children(chat, cursor.watch, |links| {
@@ -304,7 +304,7 @@ impl Backend for Chats {
         if !updates.active() {
             return Ok(());
         }
-        let tools = self.tools.watch(&chat);
+        let tools = self.tools.watch_with_summaries(&chat, updates.summaries());
         projection::follow(&self.api, dir, item, updates, &tools, &self.quotas)
     }
 

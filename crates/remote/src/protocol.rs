@@ -52,6 +52,8 @@ pub(crate) enum Request {
     },
     Watch {
         chat: String,
+        #[serde(default)]
+        summaries: bool,
     },
     New {
         id: Uuid,
@@ -308,6 +310,7 @@ pub(crate) enum Reply<'a> {
         chats: Vec<Chat>,
         folders: bool,
         create_project: bool,
+        summaries: bool,
     },
     Folders(Folders),
     Options {

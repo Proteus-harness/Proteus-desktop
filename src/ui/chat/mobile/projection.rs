@@ -118,6 +118,7 @@ struct View {
     history: Option<AppTranscriptCursor>,
     epoch: Uuid,
     baseline: bool,
+    summaries: bool,
     tool_stats: Option<ToolCountsCache>,
     context: Arc<ContextProjection>,
     refresh_context: bool,
@@ -248,14 +249,15 @@ impl View {
         if cursor.before <= self.start() {
             let mut at = self.history.clone().ok_or(Error::Stale)?;
             at.before = cursor.before;
-            return Ok(Source::Archive(at, self.context.clone()));
+            return Ok(Source::Archive(at, self.context.clone(), self.summaries));
         }
         let entries = self.session.transcript.entries();
         let end = cursor.before - self.start();
         if end > entries.len() {
             return Err(Error::Stale);
         }
-        let (page, offers) = older_page(entries, end, cursor, false, &self.context)?;
+        let (page, offers) =
+            older_page(entries, end, cursor, false, &self.context, self.summaries)?;
         Ok(Source::Loaded(page, offers))
     }
 
@@ -364,8 +366,14 @@ impl View {
             }
             let mut bytes = remaining;
             let mut short = false;
-            let Some(mut msg) = message(entries, index, &self.context, &mut bytes, &mut short)
-            else {
+            let Some(mut msg) = message(
+                entries,
+                index,
+                &self.context,
+                self.summaries,
+                &mut bytes,
+                &mut short,
+            ) else {
                 first = index;
                 continue;
             };
@@ -403,6 +411,7 @@ impl View {
             &mut state.messages,
             Some(!session.running()),
             self.tool_stats.as_mut(),
+            self.summaries,
         );
         // A one-shot viewport has nothing to reuse. Only a subsequent
         // snapshot may admit measured tools; the slot array is still lazy.
@@ -427,7 +436,7 @@ pub(super) struct Read {
 }
 pub(super) enum Source {
     Loaded(HistoryPage, Vec<children::Offer>),
-    Archive(AppTranscriptCursor, Arc<ContextProjection>),
+    Archive(AppTranscriptCursor, Arc<ContextProjection>, bool),
 }
 
 pub(super) fn archived(
@@ -435,6 +444,7 @@ pub(super) fn archived(
     at: &AppTranscriptCursor,
     cursor: HistoryCursor,
     context: &ContextProjection,
+    summaries: bool,
 ) -> Result<(HistoryPage, Vec<children::Offer>), Error> {
     if !super::super::history::page_matches(at, &page)
         || at.before != cursor.before
@@ -445,7 +455,7 @@ pub(super) fn archived(
     let mut transcript = crate::transcript::Transcript::default();
     transcript.replace_snapshot(page.messages);
     let entries = transcript.entries();
-    older_page(entries, entries.len(), cursor, true, context)
+    older_page(entries, entries.len(), cursor, true, context, summaries)
 }
 
 // A continuation must never turn a projected tool name or hidden reasoning
@@ -477,6 +487,7 @@ fn older_page(
     cursor: HistoryCursor,
     archive: bool,
     context: &ContextProjection,
+    summaries: bool,
 ) -> Result<(HistoryPage, Vec<children::Offer>), Error> {
     if end == 0 || end > entries.len() || cursor.before < end {
         return Err(Error::Stale);
@@ -491,8 +502,15 @@ fn older_page(
         let chunk = tail(text, TEXT_BUDGET, &mut partial);
         let mut empty = 0;
         let mut omitted = false;
-        let mut msg =
-            message(entries, end - 1, context, &mut empty, &mut omitted).ok_or(Error::Stale)?;
+        let mut msg = message(
+            entries,
+            end - 1,
+            context,
+            summaries,
+            &mut empty,
+            &mut omitted,
+        )
+        .ok_or(Error::Stale)?;
         if archive {
             msg.id = format!("saved-{}", cursor.before - 1);
         }
@@ -510,7 +528,15 @@ fn older_page(
             vec![],
         ));
     }
-    let (page, offers) = row_page(entries, end, cursor.before, archive, Some(cursor), context);
+    let (page, offers) = row_page(
+        entries,
+        end,
+        cursor.before,
+        archive,
+        Some(cursor),
+        context,
+        summaries,
+    );
     Ok((
         HistoryPage {
             messages: page.messages,
@@ -524,6 +550,7 @@ fn older_page(
 pub(super) fn child_page(
     page: AppTranscriptPage,
     at: Option<&AppTranscriptCursor>,
+    summaries: bool,
 ) -> Result<(ChildPage, Vec<children::Offer>), Error> {
     let before = at.map_or(page.total, |at| at.before);
     if page.start.checked_add(page.messages.len()) != Some(before)
@@ -543,6 +570,7 @@ pub(super) fn child_page(
         true,
         None,
         &ContextProjection::default(),
+        summaries,
     ))
 }
 
@@ -553,6 +581,7 @@ fn row_page(
     archive: bool,
     cursor: Option<HistoryCursor>,
     context: &ContextProjection,
+    summaries: bool,
 ) -> (ChildPage, Vec<children::Offer>) {
     let mut remaining = TEXT_BUDGET;
     let mut clipped = false;
@@ -571,7 +600,8 @@ fn row_page(
         }
         let mut bytes = remaining;
         let mut short = false;
-        let Some(mut msg) = message(entries, index, context, &mut bytes, &mut short) else {
+        let Some(mut msg) = message(entries, index, context, summaries, &mut bytes, &mut short)
+        else {
             first = index;
             continue;
         };
@@ -600,7 +630,7 @@ fn row_page(
     }
     messages.reverse();
     indices.reverse();
-    project_details(entries, &indices, &mut messages, None, None);
+    project_details(entries, &indices, &mut messages, None, None, summaries);
     if archive {
         let base = before - end;
         for (&index, msg) in indices.iter().zip(&mut messages) {
@@ -727,6 +757,7 @@ fn project_details(
     messages: &mut [Message],
     complete: Option<bool>,
     mut stats: Option<&mut ToolCountsCache>,
+    summaries: bool,
 ) {
     use crate::tool_display::CODE_MODE;
     use crate::transcript::{ToolGroup, subagent::ProgressRows, tool_chain_key, tool_group_with};
@@ -746,7 +777,7 @@ fn project_details(
                 })
         });
         if let Some(end) = turn_end(entries, ix + 1, complete, |index, row| {
-            row.role == LocalRole::Reasoning
+            (row.role == LocalRole::Reasoning && !shows_summary(row, summaries))
                 || compact_receipt(entries, index)
                 || progress.hides(entries, row)
         }) {
@@ -756,7 +787,7 @@ fn project_details(
         if entry.role == LocalRole::User {
             calls.clear();
         }
-        if !entry.is_call() {
+        if !entry.is_call() && entry.role != LocalRole::Reasoning {
             continue;
         }
         if ix >= end {
@@ -775,7 +806,7 @@ fn project_details(
         let Some(tool) = entry.tool.as_ref().filter(|_| message.tool_name.is_some()) else {
             // Standalone lifecycle cards have no tool payload. They still
             // belong to the run, but must never acquire a detail capability.
-            if entry.subagent.is_some() {
+            if entry.subagent.is_some() || entry.role == LocalRole::Reasoning {
                 message.tool_layout = chain.as_ref().map(|id| proteus_remote::ToolLayout {
                     chain: Some(id.clone()),
                     ..Default::default()
@@ -810,14 +841,26 @@ fn tail<'a>(value: &'a str, remaining: usize, truncated: &mut bool) -> &'a str {
     &value[value.ceil_char_boundary(start)..]
 }
 
+// Only Core's public display channel. No provider payloads, tool details,
+// image fallback or continuation capability for this role.
+fn shows_summary(row: &Entry, negotiated: bool) -> bool {
+    negotiated
+        && row.tool.is_none()
+        && row.subagent.is_none()
+        && !row.display_text().trim_start().is_empty()
+}
+
 fn message(
     entries: &[Entry],
     index: usize,
     context: &ContextProjection,
+    summaries: bool,
     remaining: &mut usize,
     truncated: &mut bool,
 ) -> Option<Message> {
-    if entries[index].role == LocalRole::Reasoning || compact_receipt(entries, index) {
+    if (entries[index].role == LocalRole::Reasoning && !shows_summary(&entries[index], summaries))
+        || compact_receipt(entries, index)
+    {
         return None;
     }
     let entry = &entries[index];
@@ -843,7 +886,7 @@ fn message(
             LocalRole::User => Role::User,
             LocalRole::Assistant => Role::Assistant,
             LocalRole::System => Role::System,
-            LocalRole::Reasoning => return None,
+            LocalRole::Reasoning => Role::Reasoning,
         };
         let text = if entry.text.is_empty() && !entry.images.is_empty() {
             Cow::Owned(format!("Изображения · {}", entry.images.len()))
@@ -983,6 +1026,7 @@ pub(super) fn follow(
         history: None,
         epoch: Uuid::new_v4(),
         baseline: false,
+        summaries: updates.summaries(),
         tool_stats: None,
         context: Arc::default(),
         refresh_context: false,
@@ -1193,6 +1237,7 @@ mod tests {
             history: None,
             epoch: Uuid::new_v4(),
             baseline: false,
+            summaries: false,
             tool_stats: None,
             context: Arc::default(),
             refresh_context: false,
@@ -1601,7 +1646,7 @@ mod tests {
                 base: None,
                 messages: vec![message(role)],
             };
-            archived(page, &at, cursor, &context)
+            archived(page, &at, cursor, &context, false)
         };
         let (page, _) = read("assistant", None).unwrap();
         let m = &page.messages[0];
@@ -1668,7 +1713,7 @@ mod tests {
             226
         );
         assert!(!serde_json::to_string(&rows).unwrap().contains("secret"));
-        let Source::Archive(at, context) = v.previous(cursor).unwrap() else {
+        let Source::Archive(at, context, summaries) = v.previous(cursor).unwrap() else {
             panic!()
         };
         assert_eq!(at.before, 3);
@@ -1686,12 +1731,16 @@ mod tests {
             base: None,
             messages: vec![msg("user"), msg("reasoning"), msg("assistant")],
         };
-        let (older, _) = archived(page.clone(), &at, cursor, &context).unwrap();
+        let (older, _) = archived(page.clone(), &at, cursor, &context, summaries).unwrap();
         assert_eq!(older.messages.len(), 2);
         assert!(older.older.is_none());
+        let (all, _) = archived(page.clone(), &at, cursor, &context, true).unwrap();
+        assert_eq!(all.messages.len(), 3);
+        assert!(matches!(all.messages[1].role, Role::Reasoning));
+        assert_eq!(all.messages[1].id, "saved-1");
         let mut stale = page;
         stale.revision = "changed".into();
-        assert!(archived(stale, &at, cursor, &context).is_err());
+        assert!(archived(stale, &at, cursor, &context, summaries).is_err());
         v.epoch = Uuid::new_v4();
         assert!(v.previous(cursor).is_err());
     }
@@ -1781,7 +1830,7 @@ mod tests {
             base: None,
             messages: serde_json::from_value(json!(rows)).unwrap(),
         };
-        let (_, offers) = archived(saved, &at, cursor, &v.context).unwrap();
+        let (_, offers) = archived(saved, &at, cursor, &v.context, v.summaries).unwrap();
         assert_eq!(offers.len(), 1);
     }
 
@@ -2059,6 +2108,7 @@ mod tests {
             true,
             None,
             &v.context,
+            v.summaries,
         );
         assert_eq!(older.messages.len(), 3);
         assert_eq!(offers.len(), 1);
@@ -2076,6 +2126,67 @@ mod tests {
         assert!(single.messages[0].child.is_some());
         assert!(single.messages[0].tool_layout.is_none());
         assert!(single.messages[0].turn.is_some());
+    }
+
+    #[test]
+    fn summaries_are_opt_in_and_keep_editor_and_tools_in_one_run() {
+        use serde_json::json;
+        let rows = json!([
+            {"role":"reasoning","text":"**Checking**","streaming":false,"images":[]},
+            {"role":"system","text":"private","streaming":false,"images":[],
+             "subagent":{"child_thread_id":"private","role":"editor","status":"running","tools":[]}},
+            {"role":"reasoning","text":"Review","streaming":true,"images":[]},
+            {"role":"system","text":"private","streaming":false,"images":[],
+             "tool":{"name":"shell","call_id":"private","status":"done","args":{},"metadata":null}},
+            {"role":"assistant","text":"OK","streaming":false,"images":[]}
+        ]);
+        let mut v = view();
+        v.session
+            .transcript
+            .replace_snapshot(serde_json::from_value(rows.clone()).unwrap());
+        assert_eq!(v.state().messages.len(), 3);
+        v.summaries = true;
+        let registry = super::super::details::Registry::default();
+        let watch = registry.watch_with_summaries("test", true);
+        let state = v.snapshot(Some(&watch));
+        let messages = &state.messages;
+        assert_eq!(messages.len(), 5);
+        assert!(matches!(messages[0].role, Role::Reasoning));
+        assert_eq!(messages[0].text, "**Checking**");
+        assert!(messages[2].streaming);
+        assert!(
+            messages[..4]
+                .iter()
+                .all(|m| m.tool_layout.as_ref().unwrap().chain.as_ref() == Some(&messages[1].id))
+        );
+        assert!(
+            messages[..3]
+                .iter()
+                .all(|m| m.tool_layout.as_ref().unwrap().watch.is_none()
+                    && m.prefix.is_none()
+                    && m.turn.is_none())
+        );
+        assert!(messages[4].tool_layout.is_none());
+        assert!(!serde_json::to_string(&state).unwrap().contains("private"));
+        let page = AppTranscriptPage {
+            revision: "r".into(),
+            start: 0,
+            total: 5,
+            base: None,
+            messages: serde_json::from_value(rows).unwrap(),
+        };
+        let (child, _) = child_page(page.clone(), None, true).unwrap();
+        assert_eq!(child.messages.len(), 5);
+        assert_eq!(
+            child.messages[0]
+                .tool_layout
+                .as_ref()
+                .unwrap()
+                .chain
+                .as_deref(),
+            Some("saved-1")
+        );
+        assert_eq!(child_page(page, None, false).unwrap().0.messages.len(), 3);
     }
 
     #[test]
@@ -2117,6 +2228,7 @@ mod tests {
             &mut clipped.messages[2..],
             Some(!v.session.running()),
             v.tool_stats.as_mut(),
+            v.summaries,
         );
         assert!(
             clipped.messages[2]

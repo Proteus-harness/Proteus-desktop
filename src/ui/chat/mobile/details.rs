@@ -28,7 +28,12 @@ pub(super) struct Watch<'a> {
 }
 
 impl Registry {
+    #[cfg(test)]
     pub(super) fn watch(&self, chat: &str) -> Watch<'_> {
+        self.watch_with_summaries(chat, false)
+    }
+
+    pub(super) fn watch_with_summaries(&self, chat: &str, summaries: bool) -> Watch<'_> {
         let id = Uuid::new_v4();
         let (history, requests) = async_channel::bounded(1);
         self.0.lock().unwrap().insert(
@@ -36,7 +41,7 @@ impl Registry {
             Window {
                 chat: chat.to_owned(),
                 rows: HashMap::new(),
-                children: Default::default(),
+                children: super::children::Links::new(summaries),
                 history,
             },
         );

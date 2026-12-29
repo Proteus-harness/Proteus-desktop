@@ -12,7 +12,10 @@ use uuid::Uuid;
 const MAX_LINKS: usize = 512;
 
 #[derive(Default)]
-pub(super) struct Links(VecDeque<Binding>);
+pub(super) struct Links {
+    bindings: VecDeque<Binding>,
+    summaries: bool,
+}
 
 struct Binding {
     id: Uuid,
@@ -81,13 +84,20 @@ pub(super) fn offers(entries: &[Entry], indices: &[usize], messages: &[Message])
 }
 
 impl Links {
+    pub(super) fn new(summaries: bool) -> Self {
+        Self {
+            summaries,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn expose(&mut self, watch: Uuid, offers: Vec<Offer>, messages: &mut [Message]) {
         for offer in offers {
             let mut binding = self
-                .0
+                .bindings
                 .iter()
                 .position(|b| b.session == offer.session)
-                .and_then(|i| self.0.remove(i))
+                .and_then(|i| self.bindings.remove(i))
                 .unwrap_or_else(|| Binding {
                     id: Uuid::new_v4(),
                     session: offer.session,
@@ -103,13 +113,16 @@ impl Links {
                 id: binding.id,
                 title: offer.title,
             });
-            self.0.push_front(binding);
-            self.0.truncate(MAX_LINKS);
+            self.bindings.push_front(binding);
+            self.bindings.truncate(MAX_LINKS);
         }
     }
 
     fn binding(&mut self, id: Uuid) -> Result<&mut Binding, Error> {
-        self.0.iter_mut().find(|b| b.id == id).ok_or(Error::Stale)
+        self.bindings
+            .iter_mut()
+            .find(|b| b.id == id)
+            .ok_or(Error::Stale)
     }
 }
 
@@ -122,7 +135,8 @@ impl Chats {
         before: Option<usize>,
     ) -> Result<ChildPage, Error> {
         self.resolve(chat)?;
-        let (dir, cursor) = self.tools.with_children(chat, watch, |links| {
+        let (dir, cursor, summaries) = self.tools.with_children(chat, watch, |links| {
+            let summaries = links.summaries;
             let binding = links.binding(id)?;
             let cursor = match before {
                 None => None,
@@ -135,7 +149,7 @@ impl Chats {
                         .clone(),
                 ),
             };
-            Ok((binding.session.session_dir.clone(), cursor))
+            Ok((binding.session.session_dir.clone(), cursor, summaries))
         })?;
         // The RPC worker holds no registry lock across a Core read. No resume,
         // runtime subscription, pending prompts or writer for the child.
@@ -145,7 +159,7 @@ impl Chats {
         }
         .map_err(|_| Error::Unavailable)?;
         let revision = page.revision.clone();
-        let (mut page, offers) = projection::child_page(page, cursor.as_ref())?;
+        let (mut page, offers) = projection::child_page(page, cursor.as_ref(), summaries)?;
         self.tools.with_children(chat, watch, |links| {
             let binding = links.binding(id)?;
             if cursor.is_some() && binding.older != cursor {

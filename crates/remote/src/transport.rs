@@ -191,7 +191,9 @@ impl Host {
             Vec::new()
         };
         match header.request {
-            Request::Watch { chat } if valid_id(&chat) => self.watch(chat, send, permit).await,
+            Request::Watch { chat, summaries } if valid_id(&chat) => {
+                self.watch(chat, send, permit, summaries).await
+            }
             Request::Forget {} => {
                 let access = self.access.clone();
                 let slot = self
@@ -213,6 +215,7 @@ impl Host {
                         chats: backend.list()?,
                         folders: backend.supports_folders(),
                         create_project: backend.supports_create_project(),
+                        summaries: true,
                     })
                 })
                 .await
@@ -354,6 +357,7 @@ impl Host {
         chat: String,
         send: &mut SendStream,
         mut permit: Permit,
+        summaries: bool,
     ) -> Result<(), Error> {
         let slot = self
             .watchers
@@ -362,6 +366,7 @@ impl Host {
             .map_err(|_| Error::Busy)?;
         let (tx, mut rx) = watch::channel(None);
         let updates = Updates {
+            summaries,
             tx: tx.clone(),
             permit: permit.clone(),
         };

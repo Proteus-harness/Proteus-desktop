@@ -71,11 +71,18 @@ pub trait Backend: Send + Sync + 'static {
 
 /// One latest state per viewer. A slow mobile link never owns a token backlog.
 pub struct Updates {
+    summaries: bool,
     tx: watch::Sender<Option<Result<Arc<State>, Error>>>,
     permit: Permit,
 }
 
 impl Updates {
+    /// Old clients reject unknown transcript roles. All pages of a watch
+    /// must use the same projection as its initial snapshot.
+    pub fn summaries(&self) -> bool {
+        self.summaries
+    }
+
     pub fn active(&self) -> bool {
         !self.tx.is_closed() && self.permit.check().is_ok()
     }

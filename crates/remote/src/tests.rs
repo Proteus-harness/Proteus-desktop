@@ -649,6 +649,7 @@ async fn only_the_paired_key_can_watch_mutate_and_reconnect_until_revoked() {
     assert_eq!(rpc(&stranger, pair).await["code"], "expired");
     assert_eq!(rpc(&stranger, list.clone()).await["code"], "unauthorized");
     let listed = rpc(&peer, list.clone()).await;
+    assert_eq!(listed["summaries"], true);
     let chat = &listed["chats"][0];
     assert_eq!(chat["id"], CHAT);
     assert_eq!(chat["project"], json!(Uuid::from_u128(42)));

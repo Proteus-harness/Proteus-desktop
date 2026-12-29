@@ -252,6 +252,8 @@ pub struct ToolLayout {
 pub enum Role {
     User,
     Assistant,
+    /// Provider-visible summary, only on watches that negotiated this role.
+    Reasoning,
     Tool,
     System,
 }
