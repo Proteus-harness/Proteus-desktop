@@ -144,13 +144,39 @@ impl Chat {
         config
     }
 
+    /// A tunnel can come up after Core. A successful turn or explicitly
+    /// opening session settings can recover an incomplete catalog without
+    /// reloading the profile, clearing the picker, or replaying a command.
+    pub(in crate::ui) fn retry_model_catalog(chat: &Entity<Self>, cx: &mut App) {
+        let state = chat.read(cx);
+        if state.supports_core()
+            && state.catalog_read != Some(state.config_generation)
+            && state.session.config.as_ref().is_some_and(|config| {
+                config
+                    .model_catalog_error
+                    .as_deref()
+                    .is_some_and(|e| !e.trim().is_empty())
+            })
+        {
+            chat.update(cx, |chat, cx| chat.refresh_full_config(cx));
+        }
+    }
+
     fn refresh_full_config(&mut self, cx: &mut Context<Self>) {
         let generation = self.config_generation;
+        if self.catalog_read == Some(generation) {
+            return;
+        }
+        self.catalog_read = Some(generation);
         let dir = self.session.dir().to_path_buf();
         self.call_result(
             cx,
             move |api| api.config(&dir),
             move |this, result, cx| {
+                if this.catalog_read != Some(generation) {
+                    return;
+                }
+                this.catalog_read = None;
                 if this.config_generation != generation {
                     return;
                 }
@@ -667,7 +693,14 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> Arc<ConfigSummary> {
         self.config_generation = self.config_generation.wrapping_add(1);
-        if let Some(error) = &config.model_catalog_error {
+        if let Some(error) = &config.model_catalog_error
+            && self
+                .session
+                .config
+                .as_ref()
+                .and_then(|c| c.model_catalog_error.as_ref())
+                != Some(error)
+        {
             self.show_notice(format!("Не удалось загрузить каталог моделей: {error}"), cx);
         }
         let prior_path = self
@@ -684,4 +717,101 @@ impl Chat {
         cx.emit(ChatEvent::state_changed());
         config
     }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn catalog_recovery_is_single_flight_and_a_late_read_cannot_undo_a_switch() {
+    use super::Session;
+    use crate::api::Api;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        rc::Rc,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = Api::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "fixture",
+    );
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+    });
+    let window = app.add_empty_window();
+    let view = window.update(|w, cx| {
+        cx.new(|cx| {
+            let mut chat = Chat::base(
+                None,
+                WeakEntity::new_invalid(),
+                Session::new("child".into()),
+                Rc::new(|_, _, _| None),
+                w,
+                cx,
+            );
+            chat.api = Some(api);
+            chat
+        })
+    });
+    let serve = std::thread::spawn(move || {
+        for epoch in [17, 18] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(&socket).lines();
+            assert!(
+                request
+                    .next()
+                    .unwrap()
+                    .unwrap()
+                    .starts_with("GET /config?session_dir=child ")
+            );
+            assert!(request.any(|line| line.unwrap().is_empty()));
+            let body = serde_json::to_string(&ConfigSummary {
+                module_epoch: epoch,
+                ..Default::default()
+            })
+            .unwrap();
+            write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    for switched in [false, true] {
+        window.update(|_, cx| {
+            view.update(cx, |chat, cx| {
+                chat.apply_config(
+                    ConfigSummary {
+                        model_catalog_error: Some("offline".into()),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            });
+            Chat::retry_model_catalog(&view, cx);
+            Chat::retry_model_catalog(&view, cx);
+            assert_eq!(
+                view.read(cx).catalog_read,
+                Some(view.read(cx).config_generation)
+            );
+            if switched {
+                view.update(cx, |chat, cx| {
+                    chat.apply_config(
+                        ConfigSummary {
+                            module_epoch: 42,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                });
+            }
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            Chat::retry_model_catalog(&view, cx);
+            let chat = view.read(cx);
+            assert!(chat.catalog_read.is_none());
+            let config = chat.session.config.as_ref().unwrap();
+            assert_eq!(config.module_epoch, if switched { 42 } else { 17 });
+            assert!(config.model_catalog_error.is_none());
+        });
+    }
+    serve.join().unwrap();
 }

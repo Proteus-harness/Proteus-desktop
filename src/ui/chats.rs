@@ -848,6 +848,7 @@ impl Workspace {
                 return;
             }
             ChatEvent::RunSettled => {
+                Chat::retry_model_catalog(chat, cx);
                 // A streaming tab skipped by trim stays in the older prefix.
                 // Retry at the next paint, never on individual text deltas.
                 self.parked_replies.request_trim();

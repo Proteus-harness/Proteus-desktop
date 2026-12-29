@@ -230,6 +230,7 @@ pub(super) struct Chat {
     pub session: Session,
     /// Invalidates a delayed catalog when another config snapshot was applied.
     config_generation: u64,
+    catalog_read: Option<u64>,
     context_requests: context_requests::ContextRequests,
     projection_requests: context_requests::ContextRequests,
     projection_supported: bool,
@@ -530,6 +531,7 @@ impl Chat {
             readonly: None,
             session,
             config_generation: 0,
+            catalog_read: None,
             context_requests: context_requests::ContextRequests::default(),
             projection_requests: Default::default(),
             projection_supported: false,
