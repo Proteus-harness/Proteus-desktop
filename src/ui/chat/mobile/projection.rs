@@ -342,12 +342,19 @@ impl View {
             }
         }
         let entries = session.transcript.entries();
+        let mut progress = crate::transcript::subagent::ProgressRows::default();
         let mut first = entries.len();
         let mut indices = Vec::new();
         for (index, row) in entries.iter().enumerate().rev() {
             if state.messages.len() >= ROWS || remaining == 0 {
                 state.truncated = true;
                 break;
+            }
+            // Match the desktop transcript: only the typed child card is visible
+            // when it represents a task receipt. Advance raw history as usual.
+            if progress.hides(entries, row) {
+                first = index;
+                continue;
             }
             if !state.messages.is_empty() && oversized_plain_row(row, remaining) {
                 // The cursor will revisit this row. Do not allocate a suffix
@@ -552,8 +559,13 @@ fn row_page(
     let mut messages = Vec::new();
     let mut indices = Vec::new();
     let mut first = end;
+    let mut progress = crate::transcript::subagent::ProgressRows::default();
     for index in (end.saturating_sub(ROWS)..end).rev() {
         let row = &entries[index];
+        if progress.hides(entries, row) {
+            first = index;
+            continue;
+        }
         if !messages.is_empty() && oversized_plain_row(row, remaining) {
             break;
         }
@@ -717,11 +729,12 @@ fn project_details(
     mut stats: Option<&mut ToolCountsCache>,
 ) {
     use crate::tool_display::CODE_MODE;
-    use crate::transcript::{ToolGroup, tool_chain_key, tool_group};
+    use crate::transcript::{ToolGroup, subagent::ProgressRows, tool_chain_key, tool_group_with};
     use std::collections::HashMap;
     let mut calls = HashMap::new();
     let mut end = 0;
     let mut chain = None;
+    let mut progress = ProgressRows::default();
     for (&ix, message) in indices.iter().zip(messages) {
         // Queue rows have no index. At an archive edge, only recorded metrics
         // (possibly on a hidden receipt) can confirm the end of the turn.
@@ -733,7 +746,9 @@ fn project_details(
                 })
         });
         if let Some(end) = turn_end(entries, ix + 1, complete, |index, row| {
-            row.role == LocalRole::Reasoning || compact_receipt(entries, index)
+            row.role == LocalRole::Reasoning
+                || compact_receipt(entries, index)
+                || progress.hides(entries, row)
         }) {
             message.timestamp_ms = end.time;
             message.turn = Some(turn_info(&end));
@@ -741,18 +756,33 @@ fn project_details(
         if entry.role == LocalRole::User {
             calls.clear();
         }
-        let Some(tool) = entry.tool.as_ref().filter(|_| message.tool_name.is_some()) else {
+        if !entry.is_call() {
             continue;
-        };
+        }
         if ix >= end {
-            chain = match tool_group(entries, ix) {
+            chain = match tool_group_with(entries, ix, &mut progress) {
                 Some(ToolGroup::Folded(rows)) => {
                     end = rows.end;
                     Some(format!("row-{}", tool_chain_key(entries, &rows)))
                 }
-                _ => None,
+                Some(ToolGroup::Unfolded(rows)) => {
+                    end = rows.end;
+                    None
+                }
+                None => None,
             };
         }
+        let Some(tool) = entry.tool.as_ref().filter(|_| message.tool_name.is_some()) else {
+            // Standalone lifecycle cards have no tool payload. They still
+            // belong to the run, but must never acquire a detail capability.
+            if entry.subagent.is_some() {
+                message.tool_layout = chain.as_ref().map(|id| proteus_remote::ToolLayout {
+                    chain: Some(id.clone()),
+                    ..Default::default()
+                });
+            }
+            continue;
+        };
         let parent = tool
             .parent_call_id
             .as_deref()
@@ -839,7 +869,13 @@ fn message(
         child: None,
         timestamp_ms: entry.time,
         tool_name: tool.map(|t| t.name.clone()),
-        tool_status: tool.map(|t| lifecycle.unwrap_or(&t.status).to_owned()),
+        tool_status: tool
+            .map(|t| lifecycle.unwrap_or(&t.status).to_owned())
+            .or_else(|| {
+                lifecycle
+                    .filter(|s| visible.len() == text.len() && s.len() <= 256)
+                    .map(str::to_owned)
+            }),
         tool_layout: None,
         turn: None,
     })
@@ -1975,6 +2011,71 @@ mod tests {
         assert!(registry.read("other", token, &first.id).is_err());
         drop(live);
         assert!(registry.read("one", token, &first.id).is_err());
+    }
+
+    #[test]
+    fn mobile_chain_keeps_one_child_card_and_never_exposes_its_duplicate_call() {
+        use serde_json::json;
+        let session = json!({"session_id":Uuid::new_v4(),"session_dir":"/private/child"});
+        let card = json!({"role":"system","streaming":false,"text":"private","images":[],
+            "subagent":{"child_thread_id":"private-thread","role":"explore","status":"failed",
+             "session":session,"description":"private","tools":[]}});
+        let call = |id: &str, metadata| {
+            json!({"role":"system","streaming":false,"text":"private","images":[],
+            "tool":{"name":"exec_command","call_id":id,"args":{},"status":"done","metadata":metadata}})
+        };
+        let mut alias = call(
+            "private-alias",
+            json!({"tool":"spawn_agent","child_thread_id":"private-thread","subagent_session":session}),
+        );
+        alias["tool"]["name"] = json!("spawn_agent");
+        let mut v = view();
+        let registry = super::super::details::Registry::default();
+        let watch = registry.watch("test");
+        v.session.transcript.replace_snapshot(
+            serde_json::from_value(json!([
+                call("one", json!({})),
+                alias,
+                card,
+                call("two", json!({}))
+            ]))
+            .unwrap(),
+        );
+        let state = v.snapshot(Some(&watch));
+        let rows = &state.messages;
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|m| m.tool_layout.as_ref().unwrap().chain.as_ref() == Some(&rows[0].id))
+        );
+        assert_eq!(rows[1].tool_status.as_deref(), Some("failed"));
+        assert!(rows[1].child.is_some());
+        assert!(rows[1].tool_layout.as_ref().unwrap().watch.is_none());
+        assert!(!serde_json::to_string(&state).unwrap().contains("private"));
+        let (older, offers) = row_page(
+            v.session.transcript.entries(),
+            4,
+            14,
+            true,
+            None,
+            &v.context,
+        );
+        assert_eq!(older.messages.len(), 3);
+        assert_eq!(offers.len(), 1);
+        assert!(
+            older
+                .messages
+                .iter()
+                .all(|m| m.tool_layout.as_ref().unwrap().chain.as_deref() == Some("saved-10"))
+        );
+        v.session
+            .transcript
+            .replace_snapshot(serde_json::from_value(json!([card, alias])).unwrap());
+        let single = v.snapshot(Some(&watch));
+        assert_eq!(single.messages.len(), 1);
+        assert!(single.messages[0].child.is_some());
+        assert!(single.messages[0].tool_layout.is_none());
+        assert!(single.messages[0].turn.is_some());
     }
 
     #[test]
