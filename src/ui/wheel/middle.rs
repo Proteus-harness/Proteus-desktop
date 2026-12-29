@@ -186,34 +186,41 @@ pub(in crate::ui) fn indicator(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let radius = prefs::scaled(14.).to_pixels(window.rem_size());
+    // Use one snapped origin for the dot and both strokes. In particular,
+    // never lay out the lower half on a font baseline of its own.
+    let radius = window.pixel_snap(prefs::scaled(14.).to_pixels(window.rem_size()));
     let color = cx.theme().foreground;
-    // Leave the origin fixed: only the two directional marks change. The
-    // transparent marker never competes with the scroll surface for input.
-    let mark = |icon, offset: f32| {
-        let side = prefs::scaled(18.).to_pixels(window.rem_size());
-        div()
-            .absolute()
-            .left(radius - side / 2.)
-            .top(radius * offset - side / 2.)
-            .child(Icon::new(icon).with_size(side).text_color(color))
-    };
-    div()
-        .absolute()
-        .left(origin.x - viewport.x - radius)
-        .top(origin.y - viewport.y - radius)
-        .size(radius * 2.)
-        .child(
-            div()
-                .absolute()
-                .left(radius * 0.8)
-                .top(radius * 0.8)
-                .size(radius * 0.4)
-                .rounded_full()
-                .bg(color),
-        )
-        .children((arrow != Arrow::Down).then(|| mark(IconName::ChevronUp, 0.35)))
-        .children((arrow != Arrow::Up).then(|| mark(IconName::ChevronDown, 1.65)))
+    let center = window.pixel_snap_point(origin);
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let unit = radius / 14.;
+            let dot = unit * 3.;
+            window.paint_quad(
+                fill(
+                    Bounds::new(center - point(dot, dot), size(dot * 2., dot * 2.)),
+                    color,
+                )
+                .corner_radii(dot),
+            );
+            let mut strokes = PathBuilder::stroke(unit * 2.);
+            for (direction, sign) in [(Arrow::Up, -1.), (Arrow::Down, 1.)] {
+                if arrow == Arrow::Both || arrow == direction {
+                    let side = center.y + unit * (sign * 6.);
+                    strokes.move_to(point(center.x - unit * 5., side));
+                    strokes.line_to(point(center.x, center.y + unit * (sign * 11.)));
+                    strokes.line_to(point(center.x + unit * 5., side));
+                }
+            }
+            if let Ok(path) = strokes.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .left(center.x - viewport.x - radius)
+    .top(center.y - viewport.y - radius)
+    .size(radius * 2.)
 }
 
 /// Global capture during an active hold, including release outside the list.
