@@ -386,6 +386,35 @@ fn paused_reader_keeps_streamed_text_events_and_can_jump_to_the_latest_tail() {
         assert_eq!(chat.row_of(first.key), Some(60));
         assert!(!chat.fresh_rows.is_fresh(first.key));
     });
+
+    // A tab parked while following the tail still has valid (old) bounds.
+    // Its list stays quiet, even across repeated layout changes in sibling
+    // tabs. Every delta must still reach observers, including corrections.
+    settle(visual);
+    let before = events.borrow().len();
+    chat.update(visual, |chat, cx| chat.set_tab_visible(false, cx));
+    let mut expected = String::from("Сразу");
+    for i in 0..100 {
+        if i == 50 {
+            chat.update(visual, |chat, cx| chat.set_tab_visible(false, cx));
+            expected.truncate("Сразу".len());
+        }
+        assert!(!send(visual, 9 + i, 160, expected.len(), " ещё"));
+        assert!(!list_changed.get());
+        expected.push_str(" ещё");
+    }
+    assert_eq!(events.borrow().len(), before + 100);
+    chat.read_with(visual, |chat, _| {
+        let entries = chat.session.transcript.entries();
+        assert_eq!(&*entries[60].text, expected);
+    });
+    chat.update(visual, |chat, cx| chat.set_tab_visible(true, cx));
+    assert!(list_changed.replace(false));
+    chat.update(visual, |chat, cx| chat.set_tab_visible(true, cx));
+    assert!(!list_changed.get());
+    settle(visual);
+    assert!(!send(visual, 109, 160, expected.len(), "!"));
+    assert!(list_changed.get());
 }
 
 #[::core::prelude::v1::test]

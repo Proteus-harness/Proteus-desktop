@@ -43,13 +43,14 @@ impl Workspace {
             },
         ));
         self.settings = Some(view);
-        self.release_hidden_chat_activities(&self.layout, cx);
+        self.sync_chat_visibility(&self.layout, cx);
         cx.notify();
     }
 
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
             self.settings_subscription = None;
+            self.sync_chat_visibility(&self.layout, cx);
             cx.notify();
         }
     }

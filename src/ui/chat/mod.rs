@@ -241,6 +241,7 @@ pub(super) struct Chat {
     queue_busy: bool,
     sent_images: SentImages,
     replies: Replies,
+    stream_paint: pump::StreamPaint,
     row_positions: HashMap<u64, usize>,
     expanded: HashSet<u64>,
     /// Individual result/argument blocks the user asked to see in full.
@@ -538,6 +539,7 @@ impl Chat {
             queue_busy: false,
             sent_images: SentImages::default(),
             replies: Replies::default(),
+            stream_paint: pump::StreamPaint::Visible,
             row_positions,
             expanded: HashSet::new(),
             full_blocks: HashMap::new(),

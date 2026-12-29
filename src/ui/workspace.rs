@@ -235,12 +235,12 @@ impl Workspace {
 
     /// Hidden tabs and the chat area covered by Settings keep no composer
     /// contribution views or chat-owned extension processes.
-    pub(super) fn release_hidden_chat_activities(&self, layout: &TabLayout, cx: &mut App) {
+    /// Keep every visible split pane live, not just the focused composer.
+    pub(super) fn sync_chat_visibility(&self, layout: &TabLayout, cx: &mut App) {
         for (id, chat) in &self.chats {
-            if self.settings.is_some() || !layout.is_visible(id) {
-                chat.view
-                    .update(cx, |chat, cx| chat.release_hidden_activities(cx));
-            }
+            let visible = self.settings.is_none() && layout.is_visible(id);
+            chat.view
+                .update(cx, |chat, cx| chat.set_tab_visible(visible, cx));
         }
     }
 

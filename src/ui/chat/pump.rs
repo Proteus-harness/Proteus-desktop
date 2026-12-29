@@ -16,6 +16,15 @@ use crate::transcript::Change;
 #[path = "pump/tests.rs"]
 mod tests;
 
+/// A parked tab still has its last viewport and can still be following the
+/// tail. Neither is proof that its Markdown surface is currently on screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StreamPaint {
+    Visible,
+    Parked,
+    ParkedWithEdits,
+}
+
 #[derive(Clone, Copy)]
 enum RowUpdate {
     AssistantDelta,
@@ -52,6 +61,21 @@ pub(super) fn start(events: async_channel::Receiver<PumpItem>, cx: &mut Context<
 }
 
 impl Chat {
+    pub(in crate::ui) fn set_tab_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !visible {
+            if self.stream_paint == StreamPaint::Visible {
+                self.stream_paint = StreamPaint::Parked;
+            }
+            self.release_hidden_activities(cx);
+        } else if std::mem::replace(&mut self.stream_paint, StreamPaint::Visible)
+            == StreamPaint::ParkedWithEdits
+        {
+            // The list already knows which measurements expired. Re-enter it
+            // once; Replies::part will sync only the sources actually drawn.
+            self.scroller.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     /// Partition only the already-ready batch; no timer delays incoming text.
     /// Return whether the chat itself needs a notification. The list can
     /// redraw a streaming reply independently of the composer and footer.
@@ -81,7 +105,11 @@ impl Chat {
                         && !self.history.request_pending()
                     {
                         row_only = true;
-                        if self.scroller.read(cx).defer_hidden_tail(row) {
+                        let parked = self.stream_paint != StreamPaint::Visible;
+                        if self.scroller.read(cx).defer_hidden_tail(row, parked) {
+                            if parked {
+                                self.stream_paint = StreamPaint::ParkedWithEdits;
+                            }
                             continue;
                         }
                         // The renderer can keep an accepted prefix until the

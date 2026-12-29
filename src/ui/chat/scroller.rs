@@ -861,19 +861,27 @@ impl ChatScroller {
     }
 
     /// The native list must build an unmeasured row again before showing it.
-    /// Invalidate the tail without requesting a new frame for a paused reader.
-    /// A partial layout, disclosure, seek or scrollbar drag uses the normal path.
-    pub(super) fn defer_hidden_tail(&self, row: usize) -> bool {
-        if self.following
-            || self.dirty
-            || self.archived
-            || self.hold.is_some()
-            || self.list.is_scrollbar_dragging()
-            || row + 1 != self.row_count()
-        {
+    /// Parked tabs have no visible rows. A visible paused reader needs a
+    /// stronger proof: the tail must be outside the measured overdraw too.
+    pub(super) fn defer_hidden_tail(&self, row: usize, parked: bool) -> bool {
+        if self.archived || row + 1 != self.row_count() || self.list.is_scrollbar_dragging() {
             return false;
         }
-        let covered = self.list.with_item_bounds(|start, viewport, bounds| {
+        if !parked && !self.tail_below_overdraw(row) {
+            return false;
+        }
+        self.scrollbar.invalidate(row..row + 1);
+        if self.list.bounds_for_item(row).is_some() {
+            self.list.remeasure_items(row..row + 1);
+        }
+        true
+    }
+
+    fn tail_below_overdraw(&self, row: usize) -> bool {
+        if self.following || self.dirty || self.hold.is_some() {
+            return false;
+        }
+        self.list.with_item_bounds(|start, viewport, bounds| {
             if viewport.size.height <= EDGE * 2. {
                 return false;
             }
@@ -889,15 +897,7 @@ impl ChatScroller {
                 }
             }
             false
-        });
-        if !covered {
-            return false;
-        }
-        self.scrollbar.invalidate(row..row + 1);
-        if self.list.bounds_for_item(row).is_some() {
-            self.list.remeasure_items(row..row + 1);
-        }
-        true
+        })
     }
 
     pub(super) fn following_visible_tail(&self, row: usize) -> bool {

@@ -688,6 +688,9 @@ impl Workspace {
     }
 
     pub(super) fn bind_chat(&mut self, id: &str, view: Entity<Chat>, cx: &mut Context<Self>) {
+        // A resume can complete after the user has already changed tabs.
+        let visible = self.settings.is_none() && self.layout.is_visible(id);
+        view.update(cx, |chat, cx| chat.set_tab_visible(visible, cx));
         let tab = id.to_owned();
         let events = cx.subscribe(&view, move |this, chat, event: &ChatEvent, cx| {
             this.on_chat_event(&tab, &chat, event, cx)
@@ -1039,7 +1042,7 @@ impl Workspace {
             self.opening_views.retain(|id, _| membership.contains(id));
         }
         let layout = layout_override.unwrap_or(&self.layout);
-        self.release_hidden_chat_activities(layout, cx);
+        self.sync_chat_visibility(layout, cx);
         // A load owns its subscription until its acknowledgement arrives.
         // A quick reopen must reuse it instead of registering the same thread
         // twice while the first result is still queued for the UI.
