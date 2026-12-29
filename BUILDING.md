@@ -157,6 +157,21 @@ Desktop и Extensions вместе. Собранный Core открывает �
 оставляет рабочую папку на месте. Архив заменяется отдельно после публикации
 папки. При ошибке упаковки сохраняются новая папка и прежний архив.
 
+На Linux обновление не удаляет поставку, пока из неё выполняется нативный
+бинарник. Например, запущенный Core может снова запустить `bin/proteus`
+своего поколения. Каждое такое поколение остаётся целиком в отдельной папке
+`build/.Proteus-Forge.retired-*` (без Forge — `build/.Proteus.retired-*`).
+После выхода последнего процесса её уберёт следующая публикация в ту же
+папку. Фоновая уборка не запускается.
+
+Упаковщик проверяет занятость исполняемых файлов без записи данных. Если
+проверка невозможна, он оставляет поколение. Для автоматической уборки нужна
+метка `user.proteus.retired.v1` (поддержка `user.*` xattr). Если сохранить
+метку не удалось, новая версия уже может быть на месте, а `.previous` блокирует
+следующее обновление. Проверьте обе папки и завершите старые процессы перед
+ручным восстановлением. Не удаляйте `.previous` или `.retired-*` у работающей
+поставки.
+
 ## Терминальный клиент
 
 `--full` и `--components core` устанавливают `bin/proteus` и `bin/proteus-tui`
@@ -204,7 +219,7 @@ python3 scripts/test.py -p proteus-remote --lib
 python3 scripts/test.py --extensions
 python3 scripts/test.py --build-extensions
 python3 -m unittest discover -s scripts -p 'test_release*.py'
-(cd scripts && python3 -m unittest test_portable_serialization)
+(cd scripts && python3 -m unittest test_portable_serialization test_package_publication)
 python3 scripts/check_licenses.py
 ```
 

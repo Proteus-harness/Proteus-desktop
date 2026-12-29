@@ -1,5 +1,5 @@
 """Publish individual files and locked package directories."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import errno
 import json
 import os
@@ -93,7 +93,81 @@ def _exchange(stage, destination):
     raise OSError(code, os.strerror(code), stage, None, destination)
 
 
-def _recover(destination, previous, installed, staged, failure):
+# Only the publisher marks retired trees. A matching name alone (including a
+# reused inode), a copied marker or a link must never authorize traversal.
+_RETIRED = b"user.proteus.retired.v1"
+
+
+def _retired_name(destination, info):
+    return f".{destination.name}.retired-{info.st_dev:x}-{info.st_ino:x}"
+
+
+def _require_tree(path, expected):
+    if not os.path.samestat(path.lstat(), expected):
+        raise OSError(f"Refusing to remove an unexpected package at {path}")
+
+
+def _guard_programs(path, info, locks, parent=None):
+    # Do not even open linked directories. Pin each directory before inspecting
+    # children and refuse to cross onto another filesystem.
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        if not os.path.samestat(info, os.fstat(directory)):
+            raise OSError("Directory changed during retirement")
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                item = entry.stat(follow_symlinks=False)
+                if item.st_dev != info.st_dev:
+                    raise OSError("Mount inside package")
+                if stat.S_ISDIR(item.st_mode):
+                    _guard_programs(entry.name, item, locks, directory)
+                elif stat.S_ISREG(item.st_mode) and item.st_mode & 0o111:
+                    if item.st_nlink != 1:
+                        raise OSError("Shared executable inode")
+                    # No writes or truncation. Keep the descriptors until unlink
+                    # so another exec cannot race a negative check.
+                    fd = os.open(entry.name, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                    locks.callback(os.close, fd)
+                    if not os.path.samestat(item, os.fstat(fd)):
+                        raise OSError("Executable changed during retirement")
+    finally:
+        os.close(directory)
+
+
+def _remove_idle(path, installed):
+    """Linux denies write opens on executing inodes, even across PID namespaces."""
+    with ExitStack() as locks:
+        try:
+            _guard_programs(path, installed, locks)
+        except OSError as error:
+            if error.errno != errno.ETXTBSY:
+                print(f"Keeping {path}: cannot check running programs: {error}", file=sys.stderr)
+            return False
+        _require_tree(path, installed)
+        shutil.rmtree(path)
+        return True
+
+
+def _collect_retired(destination):
+    prefix = f".{destination.name}.retired-"
+    for name in os.listdir(destination.parent):
+        if not name.startswith(prefix):
+            continue
+        path = destination.parent / name
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or name != _retired_name(destination, info):
+            continue
+        try:
+            marker = os.getxattr(path, _RETIRED, follow_symlinks=False)
+        except OSError as error:
+            if error.errno in (errno.ENODATA, errno.ENOTSUP):
+                continue
+            raise
+        if marker == os.fsencode(name):
+            _remove_idle(path, info)
+
+
+def _recover(destination, previous, installed, stage, staged, failure):
     # A handled interruption can arrive either side of a successful rename.
     try:
         current = destination.lstat()
@@ -107,6 +181,8 @@ def _recover(destination, previous, installed, staged, failure):
             failure.add_note(f"New package is already live at {destination}; check for {previous}")
         elif not os.path.samestat(current, installed):
             failure.add_note(f"Unexpected package at {destination}; check for {previous}")
+        elif os.path.lexists(previous) and os.path.samestat(previous.lstat(), staged):
+            previous.rename(stage)
 
 
 def publish(stage, destination):
@@ -115,26 +191,44 @@ def publish(stage, destination):
     staged = stage.lstat()
     if not stat.S_ISDIR(staged.st_mode) or (installed and os.path.samestat(staged, installed)):
         raise SystemExit(f"Expected a separate staging directory at {stage}")
+    if sys.platform == "linux":
+        _collect_retired(destination)
     if installed is None:
         stage.rename(destination)
         return
     try:
-        if _exchange(stage, destination):
-            stage.rename(previous)  # Retire the old tree under the usual recovery name.
+        # portable.py auto-removes stage even on KeyboardInterrupt. Exchange
+        # from outside that temporary directory so it can never reap a live bin.
+        portable = sys.platform == "linux" and os.path.lexists(destination / "bin")
+        if portable:
+            stage.rename(previous)
+        if _exchange(previous if portable else stage, destination):
+            if not portable:
+                stage.rename(previous)
         else:
+            if portable:
+                previous.rename(stage)
             destination.rename(previous)
             stage.rename(destination)
     except BaseException as failure:
         try:
-            _recover(destination, previous, installed, staged, failure)
+            _recover(destination, previous, installed, stage, staged, failure)
         except OSError as error:
             failure.add_note(f"Cannot restore {destination} from {previous}: {error}")
         raise
     # No rollback once retirement starts: the old tree may be incomplete.
     try:
-        if not os.path.samestat(previous.lstat(), installed):
-            raise OSError(f"Refusing to remove an unexpected package at {previous}")
-        shutil.rmtree(previous)
+        _require_tree(previous, installed)
+        if sys.platform != "linux":
+            shutil.rmtree(previous)
+        elif not _remove_idle(previous, installed):
+            retained = destination.parent / _retired_name(destination, installed)
+            if os.path.lexists(retained):
+                raise OSError(f"Refusing to replace {retained}")
+            _require_tree(previous, installed)
+            os.setxattr(previous, _RETIRED, os.fsencode(retained.name),
+                        flags=os.XATTR_CREATE, follow_symlinks=False)
+            previous.rename(retained)
     except BaseException as failure:
         failure.add_note(f"New package is already live at {destination}; check for {previous}")
         raise
