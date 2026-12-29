@@ -109,7 +109,7 @@ impl Item {
             Self::Project { path, .. } => ItemId::Project(path.clone()),
             Self::More { path, .. } => ItemId::More(path.clone()),
             Self::Archive { .. } => ItemId::Archive,
-            Self::Session { key, .. } => ItemId::Session(key.clone()),
+            Self::Session { key, look, .. } => ItemId::Session(key.clone(), look.place),
             Self::Empty => ItemId::Empty,
         };
         LayoutSlot { id, focus: None }
@@ -187,6 +187,7 @@ impl SessionLayout<'_> {
             ordinal,
             appearing,
             look: Look {
+                place: row.place,
                 selected: self.current == Some(dir),
                 cursor: false,
                 depth,
@@ -371,7 +372,7 @@ impl Workspace {
         if let Some(renaming) = &self.renaming
             && let Some(&slot) = session_slots
                 .iter()
-                .find(|&&slot| slots[slot].session() == Some(&renaming.key))
+                .find(|&&slot| slots[slot].session() == Some((&renaming.key, renaming.place)))
         {
             slots[slot].focus = Some(renaming.input.read(cx).focus_handle(cx));
         }
@@ -492,7 +493,7 @@ impl Workspace {
                     order_group.clone(),
                     cx,
                 ));
-                let id = ElementId::Name(format!("session-enter-{key}").into());
+                let id = ElementId::Name(format!("session-enter-{:?}-{key}", look.place).into());
                 if entering {
                     motion::stagger_in(row, id, *ordinal, true, cx).into_any_element()
                 } else {
@@ -526,6 +527,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         let pinned = prefs::current(cx).pinned_projects.contains(path.as_ref());
         let card_path = path.clone();
+        let hover_background = theme.sidebar.blend(theme.list_hover);
         let row = h_flex()
             .id(("session-project", gi))
             .group("project-row")
@@ -554,28 +556,49 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().child(faded(folder_name(&path))))
             .when(pinned, |row| {
-                row.child(Icon::new(Lucide::Pin).xsmall().tone(IconTone::Muted))
+                row.child(
+                    Icon::new(Lucide::Pin)
+                        .xsmall()
+                        .tone(IconTone::Muted)
+                        .flex_none(),
+                )
             })
             .child(
-                div()
+                h_flex()
                     .absolute()
                     .right_1()
                     .invisible()
-                    .group_hover("project-row", |add| add.visible())
+                    .group_hover("project-row", |actions| actions.visible())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(div().w_3().h_5().bg(linear_gradient(
+                        90.,
+                        linear_color_stop(hover_background.opacity(0.), 0.),
+                        linear_color_stop(hover_background, 1.),
+                    )))
                     .child(
-                        kit::button(("session-project-new", gi))
-                            .icon(Lucide::SquarePen)
-                            .quiet(cx)
-                            .xsmall()
-                            .tip_text("Новый чат в этом проекте")
-                            .on_click(cx.listener({
-                                let path = path.clone();
-                                move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.new_chat_in(path.to_path_buf(), window, cx);
-                                }
-                            })),
+                        h_flex()
+                            .gap_0p5()
+                            .bg(hover_background)
+                            .child(project_pin_button(
+                                ("session-project-pin", gi),
+                                &path,
+                                pinned,
+                                cx,
+                            ))
+                            .child(
+                                kit::button(("session-project-new", gi))
+                                    .icon(Lucide::SquarePen)
+                                    .quiet(cx)
+                                    .xsmall()
+                                    .tip_text("Новый чат в этом проекте")
+                                    .on_click(cx.listener({
+                                        let path = path.clone();
+                                        move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.new_chat_in(path.to_path_buf(), window, cx);
+                                        }
+                                    })),
+                            ),
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -674,32 +697,28 @@ impl Workspace {
     }
 }
 
-fn project_card(path: &Rc<Path>, count: ProjectCount, window: &Window, cx: &App) -> Stateful<Div> {
-    let preferences = prefs::current(cx);
-    let pinned = preferences.pinned_projects.contains(path.as_ref());
-    let pin = kit::button("pin-session-project")
+fn project_pin_button(
+    id: impl Into<ElementId>,
+    path: &Rc<Path>,
+    pinned: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let path = Rc::clone(path);
+    kit::button(id)
         .icon(if pinned { Lucide::PinOff } else { Lucide::Pin })
+        .accessibility_label(super::session_menu::project_pin_label(pinned))
         .quiet(cx)
         .xsmall()
-        .tip_text(if pinned {
-            "Открепить проект"
-        } else {
-            "Закрепить проект"
+        .tip_text(super::session_menu::project_pin_label(pinned))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            super::session_menu::set_project_pinned(&path, !pinned, cx);
         })
-        .on_click({
-            let path = Rc::clone(path);
-            move |_, _, cx| {
-                cx.stop_propagation();
-                prefs::update(cx, |preferences| {
-                    if pinned {
-                        preferences.pinned_projects.remove(path.as_ref());
-                    } else {
-                        preferences.pinned_projects.insert(path.to_path_buf());
-                    }
-                });
-                cx.refresh_windows();
-            }
-        });
+}
+
+fn project_card(path: &Rc<Path>, count: ProjectCount, window: &Window, cx: &App) -> Stateful<Div> {
+    let pinned = prefs::current(cx).pinned_projects.contains(path.as_ref());
+    let pin = project_pin_button("pin-session-project", path, pinned, cx);
     hover_card::surface(
         folder_name(path),
         Some(pin.into_any_element()),
@@ -772,6 +791,30 @@ mod tests {
         let (shown, slot) = workspace.session_list.visible_cursor(Some(key)).unwrap();
         assert_eq!(shown, key);
         slot
+    }
+
+    #[::core::prelude::v1::test]
+    fn folder_pin_moves_a_whole_project_and_keeps_its_fold_state() {
+        with_session_panel(|workspace, window, cx| {
+            let mut rows = project_chats("/first/shared", 2, 2);
+            rows.extend(project_chats("/last/shared", 1, 1));
+            workspace.sessions = rows.into();
+            let folder = Path::new("/last/shared");
+            let first = project_chat("/first/shared", 0);
+            let last = project_chat("/last/shared", 0);
+            let _ = workspace.render_sessions(window, cx);
+            assert!(chat_slot(workspace, &first) < chat_slot(workspace, &last));
+            super::super::session_menu::set_project_pinned(folder, true, cx);
+            let _ = workspace.render_sessions(window, cx);
+            assert!(chat_slot(workspace, &last) < chat_slot(workspace, &first));
+            assert!(!workspace.session_list.toggle_project(folder));
+            super::super::session_menu::set_project_pinned(folder, false, cx);
+            let _ = workspace.render_sessions(window, cx);
+            assert!(workspace.session_list.visible_cursor(Some(&last)).is_none());
+            assert!(workspace.session_list.toggle_project(folder));
+            let _ = workspace.render_sessions(window, cx);
+            assert!(chat_slot(workspace, &first) < chat_slot(workspace, &last));
+        });
     }
 
     #[::core::prelude::v1::test]

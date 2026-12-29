@@ -9,7 +9,7 @@ use super::{
     session_menu,
 };
 use crate::conversations::ConversationSummary;
-use crate::sessions::SessionMark;
+use crate::sessions::{SessionMark, SessionPlace};
 use crate::ui::chat::ChatState;
 use crate::ui::context::RightClickMenu as _;
 use crate::ui::kit;
@@ -31,6 +31,7 @@ pub(super) struct Look {
     pub(super) selected: bool,
     pub(super) cursor: bool,
     pub(super) depth: usize,
+    pub(super) place: SessionPlace,
     pub(super) branch_open: bool,
     pub(super) branch_fits: bool,
 }
@@ -50,6 +51,7 @@ impl Workspace {
             selected,
             cursor,
             depth,
+            place,
             branch_open,
             branch_fits,
         } = look;
@@ -61,7 +63,7 @@ impl Workspace {
         let renaming = self
             .renaming
             .as_ref()
-            .filter(|renaming| renaming.key == *dir)
+            .filter(|renaming| renaming.key == *dir && renaming.place == place)
             .map(|renaming| renaming.input.clone());
         let order_group = order_group.filter(|_| self.renaming.is_none());
         let status = summary.activity.as_ref().map(|activity| activity.status);
@@ -97,7 +99,7 @@ impl Workspace {
             let full_preview = (!self.session_list.search.is_empty() && mark.title.is_none())
                 .then(|| crate::sessions::preview_title(summary));
             (
-                ElementId::Name(format!("session-hover-{tab_id}").into()),
+                ElementId::Name(format!("session-hover-{place:?}-{tab_id}").into()),
                 session_card_title(&title, full_preview),
                 summary.updated_at_ms,
                 details(summary, live),
@@ -133,7 +135,7 @@ impl Workspace {
                 {
                     let dir = dir.clone();
                     let workspace = workspace.clone();
-                    move |menu, _, cx| session_menu::build(menu, &dir, &workspace, cx)
+                    move |menu, _, cx| session_menu::build(menu, &dir, place, &workspace, cx)
                 },
             );
             h_flex()
@@ -254,14 +256,14 @@ impl Workspace {
                 let dir = dir.clone();
                 move |this, event: &ClickEvent, window, cx| {
                     let dir = dir.as_ref();
-                    this.session_list.cursor = Some(dir.clone());
+                    this.session_list.cursor = Some((dir.clone(), place));
                     this.session_list.focus.focus(window, cx);
                     this.select_session(dir.clone(), event.click_count(), window, cx)
                 }
             }));
         let row = if let Some(group) = order_group {
             let owner = cx.entity_id();
-            let source_key = format!("session-order:{owner:?}:{tab_id}").into();
+            let source_key = format!("session-order:{owner:?}:{place:?}:{tab_id}").into();
             let target = dir.clone();
             let workspace = workspace.clone();
             reorder::virtual_row(
@@ -278,9 +280,13 @@ impl Workspace {
                     let _ = workspace.update(cx, |this, cx| {
                         if this.session_list.search.is_empty() && this.renaming.is_none() {
                             prefs::update(cx, |prefs| {
-                                prefs
-                                    .sessions
-                                    .reorder(&this.sessions, &source, &target, after)
+                                prefs.sessions.reorder(
+                                    &this.sessions,
+                                    &source,
+                                    &target,
+                                    place,
+                                    after,
+                                )
                             });
                         }
                     });
@@ -291,7 +297,9 @@ impl Workspace {
             row
         };
         let row = row
-            .right_click_menu(move |menu, _, cx| session_menu::build(menu, &dir, &workspace, cx))
+            .right_click_menu(move |menu, _, cx| {
+                session_menu::build(menu, &dir, place, &workspace, cx)
+            })
             .trigger_style(StyleRefinement::default().w_full());
         let Some((card_id, card_title, last_change, details)) = card else {
             return row.into_any_element();

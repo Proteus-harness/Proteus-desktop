@@ -18,8 +18,12 @@ pub struct SessionMark {
     pub title: Option<String>,
     pub pinned: bool,
     pub archived: bool,
+    // Preserve the existing persisted rank: for pins it orders shortcuts.
     #[serde(skip_serializing_if = "Option::is_none")]
     order: Option<usize>,
+    /// An independent sibling rank is only needed while pinned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tree_order: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bookmarks: Option<Arc<BTreeMap<usize, TurnBookmark>>>,
 }
@@ -33,7 +37,22 @@ pub struct TurnBookmark {
     pub title: String,
 }
 
+/// A shortcut and its tree row have separate UI identities, not separate chats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SessionPlace {
+    Tree,
+    Shortcut,
+}
+
 impl SessionMark {
+    fn tree_order(&self) -> Option<usize> {
+        if self.pinned {
+            self.tree_order
+        } else {
+            self.order
+        }
+    }
+
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -95,7 +114,7 @@ impl<'a> LayoutMarks<'a> {
                 id.push_str(value);
             });
             let mark = stored.get(id.as_str());
-            manually_ordered |= mark.is_some_and(|mark| mark.order.is_some());
+            manually_ordered |= mark.is_some_and(|mark| mark.tree_order().is_some());
             mark
         };
         // Keep one small ordinal per row when there are few distinct marks.
@@ -113,7 +132,7 @@ impl<'a> LayoutMarks<'a> {
                             let same = summary.key.with_tab_id_parts(|prefix, payload| {
                                 key.strip_prefix(prefix) == Some(payload)
                             });
-                            manually_ordered |= same && mark.order.is_some();
+                            manually_ordered |= same && mark.tree_order().is_some();
                             u8::from(same)
                         })
                         .collect()
@@ -233,8 +252,13 @@ impl SessionMarks {
 
     pub fn set_pinned(&mut self, dir: &ChatKey, pinned: bool) {
         self.change(dir, |mark| {
-            if mark.pinned != pinned || (pinned && mark.archived) {
+            if pinned && mark.archived {
+                mark.tree_order = None;
                 mark.order = None;
+            } else if pinned && !mark.pinned {
+                mark.tree_order = mark.order.take();
+            } else if !pinned && mark.pinned {
+                mark.order = mark.tree_order.take();
             }
             mark.pinned = pinned;
             if pinned {
@@ -247,6 +271,7 @@ impl SessionMarks {
     pub fn set_archived(&mut self, dir: &ChatKey, archived: bool) {
         self.change(dir, |mark| {
             if mark.archived != archived || (archived && mark.pinned) {
+                mark.tree_order = None;
                 mark.order = None;
             }
             mark.archived = archived;
@@ -271,6 +296,7 @@ impl SessionMarks {
         sessions: &[ConversationSummary],
         source: &ChatKey,
         target: &ChatKey,
+        place: SessionPlace,
         after: bool,
     ) {
         let listing = self.arrange(
@@ -281,7 +307,7 @@ impl SessionMarks {
                 active: None,
             },
         );
-        let Some((group, at)) = sibling_group(&listing, source, target) else {
+        let Some((group, at)) = sibling_group(&listing, source, target, place) else {
             return;
         };
         // Keep only catalog references while writing the new ranks.
@@ -290,7 +316,13 @@ impl SessionMarks {
         let before = order.get(at + usize::from(after)).copied();
         if crate::order::move_before(&mut order, &source, before.as_ref()) {
             for (rank, key) in order.into_iter().enumerate() {
-                self.change(key, |mark| mark.order = Some(rank));
+                self.change(key, |mark| {
+                    if place == SessionPlace::Tree && mark.pinned {
+                        mark.tree_order = Some(rank);
+                    } else {
+                        mark.order = Some(rank);
+                    }
+                });
             }
         }
     }
@@ -315,6 +347,7 @@ impl SessionMarks {
         let unmarked = &*UNMARKED;
         let mark_at = |row| marks.at(row, unmarked);
         let mut archived_count = 0;
+        let mut pinned = Vec::new();
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Inclusion {
             Hidden,
@@ -343,9 +376,23 @@ impl SessionMarks {
         } else {
             (0..sessions.len())
                 .map(|index| {
-                    let archived = mark_at(index).archived;
-                    archived_count += usize::from(archived);
-                    if !archived || view.archived {
+                    let mark = mark_at(index);
+                    archived_count += usize::from(mark.archived);
+                    // Shortcuts are leaves, independent of the project visibility
+                    // budget. Search uses only the original tree, once per hit.
+                    if mark.pinned && !mark.archived {
+                        let summary = &sessions[index];
+                        pinned.push(Row {
+                            index,
+                            summary,
+                            mark,
+                            place: SessionPlace::Shortcut,
+                            direct_match: true,
+                            on_active_path: view.active == Some(&summary.key),
+                            children: Vec::new(),
+                        });
+                    }
+                    if !mark.archived || view.archived {
                         Inclusion::Direct
                     } else {
                         Inclusion::Hidden
@@ -423,13 +470,16 @@ impl SessionMarks {
         }
         let make_row = |index: usize| Row {
             index,
+            place: SessionPlace::Tree,
             summary: &sessions[index],
             mark: mark_at(index),
             direct_match: included[index] == Inclusion::Direct,
             on_active_path: view.active == Some(&sessions[index].key),
             children: Vec::with_capacity(children.get(index).map_or(0, |(_, _, len)| len)),
         };
+        pinned.sort_by_key(|row| row.mark.order);
         let mut listing = Listing {
+            pinned,
             archived_count,
             ..Listing::default()
         };
@@ -441,7 +491,7 @@ impl SessionMarks {
         });
         for root in roots {
             let mark = mark_at(root);
-            let project = if mark.archived || mark.pinned {
+            let project = if mark.archived {
                 None
             } else {
                 let path = sessions[root].workspace_path.as_path();
@@ -503,14 +553,11 @@ impl SessionMarks {
             }
             if let Some(project) = project {
                 project.rows.push(row);
-            } else if mark.archived {
-                listing.archived.push(row);
             } else {
-                listing.pinned.push(row);
+                listing.archived.push(row);
             }
         }
         drop(project_indices);
-        sort_siblings(&mut listing.pinned);
         for project in &mut listing.projects {
             sort_siblings(&mut project.rows);
         }
@@ -554,13 +601,9 @@ fn resolve_parents<'a>(
     let mut parents = Vec::new();
     let mut set_parent = |i, parent| {
         let mark = mark_at(i);
-        // An explicit pin is its own root; archive never drags other
-        // sessions with it. Cross-folder children stay with their parent.
-        if parent != missing
-            && parent != i
-            && !mark.pinned
-            && mark.archived == mark_at(parent).archived
-        {
+        // Only the archive boundary separates related chats. Pinning adds a
+        // shortcut and cannot move a child (even across workspace paths).
+        if parent != missing && parent != i && mark.archived == mark_at(parent).archived {
             if parents.is_empty() {
                 parents.resize(sessions.len(), None);
             }
@@ -635,8 +678,8 @@ impl Children {
 
 /// New chats keep their automatic position ahead of manually ordered siblings.
 fn sort_siblings(rows: &mut [Row<'_>]) {
-    if rows.len() > 1 && rows.iter().any(|row| row.mark.order.is_some()) {
-        rows.sort_by_key(|row| row.mark.order);
+    if rows.len() > 1 && rows.iter().any(|row| row.mark.tree_order().is_some()) {
+        rows.sort_by_key(|row| row.mark.tree_order());
     }
 }
 
@@ -644,14 +687,19 @@ fn sibling_group<'r, 's>(
     listing: &'r Listing<'s>,
     source: &ChatKey,
     target: &ChatKey,
+    place: SessionPlace,
 ) -> Option<(&'r [Row<'s>], usize)> {
-    let mut pending = vec![listing.pinned.as_slice()];
-    pending.extend(
-        listing
-            .projects
-            .iter()
-            .map(|project| project.rows.as_slice()),
-    );
+    let mut pending = Vec::new();
+    if place == SessionPlace::Shortcut {
+        pending.push(listing.pinned.as_slice());
+    } else {
+        pending.extend(
+            listing
+                .projects
+                .iter()
+                .map(|project| project.rows.as_slice()),
+        );
+    }
     while let Some(rows) = pending.pop() {
         if rows.iter().any(|row| &row.summary.key == source) {
             return rows
@@ -676,6 +724,7 @@ pub struct View<'q> {
 }
 
 pub struct Row<'a> {
+    pub place: SessionPlace,
     /// Position in the summaries passed to `arrange`.
     pub index: usize,
     pub summary: &'a ConversationSummary,
@@ -810,7 +859,7 @@ mod tests {
     use crate::conversations::ConversationSummary;
     use proteus_tabs::ChatKey;
 
-    use super::{SessionMarks, View};
+    use super::{SessionMarks, SessionPlace, View};
 
     fn key(path: &str) -> ChatKey {
         ChatKey::Proteus(path.into())
@@ -946,7 +995,7 @@ mod tests {
         let visible = marks.arrange_with_limits(&catalog, &view(false, ""), |_| 5);
         assert_eq!(dirs(&visible.pinned), [driver.clone()]);
         assert_eq!(visible.archived_count, 2);
-        assert_eq!(visible.projects[0].root_count, 297);
+        assert_eq!(visible.projects[0].root_count, 298);
         assert_eq!(visible.projects[0].rows.len(), 5);
         let search = marks.arrange_with_limits(&catalog, &view(false, "spelling"), |_| 5);
         assert_eq!(search.archived_count, 2);
@@ -959,13 +1008,10 @@ mod tests {
             [14, 299]
         );
         assert!(search.pinned.is_empty() && search.projects.is_empty());
-        assert!(
-            marks
-                .arrange_with_limits(&catalog, &view(false, "external"), |_| 5)
-                .pinned[0]
-                .mark
-                .pinned
-        );
+        let search = marks.arrange_with_limits(&catalog, &view(false, "external"), |_| 5);
+        assert!(search.pinned.is_empty());
+        assert_eq!(shown(&search), [driver]);
+        assert!(search.projects[0].rows[0].mark.pinned);
     }
 
     #[test]
@@ -993,6 +1039,33 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_order_and_tree_order_survive_reopen_and_unpin_independently() {
+        let rows = [summary("/a"), summary("/b"), summary("/c")];
+        let [a, b, c] = ["/a", "/b", "/c"].map(key);
+        // Older preferences saved the pinned-list rank in `order`.
+        let mut marks: SessionMarks = serde_json::from_str(
+            r#"{"chat:/a":{"pinned":true,"order":1},"chat:/b":{"pinned":true,"order":0}}"#,
+        )
+        .unwrap();
+        let v = view(false, "");
+        let listing = marks.arrange(&rows, &v);
+        assert_eq!(dirs(&listing.pinned), [b.clone(), a.clone()]);
+        assert_eq!(dirs(&listing.projects[0].rows), ["/a", "/b", "/c"].map(key));
+        marks.reorder(&rows, &c, &a, SessionPlace::Tree, false);
+        marks.set_pinned(&c, true);
+        marks.reorder(&rows, &c, &b, SessionPlace::Shortcut, true);
+        let mut reopened: SessionMarks =
+            serde_json::from_value(serde_json::to_value(&marks).unwrap()).unwrap();
+        let listing = reopened.arrange(&rows, &v);
+        assert_eq!(dirs(&listing.pinned), ["/b", "/c", "/a"].map(key));
+        assert_eq!(dirs(&listing.projects[0].rows), ["/c", "/a", "/b"].map(key));
+        reopened.set_pinned(&c, false);
+        let listing = reopened.arrange(&rows, &v);
+        assert_eq!(dirs(&listing.pinned), [b, a]);
+        assert_eq!(dirs(&listing.projects[0].rows), ["/c", "/a", "/b"].map(key));
+    }
+
+    #[test]
     fn pinned_first_and_archive_hidden() {
         let sessions = [
             summary("/s/a"),
@@ -1005,7 +1078,10 @@ mod tests {
         marks.set_archived(&key("/s/b"), true);
         let listing = marks.arrange(&sessions, &view(false, ""));
         assert_eq!(dirs(&listing.pinned), [key("/s/c")]);
-        assert_eq!(shown(&listing)[1..], [key("/s/a"), key("/s/d")]);
+        assert_eq!(
+            shown(&listing)[1..],
+            [key("/s/a"), key("/s/c"), key("/s/d")]
+        );
         assert!(listing.archived.is_empty());
         assert_eq!(listing.archived_count, 1);
         let listing = marks.arrange(&sessions, &view(true, ""));
@@ -1057,7 +1133,7 @@ mod tests {
             shown(&marks.arrange_with_limits(&sessions, &search, limit)),
             shown(&marks.arrange(&sessions, &search))
         );
-        marks.reorder(&sessions, &key("/3"), &key("/1"), false);
+        marks.reorder(&sessions, &key("/3"), &key("/1"), SessionPlace::Tree, false);
         let manual = marks.arrange_with_limits(&sessions, &v, limit);
         assert_eq!(manual.projects[0].rows[0].summary.key, key("/3"));
         assert_eq!(shown(&manual), shown(&marks.arrange(&sessions, &v)));
@@ -1077,7 +1153,7 @@ mod tests {
         let mut marks = SessionMarks::default();
         marks.set_pinned(&rows[4].key, true);
         marks.set_archived(&rows[5].key, true);
-        marks.reorder(&rows, &rows[2].key, &rows[0].key, false);
+        marks.reorder(&rows, &rows[2].key, &rows[0].key, SessionPlace::Tree, false);
 
         for search in ["", "mAtCh"] {
             let v = View {
@@ -1097,7 +1173,7 @@ mod tests {
             };
             assert_eq!(heads(&closed), heads(&complete));
             assert_eq!(closed.projects[0].path, Path::new("/closed"));
-            assert_eq!(closed.projects[0].root_count, 2);
+            assert_eq!(closed.projects[0].root_count, 3);
             assert!(closed.projects[0].rows.is_empty());
             assert_eq!(
                 dirs(&closed.projects[1].rows),
@@ -1149,7 +1225,13 @@ mod tests {
             changed("/s/c", "/a", Some(70), None),
         ];
         let mut marks = SessionMarks::default();
-        marks.reorder(&sessions, &key("/s/a"), &key("/s/c"), true);
+        marks.reorder(
+            &sessions,
+            &key("/s/a"),
+            &key("/s/c"),
+            SessionPlace::Tree,
+            true,
+        );
         marks = serde_json::from_value(serde_json::to_value(&marks).unwrap()).unwrap();
 
         sessions.insert(0, changed("/s/new", "/a", Some(100), None));
@@ -1186,18 +1268,49 @@ mod tests {
         let before = marks.clone();
         for (source, target) in [
             ("/s/a", "/s/b"),
-            ("/s/d", "/s/b"),
+            ("/s/d", "/s/a"),
             ("/s/b", "/s/f"),
             ("/s/a1", "/s/c1"),
             ("/s/a", "/s/a1"),
         ] {
-            marks.reorder(&sessions, &key(source), &key(target), true);
+            marks.reorder(
+                &sessions,
+                &key(source),
+                &key(target),
+                SessionPlace::Tree,
+                true,
+            );
         }
+        marks.reorder(
+            &sessions,
+            &key("/s/d"),
+            &key("/s/b"),
+            SessionPlace::Shortcut,
+            true,
+        );
         assert_eq!(marks, before);
 
-        marks.reorder(&sessions, &key("/s/a1"), &key("/s/a2"), true);
-        marks.reorder(&sessions, &key("/s/c"), &key("/s/a"), false);
-        marks.reorder(&sessions, &key("/s/d"), &key("/s/e"), true);
+        marks.reorder(
+            &sessions,
+            &key("/s/a1"),
+            &key("/s/a2"),
+            SessionPlace::Tree,
+            true,
+        );
+        marks.reorder(
+            &sessions,
+            &key("/s/c"),
+            &key("/s/a"),
+            SessionPlace::Tree,
+            false,
+        );
+        marks.reorder(
+            &sessions,
+            &key("/s/d"),
+            &key("/s/e"),
+            SessionPlace::Shortcut,
+            true,
+        );
         let listing = marks.arrange(&sessions, &view(false, ""));
         assert_eq!(dirs(&listing.pinned), ["/s/e", "/s/d"].map(key));
         assert_eq!(dirs(&listing.projects[0].rows), ["/s/c", "/s/a"].map(key));
@@ -1257,7 +1370,7 @@ mod tests {
     }
 
     #[test]
-    fn alphabetical_projects_exclude_detached_pins_and_archives() {
+    fn alphabetical_projects_retain_pinned_children_but_exclude_archives() {
         let mut archived = changed("/s/archived", "/a", Some(200), Some("archived"));
         archived.parent = Some(key("/s/a"));
         let mut pinned = changed("/s/pinned", "/a", Some(100), Some("pinned"));
@@ -1277,7 +1390,10 @@ mod tests {
         assert_eq!(listing.archived_count, 1);
         assert_eq!(listing.projects[0].path, Path::new("/a"));
         assert_eq!(listing.projects[1].path, Path::new("/b"));
-        assert!(listing.projects[0].rows[0].children.is_empty());
+        assert_eq!(
+            dirs(&listing.projects[0].rows[0].children),
+            [key("/s/pinned")]
+        );
     }
 
     #[test]
@@ -1436,7 +1552,7 @@ mod tests {
         assert!(active_path(&marks, &key("/s/6"), false, "").contains(&5));
 
         marks.set_pinned(&key("/s/3"), true);
-        assert_eq!(active_path(&marks, &leaf, false, ""), [2, 3, 4]);
+        assert_eq!(active_path(&marks, &leaf, false, ""), [0, 2, 3, 4]);
         marks.set_archived(&key("/s/4"), true);
         marks.set_archived(&leaf, true);
         assert!(active_path(&marks, &leaf, false, "").is_empty());
@@ -1475,16 +1591,18 @@ mod tests {
         marks.set_pinned(&key("/s/1"), true);
         let listing = marks.arrange(&sessions, &view(false, ""));
         assert_eq!(listing.pinned.len(), 1);
-        assert!(listing.pinned[0].contains(&key("/s/3")));
+        assert!(listing.pinned[0].children.is_empty());
+        assert!(listing.projects[0].rows[0].contains(&key("/s/3")));
         marks.set_pinned(&key("/s/2"), true);
         let listing = marks.arrange(&sessions, &view(false, ""));
         assert_eq!(listing.pinned.len(), 2);
         assert!(listing.pinned[0].children.is_empty());
-        assert!(listing.pinned[1].contains(&key("/s/3")));
+        assert!(listing.pinned[1].children.is_empty());
+        assert!(listing.projects[0].rows[0].children[0].contains(&key("/s/3")));
         marks.set_archived(&key("/s/2"), true);
         let listing = marks.arrange(&sessions, &view(true, ""));
         assert_eq!(dirs(&listing.archived), [key("/s/2")]);
-        assert_eq!(dirs(&listing.projects[0].rows), [key("/s/3")]);
+        assert_eq!(dirs(&listing.projects[0].rows), [key("/s/1"), key("/s/3")]);
         assert_eq!(listing.archived_count, 1);
     }
 
@@ -1590,7 +1708,7 @@ mod tests {
                 Some(120),
                 Some(1),
                 None,
-                None,
+                Some(120),
                 Some(121),
                 None,
                 None,
@@ -1665,14 +1783,14 @@ mod tests {
         rows[2].parent = Some(key("/missing"));
         rows[3].parent = Some(rows[3].key.clone());
         let mut marks = SessionMarks::default();
-        marks.set_pinned(&rows[1].key, true);
+        marks.set_archived(&rows[1].key, true);
         let blank = super::SessionMark::default();
         let (parents, sparse) =
             super::resolve_parents(&rows, |i| marks.get_ref(&rows[i].key).unwrap_or(&blank));
         assert!(sparse);
         assert!(parents.is_empty());
         let shown = marks.arrange(&rows, &view(false, ""));
-        assert_eq!(shown.pinned[0].index, 1);
+        assert_eq!(shown.archived_count, 1);
         assert_eq!(shown.projects[0].root_count, 63);
         assert!(
             shown.projects[0]

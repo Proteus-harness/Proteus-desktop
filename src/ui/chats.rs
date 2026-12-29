@@ -336,10 +336,14 @@ impl Workspace {
                     cx,
                 );
             }
+            // A single click previews the space without taking keyboard
+            // focus from the sidebar, including after a delayed resume.
             if !self.chats.contains_key(&id) {
-                self.resume_key(key, None, window, cx);
+                self.resume_key(key, Some(open), window, cx);
             }
-            self.focus_active(window, cx);
+            if open.focus {
+                self.focus_active(window, cx);
+            }
             return;
         }
         if self.chats.contains_key(&id) {

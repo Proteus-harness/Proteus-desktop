@@ -12,6 +12,7 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
+use crate::sessions::SessionPlace;
 use crate::ui::kit;
 use crate::ui::workspace::Workspace;
 
@@ -54,7 +55,7 @@ pub(super) enum ItemId {
     Project(Rc<Path>),
     More(Rc<Path>),
     Archive,
-    Session(Rc<ChatKey>),
+    Session(Rc<ChatKey>, SessionPlace),
     Empty,
 }
 
@@ -76,9 +77,9 @@ pub(super) struct LayoutSlot {
 }
 
 impl LayoutSlot {
-    pub(super) fn session(&self) -> Option<&ChatKey> {
+    pub(super) fn session(&self) -> Option<(&ChatKey, SessionPlace)> {
         match &self.id {
-            ItemId::Session(key) => Some(key.as_ref()),
+            ItemId::Session(key, place) => Some((key.as_ref(), *place)),
             _ => None,
         }
     }
@@ -91,7 +92,7 @@ pub(in crate::ui) struct SessionList {
     /// What the filter holds, trimmed.
     pub search: String,
     /// The row the arrows are on, when they moved.
-    pub cursor: Option<ChatKey>,
+    pub cursor: Option<(ChatKey, SessionPlace)>,
     /// Positions of session rows in the current layout, including off-screen rows.
     session_slots: Vec<usize>,
     /// Session ordinal of the first direct hit, skipping context-only ancestors.
@@ -235,9 +236,11 @@ impl SessionList {
             // Simultaneous folds can bracket the top row. GPUI resets an
             // anchor inside a splice to its start, even when the same row
             // survives between the folds. Preserve that row and pixel offset.
-            let anchor = if self.slots.is_empty() {
-                // Inserting at an empty list's explicit zero offset otherwise
-                // moves that sentinel after the entire first catalog.
+            let anchor = if self.slots.is_empty()
+                || (prefix == 0 && top.item_ix == 0 && top.offset_in_item == px(0.))
+            {
+                // At the very top a new shortcut heading should be visible.
+                // GPUI otherwise anchors the old first row (or empty sentinel).
                 Some(ListOffset {
                     item_ix: 0,
                     offset_in_item: px(0.),
@@ -368,25 +371,39 @@ impl SessionList {
         &self,
         active: impl FnOnce() -> Option<K>,
     ) -> Option<usize> {
-        let at = |key: &ChatKey| {
-            self.session_slots
-                .iter()
-                .position(|&slot| self.slots[slot].session() == Some(key))
+        // Prefer the exact occurrence. If it disappeared (unpin, fold or
+        // filter), keep the same chat selected wherever it remains visible.
+        let at = |key: &ChatKey, preferred: Option<SessionPlace>| {
+            let mut fallback = None;
+            for (index, &slot) in self.session_slots.iter().enumerate() {
+                if let Some((candidate, place)) = self.slots[slot].session()
+                    && candidate == key
+                {
+                    if preferred.is_none_or(|p| p == place) {
+                        return Some(index);
+                    }
+                    fallback = Some(index);
+                }
+            }
+            fallback
         };
         self.cursor
             .as_ref()
-            .and_then(at)
-            .or_else(|| active().and_then(|key| at(key.borrow())))
+            .and_then(|(key, place)| at(key, Some(*place)))
+            .or_else(|| active().and_then(|key| at(key.borrow(), None)))
     }
 
-    fn session_at(&self, ordinal: usize) -> (&ChatKey, usize) {
+    fn session_at(&self, ordinal: usize) -> (&ChatKey, SessionPlace, usize) {
         let slot = self.session_slots[ordinal];
-        (self.slots[slot].session().expect("session slot"), slot)
+        let (key, place) = self.slots[slot].session().expect("session slot");
+        (key, place, slot)
     }
 
     pub(super) fn visible_cursor(&self, active: Option<&ChatKey>) -> Option<(&ChatKey, usize)> {
-        self.cursor_position(|| active)
-            .map(|row| self.session_at(row))
+        self.cursor_position(|| active).map(|row| {
+            let (key, _, slot) = self.session_at(row);
+            (key, slot)
+        })
     }
 
     fn reveal_slot(&self, index: usize) {
@@ -420,14 +437,14 @@ impl Workspace {
             )
             .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.step_session(isize::MAX, cx)))
             .on_action(cx.listener(|this, _: &OpenSession, window, cx| {
-                if let Some((dir, _)) = this.session_action_target() {
+                if let Some((dir, _, _)) = this.session_action_target() {
                     this.select_session(dir, 2, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &RenameSession, window, cx| {
-                if let Some((dir, slot)) = this.session_action_target() {
+                if let Some((dir, place, slot)) = this.session_action_target() {
                     this.session_list.reveal_slot(slot);
-                    this.start_rename(dir, window, cx);
+                    this.start_rename(dir, place, window, cx);
                 }
             }))
     }
@@ -456,10 +473,10 @@ impl Workspace {
     }
 
     /// A key and actual native list slot for the same visible target.
-    fn session_action_target(&self) -> Option<(ChatKey, usize)> {
+    fn session_action_target(&self) -> Option<(ChatKey, SessionPlace, usize)> {
         let position = self.session_cursor_position()?;
-        let (key, slot) = self.session_list.session_at(position);
-        Some((key.clone(), slot))
+        let (key, place, slot) = self.session_list.session_at(position);
+        Some((key.clone(), place, slot))
     }
 
     fn session_cursor_position(&self) -> Option<usize> {
@@ -482,9 +499,9 @@ impl Workspace {
     }
 
     fn move_session_cursor(&mut self, index: usize, cx: &mut Context<Self>) {
-        let (dir, slot) = self.session_list.session_at(index);
+        let (dir, place, slot) = self.session_list.session_at(index);
         self.session_list.reveal_slot(slot);
-        self.session_list.cursor = Some(dir.clone());
+        self.session_list.cursor = Some((dir.clone(), place));
         cx.notify();
     }
 
@@ -513,7 +530,7 @@ fn cursor_index(len: usize, current: Option<usize>, offset: isize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Workspace, cursor_index};
+    use super::{SessionPlace, Workspace, cursor_index};
     use crate::conversations::ConversationSummary;
     use crate::ui::{operations, prefs};
     use gpui_kit::*;
@@ -535,7 +552,9 @@ mod tests {
                 let list = &mut workspace.session_list;
                 let path: Rc<Path> = Path::new("/paged").into();
                 let next: Rc<Path> = Path::new("/next").into();
-                let chat = |name: &str| ItemId::Session(Rc::new(ChatKey::Codex(name.into())));
+                let chat = |name: &str| {
+                    ItemId::Session(Rc::new(ChatKey::Codex(name.into())), SessionPlace::Tree)
+                };
                 let layout = |tail: ItemId| {
                     [
                         ItemId::Project(path.clone()),
@@ -586,7 +605,7 @@ mod tests {
                     focus: None,
                 };
                 let chat = |name: &str| LayoutSlot {
-                    id: ItemId::Session(Rc::new(ChatKey::Codex(name.into()))),
+                    id: ItemId::Session(Rc::new(ChatKey::Codex(name.into())), SessionPlace::Tree),
                     focus: None,
                 };
                 list.set_layout(
@@ -698,6 +717,92 @@ mod tests {
                 workspace.enter_session_list(window, cx);
                 assert!(filter.is_focused(window));
                 assert!(workspace.session_action_target().is_none());
+            });
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn single_click_in_another_space_does_not_request_focus_on_resume() {
+        use std::{cell::Cell, rc::Rc};
+        let mut cx = ::gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        cx.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |workspace, cx| {
+                let key = ChatKey::Proteus("/test/chat".into());
+                // Stand in for a resume already pending, without starting a server.
+                let pending = Rc::new(Cell::new(None));
+                workspace.opening.insert(key.tab_id(), pending.clone());
+                workspace.session_list.focus.focus(window, cx);
+                workspace.select_session(key.clone(), 1, window, cx);
+                assert!(workspace.session_list.focus.is_focused(window));
+                assert!(pending.get().is_some_and(|open| !open.focus));
+                workspace.select_session(key, 2, window, cx);
+                assert!(pending.get().is_some_and(|open| open.focus));
+            });
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn shortcut_and_original_have_distinct_keyboard_and_rename_targets() {
+        let mut cx = ::gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        cx.add_empty_window().update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            workspace.update(cx, |workspace, cx| {
+                let key = ChatKey::Codex("only".into());
+                workspace.sessions.make_mut().push(ConversationSummary {
+                    key: key.clone(),
+                    proteus_session_id: None,
+                    parent: None,
+                    workspace_path: "/project".into(),
+                    message_count: 1,
+                    updated_at_ms: None,
+                    preview: Some("Only chat".into()),
+                    activity: None,
+                });
+                let _ = workspace.render_sessions(window, cx);
+                workspace.session_list.scroll.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                });
+                prefs::update(cx, |p| p.sessions.set_pinned(&key, true));
+                let _ = workspace.render_sessions(window, cx);
+                assert_eq!(
+                    workspace.session_list.scroll.logical_scroll_top().item_ix,
+                    0
+                );
+                assert_eq!(workspace.session_list.session_slots.len(), 2);
+                for place in [SessionPlace::Shortcut, SessionPlace::Tree] {
+                    workspace.step_session(1, cx);
+                    let (dir, target, slot) = workspace.session_action_target().unwrap();
+                    assert_eq!(dir, key);
+                    assert_eq!(target, place);
+                    workspace.start_rename(dir, target, window, cx);
+                    let _ = workspace.render_sessions(window, cx);
+                    let slots = &workspace.session_list.slots;
+                    assert!(slots[slot].focus.is_some());
+                    assert_eq!(slots.iter().filter(|s| s.focus.is_some()).count(), 1);
+                    let input = workspace.renaming.as_ref().unwrap().input.entity_id();
+                    assert!(workspace.finish_rename(input, false, cx));
+                }
+                workspace.step_session(-1, cx);
+                assert_eq!(
+                    workspace.session_action_target().unwrap().1,
+                    SessionPlace::Shortcut
+                );
+                prefs::update(cx, |p| p.sessions.set_pinned(&key, false));
+                let _ = workspace.render_sessions(window, cx);
+                assert_eq!(
+                    workspace.session_action_target().unwrap().1,
+                    SessionPlace::Tree
+                );
             });
         });
     }

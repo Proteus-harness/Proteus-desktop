@@ -12,12 +12,14 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+use crate::sessions::SessionPlace;
 use crate::ui::workspace::Workspace;
 use crate::ui::{format, prefs};
 
 /// The session whose name is being edited in the list.
 pub(in crate::ui) struct Renaming {
     pub key: ChatKey,
+    pub(super) place: SessionPlace,
     pub input: Entity<InputState>,
     initial_title: SharedString,
     _events: Subscription,
@@ -31,6 +33,25 @@ pub(super) fn pin_label(pinned: bool) -> &'static str {
     }
 }
 
+pub(super) fn project_pin_label(pinned: bool) -> &'static str {
+    if pinned {
+        "Открепить проект"
+    } else {
+        "Закрепить проект"
+    }
+}
+
+pub(super) fn set_project_pinned(path: &Path, pinned: bool, cx: &mut App) {
+    prefs::update(cx, |preferences| {
+        if pinned {
+            preferences.pinned_projects.insert(path.to_path_buf());
+        } else {
+            preferences.pinned_projects.remove(path);
+        }
+    });
+    cx.refresh_windows();
+}
+
 /// Resolve the target when the menu opens, not on every project-row render.
 pub(super) fn project(
     menu: PopupMenu,
@@ -42,17 +63,19 @@ pub(super) fn project(
         return menu;
     };
     let (caption, open) = project_open_item(path, &owner, cx);
+    let pinned = prefs::current(cx).pinned_projects.contains(path.as_ref());
+    let pin = PopupMenuItem::new(project_pin_label(pinned)).on_click({
+        let path = path.clone();
+        move |_, _, cx| set_project_pinned(&path, !pinned, cx)
+    });
     let (workspace, path) = (workspace.clone(), path.clone());
-    menu.label(caption)
-        .item(open)
-        .separator()
-        .item(
-            PopupMenuItem::new("Новый чат").on_click(move |_, window, cx| {
-                let _ = workspace.update(cx, |this, cx| {
-                    this.new_chat_in(path.to_path_buf(), window, cx);
-                });
-            }),
-        )
+    menu.label(caption).item(open).item(pin).separator().item(
+        PopupMenuItem::new("Новый чат").on_click(move |_, window, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                this.new_chat_in(path.to_path_buf(), window, cx);
+            });
+        }),
+    )
 }
 
 fn project_open_item(
@@ -83,6 +106,7 @@ fn project_open_item(
 pub(super) fn build(
     menu: PopupMenu,
     dir: &Rc<ChatKey>,
+    place: SessionPlace,
     workspace: &WeakEntity<Workspace>,
     cx: &App,
 ) -> PopupMenu {
@@ -114,21 +138,27 @@ pub(super) fn build(
             prefs::update(cx, |p| p.sessions.set_archived(&dir, true))
         })
     };
-    menu.item(item(
-        "Переименовать",
-        |this, dir, window, cx| this.start_rename(dir, window, cx),
-    ))
-    .item(pin)
-    .item(archive)
-    .item(item("Удалить чат", |this, dir, window, cx| {
-        this.confirm_delete(dir, window, cx)
-    }))
+    let rename = PopupMenuItem::new("Переименовать").on_click({
+        let (workspace, dir) = (workspace.clone(), dir.clone());
+        move |_, window, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                this.start_rename((*dir).clone(), place, window, cx)
+            });
+        }
+    });
+    menu.item(rename)
+        .item(pin)
+        .item(archive)
+        .item(item("Удалить чат", |this, dir, window, cx| {
+            this.confirm_delete(dir, window, cx)
+        }))
 }
 
 impl Workspace {
-    pub(in crate::ui) fn start_rename(
+    pub(super) fn start_rename(
         &mut self,
         dir: ChatKey,
+        place: SessionPlace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -161,6 +191,7 @@ impl Workspace {
         });
         self.renaming = Some(Renaming {
             key: dir,
+            place,
             initial_title: input.read(cx).value(),
             input,
             _events: events,
@@ -176,7 +207,9 @@ impl Workspace {
         window: &Window,
         cx: &App,
     ) -> bool {
-        self.session_list.cursor.take_if(|key| keys.contains(key));
+        self.session_list
+            .cursor
+            .take_if(|(key, _)| keys.contains(key));
         for key in keys {
             self.session_list.branches.remove(key);
         }
@@ -277,14 +310,14 @@ mod tests {
                     preview: None,
                     activity: None,
                 });
-                this.start_rename(key.clone(), window, cx);
+                this.start_rename(key.clone(), SessionPlace::Tree, window, cx);
                 let input = this.renaming.as_ref().unwrap().input.clone();
                 assert!(this.finish_rename(input.entity_id(), true, cx));
                 assert_eq!(prefs::current(cx).sessions.title(&key), None);
                 this.sessions.make_mut()[0].preview = Some("Первое сообщение".into());
                 assert_eq!(this.session_title_text(&key, cx), "Первое сообщение");
 
-                this.start_rename(key.clone(), window, cx);
+                this.start_rename(key.clone(), SessionPlace::Tree, window, cx);
                 let input = this.renaming.as_ref().unwrap().input.clone();
                 prefs::update(cx, |p| p.sessions.rename(&key, "Из другого окна"));
                 assert!(this.finish_rename(input.entity_id(), true, cx));
@@ -295,7 +328,7 @@ mod tests {
 
                 for (value, expected) in [("Новый заголовок", Some("Новый заголовок")), ("", None)]
                 {
-                    this.start_rename(key.clone(), window, cx);
+                    this.start_rename(key.clone(), SessionPlace::Tree, window, cx);
                     let input = this.renaming.as_ref().unwrap().input.clone();
                     input.update(cx, |input, cx| input.set_value(value, window, cx));
                     assert!(this.finish_rename(input.entity_id(), true, cx));
@@ -400,11 +433,11 @@ mod tests {
                     preview: Some("Unsaved title".into()),
                     activity: None,
                 });
-                this.session_list.cursor = Some(key.clone());
+                this.session_list.cursor = Some((key.clone(), SessionPlace::Tree));
                 this.session_list
                     .branches
                     .extend([key.clone(), other.clone()]);
-                this.start_rename(key.clone(), window, cx);
+                this.start_rename(key.clone(), SessionPlace::Tree, window, cx);
                 let editor = this.renaming.as_ref().unwrap().input.entity_id();
 
                 this.forget_chats(&HashSet::from([key.clone()]), window, cx);
@@ -414,7 +447,7 @@ mod tests {
                 assert!(!this.finish_rename(editor, true, cx));
                 assert!(prefs::current(cx).sessions.get_ref(&key).is_none());
 
-                this.start_rename(key, window, cx);
+                this.start_rename(key, SessionPlace::Tree, window, cx);
                 assert!(this.renaming.is_none());
             });
         });
