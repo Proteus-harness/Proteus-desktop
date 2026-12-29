@@ -15,6 +15,7 @@ pub(super) enum Display {
     Short,
     Peek,
     Full,
+    Page(usize),
 }
 
 struct Sample<S, H> {

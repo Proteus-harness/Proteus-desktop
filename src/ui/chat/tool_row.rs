@@ -8,9 +8,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTool;
 use serde_json::Value;
-use std::{cell::RefCell, collections::HashSet, fmt, ops::Range, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, fmt, ops::Range, sync::Arc};
 
-use super::patch::{MEASURE_CACHE_MIN_BYTES, PreparedDiff, ToolScalarCache, displayed_patch};
+use super::patch::{PreparedDiff, displayed_patch};
 use super::{Chat, reveal_key, row_id};
 use crate::tool_display::{self, ArgumentValue, PlanStep, StepStatus};
 use crate::transcript::tool_args;
@@ -21,13 +21,16 @@ use crate::ui::motion::{Spinner, chevron, preview_reveal, reveal};
 
 mod command_syntax;
 mod elapsed;
+mod pages;
+mod terminal;
 use command_syntax::{Display, Styles};
 pub(super) use elapsed::{CommandElapsed, ElapsedView};
+pub(super) use pages::Pages;
 
 /// Lines of a long block shown until the user asks for all of them.
 const PEEK_LINES: usize = 12;
 const PEEK_CHARS: usize = 2_000;
-/// Even a block shown in full stops somewhere.
+/// Limit work per page, not how far the reader can go.
 const FULL_LINES: usize = 400;
 const FULL_CHARS: usize = 40_000;
 
@@ -37,24 +40,6 @@ pub(super) struct CommandSyntax(
         command_syntax::Cache<AppTranscriptTool, HighlightTheme, (Range<usize>, HighlightStyle)>,
     >,
 );
-
-/// Expanded output needs an exact omitted-line count for its fixed preview.
-/// Keep only that scalar with the immutable tool revision, not its source.
-#[derive(Default)]
-pub(super) struct ResultLines(RefCell<ToolScalarCache<usize, 64>>);
-
-impl ResultLines {
-    fn expanded(&self, key: u64, tool: &Arc<AppTranscriptTool>) -> String {
-        let text = tool.result.as_deref().unwrap_or_default();
-        format::clip_block_counting(text, FULL_LINES, FULL_CHARS, |tail| {
-            if text.len() >= MEASURE_CACHE_MIN_BYTES {
-                self.0.borrow_mut().measure(key, tool, || tail.count())
-            } else {
-                tail.count()
-            }
-        })
-    }
-}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum BlockPart {
@@ -171,7 +156,6 @@ pub(super) fn render_tool(
         shell: matches!(tool.name.as_str(), "shell" | "exec_command"),
         key,
         tool,
-        result_lines: &chat.tool_result_lines,
         command_syntax: &chat.tool_command_syntax,
         full: chat.full_blocks.get(&key),
         clip: external_clip || crate::ui::motion::moving(&reveal_id, expanded, cx),
@@ -250,9 +234,8 @@ struct Fold<'a> {
     shell: bool,
     key: u64,
     tool: &'a Arc<AppTranscriptTool>,
-    result_lines: &'a ResultLines,
     command_syntax: &'a CommandSyntax,
-    full: Option<&'a HashSet<BlockPart>>,
+    full: Option<&'a HashMap<BlockPart, Pages>>,
     clip: bool,
     chat: WeakEntity<Chat>,
 }
@@ -262,7 +245,8 @@ impl Fold<'_> {
     /// the animated preview never paints an extra pair of rounded corners at
     /// the join or inserts a control above the first line when expanded.
     fn block(&self, part: BlockPart, id: ElementId, text: &str, failed: bool, cx: &App) -> Div {
-        let full = self.full.is_some_and(|parts| parts.contains(&part));
+        let pages = self.full.and_then(|parts| parts.get(&part));
+        let full = pages.is_some();
         let long = text.len() > PEEK_CHARS || text.lines().nth(PEEK_LINES).is_some();
         let frame = |surface: Div| {
             clipped_surface(
@@ -336,6 +320,8 @@ impl Fold<'_> {
         } else {
             "Показать больше".to_owned()
         };
+        let (number, start) = pages.map_or((0, 0), |state| state.current(self.tool));
+        let end = if full { pages::end(text, start) } else { 0 };
         let controls = h_flex()
             .gap_1()
             .child(
@@ -364,6 +350,57 @@ impl Fold<'_> {
                         }),
                 ),
             )
+            .when(full && (number > 0 || end < text.len()), |bar| {
+                let turn = |label: &'static str, next: Option<usize>| {
+                    let part = part.clone();
+                    let view = self.chat.clone();
+                    let source = Arc::downgrade(self.tool);
+                    h_flex()
+                        .id(part.id(label, key))
+                        .text_xs()
+                        .chat_disclosure(cx)
+                        .child(label)
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let _ = view.update(cx, |chat, cx| {
+                                let Some(row) = chat.row_of(key) else { return };
+                                let Some(tool) = source.upgrade() else { return };
+                                if !chat.display_transcript().entries()[row]
+                                    .tool
+                                    .as_ref()
+                                    .is_some_and(|t| Arc::ptr_eq(t, &tool))
+                                {
+                                    return;
+                                }
+                                let Some(pages) = chat
+                                    .full_blocks
+                                    .get_mut(&key)
+                                    .and_then(|blocks| blocks.get_mut(&part))
+                                else {
+                                    return;
+                                };
+                                if pages.current(&tool) != (number, start) {
+                                    return;
+                                }
+                                pages.turn(&tool, next);
+                                chat.scroller.update(cx, |state, cx| {
+                                    state.toggled(row..row + 1, false, cx);
+                                    state.jump_to_loaded_row(row, None, cx);
+                                });
+                                cx.notify();
+                            });
+                        })
+                };
+                bar.gap_2()
+                    .when(number > 0, |b| b.child(turn("Назад", None)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Часть {}", number + 1)),
+                    )
+                    .when(end < text.len(), |b| b.child(turn("Далее", Some(end))))
+            })
             .child(kit::copy_button(
                 part.id("copy", key),
                 "Копировать весь текст",
@@ -388,11 +425,21 @@ impl Fold<'_> {
                     .child(bottom_fade(theme.muted))
             },
             || {
-                let shown = match part {
-                    BlockPart::Result => self.result_lines.expanded(key, self.tool),
-                    _ => format::clip_block(text, FULL_LINES, FULL_CHARS),
-                };
-                build(shown, Display::Full)
+                let end = if full { end } else { pages::end(text, 0) };
+                let slice = &text[start..end];
+                let shown = slice
+                    .strip_suffix("\r\n")
+                    .or_else(|| slice.strip_suffix('\n'))
+                    .unwrap_or(slice)
+                    .replace("\r\n", "\n");
+                build(
+                    shown,
+                    if start == 0 {
+                        Display::Full
+                    } else {
+                        Display::Page(start)
+                    },
+                )
             },
         );
         frame(
@@ -475,6 +522,9 @@ fn tool_details(
     let failed = matches!(tool.status.as_str(), "failed" | "denied");
     // A stale or empty preview cannot stand in for a real tool result.
     let show_result = failed || (diff.is_none() && !has_plan);
+    let poll = (tool.name == "write_stdin" && !failed)
+        .then(|| terminal::poll(args, tool.result.as_deref()?))
+        .flatten();
     let details = match patch {
         Some(_) => details.children(diff.map(|diff| {
             clipped_surface(
@@ -488,6 +538,42 @@ fn tool_details(
                 cx,
             )
         })),
+        None if let Some(ref poll) = poll => {
+            let view = fold.chat.clone();
+            details.child(
+                h_flex()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(cx.theme().chat_secondary_foreground)
+                            .child(SelectableText::new(
+                                row_id("poll-caption", key),
+                                poll.caption.clone(),
+                            )),
+                    )
+                    .when(
+                        poll.output.len() <= PEEK_CHARS
+                            && poll.output.lines().nth(PEEK_LINES).is_none(),
+                        |bar| {
+                            bar.child(kit::copy_button(
+                                row_id("copy-poll", key),
+                                "Копировать исходный результат",
+                                move |cx| {
+                                    view.read_with(cx, |chat, _| {
+                                        chat.tool_block_source(key, &BlockPart::Result)
+                                            .map(str::to_owned)
+                                    })
+                                    .ok()
+                                    .flatten()
+                                },
+                            ))
+                        },
+                    ),
+            )
+        }
         None if has_plan => details.child(plan_list(plan, cx)),
         None if code_mode => details,
         None => details.children(argument_details(fold, tool, cx)),
@@ -495,6 +581,7 @@ fn tool_details(
     let result = tool
         .result
         .as_deref()
+        .map(|raw| poll.as_ref().map_or(raw, |p| p.output))
         .filter(|result| show_result && !result.trim().is_empty())
         .map(|result| {
             fold.block(
@@ -567,37 +654,43 @@ fn argument_details<'a>(
     // A headline subject is only excluded when the details actually show it.
     // Non-text subjects without a dedicated preview still belong in the list.
     let shown_subject = full_subject.as_ref().and(subject).map(|(key, _)| key);
-    let rows = tool_display::other_args(args, shown_subject).map(move |(name, value)| {
-        let name = SharedString::from(name);
-        let part = BlockPart::Argument(name.clone());
-        let value_id = part.id("argument", key);
-        match value {
-            ArgumentValue::Block(text) => {
-                let block = fold.block(part, value_id, text, false, cx);
-                detail_section(name, block, cx).into_any_element()
+    let rows = tool_display::other_args(args, shown_subject)
+        .filter(move |(name, _)| {
+            !(tool.name == "write_stdin"
+                && *name == "chars"
+                && args.get("chars").and_then(Value::as_str) == Some(""))
+        })
+        .map(move |(name, value)| {
+            let name = SharedString::from(name);
+            let part = BlockPart::Argument(name.clone());
+            let value_id = part.id("argument", key);
+            match value {
+                ArgumentValue::Block(text) => {
+                    let block = fold.block(part, value_id, text, false, cx);
+                    detail_section(name, block, cx).into_any_element()
+                }
+                ArgumentValue::Inline(value) => h_flex()
+                    .gap_2()
+                    .items_start()
+                    .min_w_0()
+                    .text_xs()
+                    .font_family(mono.clone())
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(relative(0.4))
+                            .text_color(theme.muted_foreground)
+                            .child(faded(format!("{name}:"))),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(SelectableText::new(value_id, value)),
+                    )
+                    .into_any_element(),
             }
-            ArgumentValue::Inline(value) => h_flex()
-                .gap_2()
-                .items_start()
-                .min_w_0()
-                .text_xs()
-                .font_family(mono.clone())
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(relative(0.4))
-                        .text_color(theme.muted_foreground)
-                        .child(faded(format!("{name}:"))),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(SelectableText::new(value_id, value)),
-                )
-                .into_any_element(),
-        }
-    });
+        });
     full_subject.into_iter().chain(rows)
 }
 
@@ -639,10 +732,9 @@ mod status_tests {
     use super::{ToolStatus, more_label};
 
     #[test]
-    fn expanded_result_refreshes_cached_tail_count_after_replacement() {
-        use super::{AppTranscriptTool, Arc, FULL_CHARS, FULL_LINES, ResultLines, Value, format};
-
-        let lines = ResultLines::default();
+    fn browsing_an_old_output_does_not_pin_it_or_reuse_offsets_for_a_new_revision() {
+        use super::{AppTranscriptTool, Arc, Pages, Value};
+        let mut pages = Pages::default();
         let mut tool = Arc::new(AppTranscriptTool {
             parent_call_id: None,
             call_id: "one".into(),
@@ -650,17 +742,18 @@ mod status_tests {
             args: Value::Null,
             effective_args: None,
             status: "done".into(),
-            result: Some("первая строка\r\n".repeat(6000)),
+            result: Some("row\n".repeat(540)),
             metadata: Value::Null,
             terminal: None,
         });
-        let expected = |tool: &AppTranscriptTool| {
-            format::clip_block(tool.result.as_deref().unwrap(), FULL_LINES, FULL_CHARS)
-        };
-        assert_eq!(lines.expanded(17, &tool), expected(&tool));
+        pages.turn(&tool, Some(1600));
+        assert_eq!(pages.current(&tool), (1, 1600));
         assert_eq!(Arc::strong_count(&tool), 1);
-        Arc::make_mut(&mut tool).result = Some("другая строка\r\n".repeat(4000));
-        assert_eq!(lines.expanded(17, &tool), expected(&tool));
+        pages.turn(&tool, None);
+        assert_eq!(pages.current(&tool), (0, 0));
+        pages.turn(&tool, Some(1600));
+        Arc::make_mut(&mut tool).result = Some("short".into());
+        assert_eq!(pages.current(&tool), (0, 0));
     }
 
     #[test]

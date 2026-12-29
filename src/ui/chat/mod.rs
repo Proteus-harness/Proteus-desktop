@@ -260,11 +260,10 @@ pub(super) struct Chat {
     row_positions: HashMap<u64, usize>,
     expanded: HashSet<u64>,
     /// Individual result/argument blocks the user asked to see in full.
-    full_blocks: HashMap<u64, HashSet<tool_row::BlockPart>>,
+    full_blocks: HashMap<u64, HashMap<tool_row::BlockPart, tool_row::Pages>>,
     /// Shared diff state survives folding and virtualized chat rows.
     tool_diffs: HashMap<u64, patch::PreparedDiff>,
     patch_stats: patch::PatchStats,
-    tool_result_lines: tool_row::ResultLines,
     tool_command_syntax: tool_row::CommandSyntax,
     /// Resident calls in open runs; a page can evict the current header.
     open_chains: HashSet<u64>,
@@ -560,7 +559,6 @@ impl Chat {
             full_blocks: HashMap::new(),
             tool_diffs: HashMap::new(),
             patch_stats: patch::PatchStats::default(),
-            tool_result_lines: tool_row::ResultLines::default(),
             tool_command_syntax: tool_row::CommandSyntax::default(),
             open_chains: HashSet::new(),
             fresh_rows: Recent::default(),

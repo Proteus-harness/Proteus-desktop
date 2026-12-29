@@ -166,9 +166,9 @@ impl Chat {
         cx: &mut Context<Self>,
     ) {
         let blocks = self.full_blocks.entry(key).or_default();
-        let open = !blocks.remove(&part);
+        let open = blocks.remove(&part).is_none();
         if open {
-            blocks.insert(part.clone());
+            blocks.insert(part.clone(), Default::default());
         } else if blocks.is_empty() {
             self.full_blocks.remove(&key);
         }
