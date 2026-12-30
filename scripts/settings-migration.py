@@ -737,29 +737,43 @@ STOCK_TOOL_POLICY_LINE = re.compile(
     rb'|opencode_prompt|opencode_compact) = \[[^\n]*\]))\n'
 )
 STOCK_MODEL_IDLE_LINE = re.compile(rb'(?m)^http_model_idle_ms = [1-9][0-9]*\r?\n')
+STOCK_MODEL_WARM_LINE = re.compile(rb'(?m)^http_model_warm_limit = [1-9][0-9]*\r?\n')
 
 
-def has_stock_model_idle(template):
-    """Recognize only a bundled model-only setting, never a line inside a prompt."""
-    before = STOCK_MODEL_IDLE_LINE.sub(b'', template)
-    if before == template:
-        return False
+def stock_model_policies(template):
+    """Validate both generations. Text inside prompts must not count as policy."""
+    no_limit = STOCK_MODEL_WARM_LINE.sub(b'', template)
+    before = STOCK_MODEL_IDLE_LINE.sub(b'', no_limit)
+    if before == no_limit:
+        return False, False
     expected = structured(template, '.toml')
+    for component in expected.get('components', {}).values():
+        if 'http_model_warm_limit' in component:
+            limit = component.pop('http_model_warm_limit')
+            if (type(limit) is not int or not 0 < limit <= 0xffff
+                    or 'http_model_idle_ms' not in component):
+                return False, False
+    if structured(no_limit, '.toml') != expected:
+        return False, False
     for component in expected.get('components', {}).values():
         if 'http_model_idle_ms' in component:
             delay = component.pop('http_model_idle_ms')
             if (type(delay) is not int or not 0 < delay <= 0xffff_ffff
                     or component.get('release_when_idle')
                     or component.get('exports', {}).keys() != {'model'}):
-                return False
-    return structured(before, '.toml') == expected
+                return False, False
+    if structured(before, '.toml') != expected:
+        return False, False
+    return True, no_limit != template
 
 
-def stock_tool_policy_updates(installed, bundled, *, recover_partial=False, tools=True, model_idle=False):
+def stock_tool_policy_updates(installed, bundled, *, recover_partial=False, tools=True,
+                              model_idle=False, model_warm=False):
     """Refresh only byte-identical copies of earlier bundled profiles."""
     updates = {}
     for source in settings_tree(bundled, suffix='.toml'):
-        model_profile = model_idle and source.parent == bundled and is_profile_filename(source.name)
+        model_profile = ((model_idle or model_warm) and source.parent == bundled
+                         and is_profile_filename(source.name))
         if not tools and not model_profile:
             continue
         template = source.read_bytes()
@@ -772,9 +786,15 @@ def stock_tool_policy_updates(installed, bundled, *, recover_partial=False, tool
                 previous.add(STOCK_TOOL_POLICY_LINE.sub(
                     lambda line: b'' if line.lastgroup == policy else line[0], template,
                 ))
-        if model_profile and has_stock_model_idle(template):
-            # A pre-v3 install may be missing both generations of policies.
-            previous.update(STOCK_MODEL_IDLE_LINE.sub(b'', data) for data in [template, *previous])
+        if model_profile:
+            idle, warm = stock_model_policies(template)
+            # Walk back through shipped versions, never a limit without a timeout.
+            variants = [template, *previous]
+            if warm and model_warm:
+                variants = [STOCK_MODEL_WARM_LINE.sub(b'', data) for data in variants]
+                previous.update(variants)
+            if idle and model_idle and (not warm or model_warm):
+                previous.update(STOCK_MODEL_IDLE_LINE.sub(b'', data) for data in variants)
         previous.discard(template)
         if not previous:
             continue
@@ -796,7 +816,8 @@ def upgrade_stock_tool_policies(args):
     # A previous launcher could create v1 before the bundle supplied the policies.
     marker = installed / '.stock-tool-policies-v3'
     idle_marker = installed / '.stock-model-idle-v1'
-    if marker.exists() and idle_marker.exists():
+    warm_marker = installed / '.stock-model-warm-v1'
+    if marker.exists() and idle_marker.exists() and warm_marker.exists():
         return
     # Desktop and the bundled Core profiles can be updated independently.
     # An older or partial bundle must not consume the one-time migration.
@@ -806,12 +827,14 @@ def upgrade_stock_tool_policies(args):
         return
     tools = (not marker.exists()
              and {line.lastgroup for line in STOCK_TOOL_POLICY_LINE.finditer(default)} == {'discovery', 'hooks'})
-    model_idle = not idle_marker.exists() and has_stock_model_idle(default)
-    if not tools and not model_idle:
+    idle, warm = stock_model_policies(default)
+    model_idle = not idle_marker.exists() and idle
+    model_warm = not warm_marker.exists() and warm
+    if not tools and not model_idle and not model_warm:
         return
     updates = stock_tool_policy_updates(
         installed, bundled, recover_partial=(installed / '.stock-tool-policies-v1').is_file(),
-        tools=tools, model_idle=model_idle,
+        tools=tools, model_idle=model_idle, model_warm=model_warm,
     )
     incomplete = False
     hook_profiles = installed.glob('*.toml') if tools else ()
@@ -837,6 +860,8 @@ def upgrade_stock_tool_policies(args):
             marker.touch()
         if model_idle:
             idle_marker.touch()
+        if model_warm:
+            warm_marker.touch()
 
 
 # Exact decoded System text shipped before and at Core 1da62ee8. Match

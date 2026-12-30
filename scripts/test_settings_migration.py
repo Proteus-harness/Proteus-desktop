@@ -357,6 +357,47 @@ class SettingsMigrationTests(unittest.TestCase):
         launch()
         self.assertEqual(self.profile.read_bytes(), old)
 
+        # Installing a newer Core after the timeout migration must still reach
+        # an untouched profile, not a reverted or customized one.
+        warm_marker = installed / '.stock-model-warm-v1'
+        self.assertFalse(warm_marker.exists())
+        warm = new.replace(b'command =', b'http_model_warm_limit = 1\ncommand =')
+        for name in ('config.toml', 'codex.config.toml', *custom):
+            (bundled / name).write_bytes(warm)
+        launch()
+        self.assertTrue(warm_marker.is_file())
+        self.assertEqual(self.profile.read_bytes(), old)
+        self.assertEqual(destinations[1].read_bytes(), warm)
+        for name, data in custom.items():
+            self.assertEqual((installed / name).read_bytes(), data)
+        destinations[1].write_bytes(new)
+        launch()
+        self.assertEqual(destinations[1].read_bytes(), new)
+
+    def test_model_limit_migration_can_skip_a_release_but_not_edit_embedded_text(self):
+        changes = migration_helpers()['stock_tool_policy_updates']
+        installed = self.agent / 'configs'
+        bundled = self.root / 'bundle'
+        bundled.mkdir()
+        original = (b'[components.model]\ncommand = "model-pack"\n'
+                    b'[components.model.exports.model.codex]\n')
+        idle = b'http_model_idle_ms = 300000\n'
+        warm = b'http_model_warm_limit = 1\n'
+        new = original.replace(b'command =', idle + warm + b'command =')
+        self.profile.write_bytes(original)
+        (bundled / 'config.toml').write_bytes(new)
+        for name, template in {
+            'embedded.config.toml': b'prompt = """\n' + warm + b'"""\n' + new,
+            'excess.config.toml': new.replace(warm, b'http_model_warm_limit = 65536\n'),
+            'invalid.config.toml': new.replace(idle, b''),
+            'mixed.config.toml': new + b'[components.model.exports.tool.other]\n',
+        }.items():
+            (installed / name).write_bytes(template.replace(idle, b'').replace(warm, b'')
+                                           .replace(b'http_model_warm_limit = 65536\n', b''))
+            (bundled / name).write_bytes(template)
+        self.assertEqual(changes(installed, bundled, model_idle=True, model_warm=True),
+                         {self.profile: new})
+
     def test_model_idle_policy_recognizes_pre_v3_but_not_embedded_text_or_mixed_components(self):
         changes = migration_helpers()['stock_tool_policy_updates']
         installed = self.agent / 'configs'

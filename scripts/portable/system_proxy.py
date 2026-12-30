@@ -69,11 +69,15 @@ def environment(inherited):
 def needs_stock_upgrade(share, configs):
     if not (configs / ".stock-tool-policies-v3").exists():
         return True
-    if (configs / ".stock-model-idle-v1").exists():
+    idle = not (configs / ".stock-model-idle-v1").exists()
+    warm = not (configs / ".stock-model-warm-v1").exists()
+    if not idle and not warm:
         return False
     # Avoid loading the migration helper on every launch with older bundles.
     try:
-        return b"http_model_idle_ms" in (share / "configs/config.toml").read_bytes()
+        default = (share / "configs/config.toml").read_bytes()
+        return ((idle and b"http_model_idle_ms" in default)
+                or (warm and b"http_model_warm_limit" in default))
     except OSError:
         return False
 
