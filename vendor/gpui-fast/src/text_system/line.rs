@@ -553,6 +553,19 @@ fn paint_line(
     window.paint_layer(line_bounds, |window| {
         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
         let baseline_offset = point(px(0.), padding_top + layout.ascent);
+        let mut glyph_painter = crate::fast::glyphs::LineGlyphPainter::new(window);
+        if is_outside_content_mask(
+            origin.y,
+            layout,
+            line_height,
+            baseline_offset.y,
+            decoration_runs,
+            wrap_boundaries,
+            window,
+            &glyph_painter,
+        ) {
+            return Ok(());
+        }
         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
         let mut decoration_runs = decoration_runs.iter();
         let mut wraps = wrap_boundaries.iter().peekable();
@@ -560,7 +573,6 @@ fn paint_line(
         let mut color = black();
         let mut current_underline: Option<(Point<Pixels>, UnderlineStyle, Range<usize>)> = None;
         let mut current_strikethrough: Option<(Point<Pixels>, StrikethroughStyle)> = None;
-        let mut glyph_painter = crate::fast::glyphs::LineGlyphPainter::new(window);
         let mut glyph_origin = point(
             aligned_origin_x(
                 origin,
@@ -816,58 +828,54 @@ fn paint_line(
     })
 }
 
-/// Whether no glyph of the line can intersect `mask`, so painting it would add nothing.
-///
-/// This mirrors the per-glyph check in `paint_line`: rows only move down, by `line_height` at
-/// each wrap, so the first row and the tallest run on the last row bound every glyph. Lines
-/// with underlines or strikethroughs are always painted, since those report to callers.
-// Unused outside tests: fast::text::line_paint_bounds culls lines by their glyphs' painted bounds.
-#[cfg(test)]
+/// A clipped layer still runs its painter: glyphs and emoji can reach outside the line box.
+/// Only skip the foreground loop when its own reach test rejects every run.
 fn is_outside_content_mask(
-    origin: Point<Pixels>,
+    origin_y: Pixels,
     layout: &LineLayout,
     line_height: Pixels,
+    baseline_offset: Pixels,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
-    mask: &Bounds<Pixels>,
-    text_system: &crate::WindowTextSystem,
+    window: &mut Window,
+    glyph_painter: &crate::fast::glyphs::LineGlyphPainter,
 ) -> bool {
-    // Culling relies on wrapped rows only moving down, which a negative or NaN line height breaks.
-    if line_height < px(0.) || line_height.0.is_nan() {
+    let mask = window.content_mask().bounds;
+    let first_baseline = origin_y + baseline_offset;
+    if !mask.is_empty() && first_baseline >= mask.top() && first_baseline < mask.bottom() {
         return false;
     }
-    let below_mask = origin.y >= mask.bottom();
-    // Most lines start inside the mask, so rule them out before scanning the decorations.
-    if !below_mask && origin.y >= mask.top() {
-        return false;
-    }
-    if decoration_runs
-        .iter()
-        .any(|run| run.underline.is_some() || run.strikethrough.is_some())
+    // Underlines can call user code even off screen. Neither decoration uses glyph reach.
+    if crate::fast::glyph_transform::is_transformed(window)
+        || decoration_runs
+            .iter()
+            .any(|run| run.underline.is_some() || run.strikethrough.is_some())
     {
         return false;
     }
-    if below_mask {
+    if mask.is_empty() {
         return true;
     }
-    let mut last_row_y = origin.y;
-    // Add `line_height` once per wrap, as paint_line does, rather than multiplying by the wrap
-    // count: in f32 the two can differ by a few ULPs, and the cull decision has to match the
-    // per-glyph check exactly, even for a glyph that only touches the mask's edge. The loop also
-    // stops at the first row that reaches the mask.
-    for _ in wrap_boundaries {
-        last_row_y += line_height;
-        if last_row_y >= mask.top() {
-            return false;
+    if line_height < px(0.) || !line_height.0.is_finite() || !first_baseline.0.is_finite() {
+        return false;
+    }
+
+    // Below the mask the first row is closest. Above it, advance to the last row with
+    // the very same f32 additions as paint_line, bailing out if we cross the top.
+    let mut row_y = origin_y;
+    if first_baseline < mask.top() {
+        for _ in wrap_boundaries {
+            row_y += line_height;
+            if row_y + baseline_offset >= mask.top() {
+                return false;
+            }
         }
     }
     layout.runs.iter().all(|run| {
-        last_row_y
-            + text_system
-                .bounding_box(run.font_id, layout.font_size)
-                .size
-                .height
-            <= mask.top()
+        let size = crate::fast::glyphs::bounding_box(window, run.font_id, layout.font_size).size;
+        !glyph_painter.may_reach_y(size, row_y + baseline_offset)
+            // Combining marks and fallback fonts can shift individual glyphs.
+            && run.glyphs.iter().all(|glyph| glyph.position.y == px(0.))
     })
 }
 
@@ -2024,18 +2032,27 @@ mod tests {
             let mask = Bounds::new(point(px(0.), px(100.)), size(px(200.), px(30.)));
             window.with_content_mask(Some(crate::ContentMask { bounds: mask }), |window| {
                 let mask = window.content_mask().bounds;
-                for y in [px(0.), px(200.)] {
-                    let origin = point(px(4.), y);
-                    let culled = std::slice::from_ref(&plain);
-                    assert!(is_outside_content_mask(
-                        origin,
+                let clipped = |y,
+                               decoration: &DecorationRun,
+                               boundaries: &[WrapBoundary],
+                               window: &mut Window| {
+                    let painter = crate::fast::glyphs::LineGlyphPainter::new(window);
+                    is_outside_content_mask(
+                        y,
                         &layout,
                         px(20.),
-                        culled,
-                        &wraps,
-                        &mask,
-                        window.text_system()
-                    ));
+                        px(14.),
+                        std::slice::from_ref(decoration),
+                        boundaries,
+                        window,
+                        &painter,
+                    )
+                };
+                for y in [px(0.), px(200.)] {
+                    let origin = point(px(4.), y);
+                    assert!(clipped(y, &plain, &[], window));
+                    assert!(clipped(y, &plain, &wraps, window));
+                    assert!(!clipped(y, &struck, &wraps, window));
                     assert_eq!(paint(origin, &plain, window), "[]");
                     assert_eq!(
                         window.next_frame.scene.len(),
@@ -2046,6 +2063,23 @@ mod tests {
                 let mut painted_lines = 0;
                 for step in -40..=40 {
                     let origin = point(px(4.), px(100. + step as f32 * 1.75));
+                    // Check reach itself, not just the smaller rasterized sprites. Each run
+                    // starts a new row here, so its first glyph is at the aligned origin.
+                    if clipped(origin.y, &plain, &wraps, window) {
+                        let mut row = origin;
+                        for run in &layout.runs {
+                            let size = window
+                                .text_system()
+                                .bounding_box(run.font_id, layout.font_size)
+                                .size;
+                            assert!(!crate::fast::glyphs::may_reach(
+                                Bounds::new(row, size),
+                                px(14.),
+                                &mask
+                            ));
+                            row.y += px(20.);
+                        }
+                    }
                     let sprites = paint(origin, &plain, window);
                     assert_eq!(
                         sprites,
@@ -2055,6 +2089,64 @@ mod tests {
                     painted_lines += (sprites != "[]") as usize;
                 }
                 assert!(painted_lines > 0);
+            });
+        });
+    }
+
+    #[test]
+    fn clipped_line_keeps_offset_glyphs_emoji_and_underline_callbacks() {
+        let mut cx = TestAppContext::build_with_text_system(
+            crate::TestDispatcher::new(0),
+            None,
+            Arc::new(crate::text_system::font_resolution_tests::CountingTextSystem::new(1)),
+        );
+        test_underline_handler_at_scales(&mut cx, |window, cx| {
+            let mask = Bounds::new(point(px(0.), px(100.)), size(px(200.), px(30.)));
+            window.with_content_mask(Some(crate::ContentMask { bounds: mask }), |window| {
+                // The middle glyphs alone reach the mask, from either side of it.
+                for y in [px(0.), px(200.)] {
+                    let mut line =
+                        make_shaped_line("abcd", &[(0, 0.), (1, 8.), (2, 16.), (3, 24.)], 32., &[]);
+                    let run = &mut Arc::get_mut(&mut line.layout).unwrap().runs[0];
+                    let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+                    for glyph in &mut glyphs[1..3] {
+                        glyph.id = GlyphId(1);
+                        glyph.position.y = px(96.) - y;
+                    }
+                    glyphs[2].is_emoji = true;
+                    run.glyphs = ShapedGlyphs::from_vec(glyphs);
+                    let origin = point(px(4.), y);
+                    window.next_frame.scene.clear();
+                    line.paint(origin, px(20.), TextAlign::Left, None, window, cx)
+                        .unwrap();
+                    assert_eq!(window.next_frame.scene.monochrome_sprites.len(), 1);
+                    assert_eq!(window.next_frame.scene.polychrome_sprites.len(), 1);
+                }
+
+                let line = make_shaped_line(
+                    "a",
+                    &[(0, 0.)],
+                    8.,
+                    &[DecorationRun {
+                        len: 1,
+                        color: black(),
+                        background_color: None,
+                        underline: Some(UnderlineStyle::default()),
+                        strikethrough: None,
+                    }],
+                );
+                let mut ranges = Vec::new();
+                line.paint_with_underline_handler(
+                    point(px(4.), px(200.)),
+                    px(20.),
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                    |range, _, _, _, _| ranges.push(range),
+                )
+                .unwrap();
+                assert_eq!(ranges, [0..1]);
             });
         });
     }

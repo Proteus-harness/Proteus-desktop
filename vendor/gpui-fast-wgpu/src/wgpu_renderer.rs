@@ -1395,7 +1395,14 @@ impl WgpuRendererCore {
         clear_color: wgpu::Color,
         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<()> {
-        if crate::fast::frame::record_frame(self, scene, frame_view, size, clear_color)? {
+        if crate::fast::frame::record_frame(
+            self,
+            scene,
+            frame_view,
+            size,
+            clear_color,
+            queries.as_deref_mut(),
+        )? {
             return Ok(());
         }
         let mut instance_offset = 0;
@@ -3017,6 +3024,20 @@ mod tests {
         let stats = renderer.take_gpu_stats()?;
         let expected_frames = |supported: bool| if supported { frame_count } else { 0 };
         assert_eq!(stats.frame_times.len(), expected_frames(has_timestamps));
+        if has_timestamps {
+            // A single short pass can fall below the timestamp resolution.
+            assert!(stats.frame_times.iter().any(|time| !time.is_zero()));
+        }
+        assert_eq!(
+            stats.vertex_shader_invocations.len(),
+            expected_frames(has_pass_statistics)
+        );
+        assert!(
+            stats
+                .vertex_shader_invocations
+                .iter()
+                .all(|&count| count > 0)
+        );
         assert_eq!(
             stats.fragment_shader_invocations.len(),
             expected_frames(has_pass_statistics)

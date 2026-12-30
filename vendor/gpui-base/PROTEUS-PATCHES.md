@@ -328,3 +328,8 @@ font database revision is checked on each pass, including width changes.
 Test `appending_preserves_measured_prefixes_but_replacing_releases_them`
 against a fresh layout. For native timing use the single-line case in
 `docs/cpu-profiling.md` and compare both copied bytes and selection bounds.
+
+`SelectableText::new_prefix` lets a disclosure lay out the visible prefix of
+an independent plain-text run. Hit testing and selection endpoints use the
+painted UTF-8 range, but selecting across the entire participant must include
+the rest of the page. Check `new_prefix_keeps_the_whole_row_between_drag_endpoints`.

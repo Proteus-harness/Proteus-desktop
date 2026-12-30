@@ -70,3 +70,11 @@ texture transports with `rounded_overflow`, including nested clips and
 buffer. The first frame, changes to the subpixel order, and recovery on a
 new device still upload the values before drawing. Unchanged frames omit
 that queue write. This reduces command recording, not the number of draws.
+
+The fast recorder passes `FrameQueries` through to each render pass. With
+`bench-support`, a frame includes the main pass and only the tiles rasterized
+on that frame. A cached tile is not a second GPU draw. No new submit, wait
+or mapping is needed in the recording path. These timestamps measure work
+inside the passes, not compositor presentation or input latency. Check
+`frame_queries_cover_each_rasterized_tile_and_the_main_pass` and, on hardware
+supporting timestamps, `headless_renderer_measures_each_rendered_frame_on_the_gpu`.

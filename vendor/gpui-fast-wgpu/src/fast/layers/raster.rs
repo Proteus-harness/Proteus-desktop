@@ -11,7 +11,7 @@
 
 use gpui::{Rgba, Scene, SceneLayers, TileCoord};
 
-use crate::fast::frame::{DrawGraph, FrameState, FrameTarget, SceneDraw, draw_scene};
+use crate::fast::frame::{DrawGraph, FrameState, FrameTarget, PassQueries, SceneDraw, draw_scene};
 use crate::fast::rounded_clip::{ClipPass, Masks};
 use crate::wgpu_renderer::GlobalParams;
 
@@ -60,6 +60,7 @@ pub(crate) fn rasterize(
     tile: &TileRaster,
     scene_index: usize,
     graph: &DrawGraph,
+    queries: PassQueries<'_>,
 ) {
     let layer = &layers.frames[tile.layer];
     let Some(view) = state.layers.texture(layer.key, tile.tile) else {
@@ -72,6 +73,7 @@ pub(crate) fn rasterize(
         masks,
         globals,
         encoder,
+        queries,
         &SceneDraw {
             scene: scene_index,
             view,

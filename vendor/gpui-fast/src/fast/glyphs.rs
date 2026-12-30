@@ -329,6 +329,13 @@ impl LineGlyphPainter {
             .contains(line_glyph.origin.x, line_glyph.origin.y + baseline)
     }
 
+    /// Conservative vertical test for all glyphs on one baseline, independent
+    /// of their x positions. Use the same reach as the inner paint loop.
+    pub(crate) fn may_reach_y(&self, size: Size<Pixels>, y: Pixels) -> bool {
+        let reach = GlyphReach::new(size, &self.content_mask);
+        self.transformed || (y > reach.top && y < reach.bottom)
+    }
+
     /// [`Window::paint_glyph`], for the next glyph of the line.
     pub(crate) fn paint_glyph(
         &mut self,

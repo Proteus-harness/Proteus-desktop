@@ -186,3 +186,21 @@ fn combined_tool_run_and_settled_rows_have_the_same_native_height() {
         }
     }
 }
+
+#[::core::prelude::v1::test]
+fn a_clipped_run_covers_each_moving_edge_and_keeps_short_groups_intact() {
+    for step in [12.5, 18., 20., 27.5, 40.] {
+        for fraction in [0., 0.125, 0.5, 0.95, 1., 0.625, 0.] {
+            let motion = RunMotion {
+                viewport: px(721.),
+                step: px(step),
+                fraction,
+                #[cfg(debug_assertions)]
+                trace: (Instant::now(), 1),
+            };
+            assert_eq!(motion.prefix(10), None);
+            let n = motion.prefix(100).unwrap();
+            assert!(n < 100 && (n - 1) as f32 * step >= 721. * fraction);
+        }
+    }
+}

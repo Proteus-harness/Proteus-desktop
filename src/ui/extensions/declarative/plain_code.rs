@@ -8,7 +8,7 @@ use std::cell::OnceCell;
 use super::{code_block, code_geometry::Width, fields::Code, view::DeclarativeView};
 use crate::ui::kit::Pressable as _;
 use crate::ui::{fade, format, kit, motion};
-use gpui_kit::base::SelectableText;
+
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -72,7 +72,7 @@ impl Plain {
         } else {
             preview_text()
         };
-        let body = |text: SharedString| {
+        let body = |text: SharedString, progress| {
             // Reuse the tool body's typography without a second frame,
             // padding, editor, wheel handler, or private scroll container.
             kit::code_surface(cx)
@@ -80,11 +80,12 @@ impl Plain {
                 .min_w_0()
                 .text_size(cx.theme().mono_font_size)
                 .line_height(relative(1.5))
-                .child(
-                    SelectableText::new(SharedString::from(format!("plain-code-text-{id}")), text)
-                        .in_paint_order()
-                        .without_synthetic_auto_scroll(),
-                )
+                .child(motion::OpeningPage {
+                    id: ElementId::Name(format!("plain-code-text-{id}").into()),
+                    text,
+                    progress,
+                    paint_order: true,
+                })
         };
         let disclosure = long.then(|| {
             let toggle_id = id.to_owned();
@@ -125,25 +126,25 @@ impl Plain {
                     .w_full()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(body(text))
+                    .child(body(text, None))
                     .child(
                         fade::bottom(cx.theme().muted, crate::ui::prefs::scaled(56.))
                             .max_h(relative(1.)),
                     )
             };
             if expanded {
-                motion::preview_reveal(
+                motion::preview_page(
                     key.clone(),
                     self.open,
                     cx,
                     || preview(preview_text()),
-                    || body(shown.clone()),
+                    |progress| body(shown.clone(), progress),
                 )
             } else {
                 preview(shown.clone()).into_any_element()
             }
         } else {
-            body(shown.clone()).into_any_element()
+            body(shown.clone(), None).into_any_element()
         };
         // Cloning SharedString shares the immutable source. Copy materializes
         // nothing per frame and always includes bytes outside either preview.

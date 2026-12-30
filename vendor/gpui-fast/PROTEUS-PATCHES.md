@@ -251,3 +251,8 @@ the backend knows which text boundaries are safe to measure independently.
 `AtlasState` forwards raster ownership via `AtlasBackend::insert_cow`. The
 provided implementation delegates to `insert`, so existing backends still
 accept borrowed slices. Keep this hook paired with the WGPU override.
+
+The foreground painter can skip a vertically clipped line if every run misses
+using the same `GlyphReach` as its individual glyphs. Keep the conservative
+path for transforms, displaced glyphs and decorations, including underline
+callbacks. See `clipped_line_keeps_offset_glyphs_emoji_and_underline_callbacks`.

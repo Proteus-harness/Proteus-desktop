@@ -61,6 +61,33 @@ impl FoldedChain {
     }
 }
 
+/// The disclosure grid caps its moving track to one viewport. A run of
+/// ordinary tool headers can prove it fills that track before building the
+/// children: each XSmall chevron alone occupies 3/4 rem, in addition to the
+/// padding between calls. Never estimate the height of a short group.
+struct RunMotion {
+    viewport: Pixels,
+    step: Pixels,
+    fraction: f32,
+    #[cfg(debug_assertions)]
+    trace: (Instant, u64),
+}
+
+impl RunMotion {
+    fn prefix(&self, members: usize) -> Option<usize> {
+        if self.viewport <= px(0.) || self.step <= px(0.) {
+            return None;
+        }
+        // The final member has no bottom padding. Keep a complete extra
+        // member for it and for the snapped bottom edge in the moving grid.
+        let rows = f32::from(self.viewport) / f32::from(self.step);
+        if members <= rows.ceil() as usize + 1 {
+            return None;
+        }
+        Some((rows * self.fraction.clamp(0., 1.)).ceil() as usize + 1)
+    }
+}
+
 #[derive(Default)]
 struct RenderPass {
     chain: Option<ChainRender>,
@@ -360,7 +387,19 @@ impl Chat {
                     let height = prefs::unscaled(window.viewport_size().height, window);
                     let run = self.render_run(
                         reveal_rows(chain.rows.clone(), height),
-                        Some((frame_at, chain.key)),
+                        motion::progress_at(reveal, chain.open, frame_at, cx).map(|fraction| {
+                            RunMotion {
+                                viewport: window.viewport_size().height,
+                                step: rems(0.75).to_pixels(window.rem_size())
+                                    + prefs::scaled(
+                                        TOOL_SPACING.bottom_px() + TOOL_SPACING.top_px(false),
+                                    )
+                                    .to_pixels(window.rem_size()),
+                                fraction,
+                                #[cfg(debug_assertions)]
+                                trace: (frame_at, chain.key),
+                            }
+                        }),
                         progress,
                         cx,
                     );
@@ -505,7 +544,7 @@ impl Chat {
     fn render_run(
         &self,
         run: Range<usize>,
-        moving_at: Option<(Instant, u64)>,
+        moving_at: Option<RunMotion>,
         progress: &mut crate::transcript::subagent::ProgressRows,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -520,20 +559,46 @@ impl Chat {
                 .depth(entries, row, &self.expanded)
                 .map(|depth| (row, depth))
         });
-        for ((row, depth), first, last) in run_member_edges(visible) {
+        let append = |block: Div, ((row, depth), first, last): ((usize, usize), bool, bool)| {
             let entry = &entries[row];
             let body = self.render_member(entry, depth, moving_at.is_some(), cx);
-            block = block.child(run_member(
+            block.child(run_member(
                 div().child(body),
                 row_spacing(entry),
                 first,
                 last,
-            ));
-        }
+            ))
+        };
+        let block = if let Some(motion) = &moving_at {
+            // Count after projection: hidden progress aliases have no height.
+            let projected: Vec<_> = visible.collect();
+            let mut count = projected.len();
+            if let Some(limit) = motion.prefix(count)
+                && projected.iter().all(|&(row, _)| {
+                    let entry = &entries[row];
+                    entry.subagent.is_none()
+                        && !self.expanded.contains(&entry.key)
+                        && entry
+                            .tool
+                            .as_ref()
+                            .is_some_and(|tool| !crate::transcript::subagent::is_task(tool))
+                })
+            {
+                // Keep the full track height. Shrinking it to the mounted
+                // children would apply the easing twice.
+                block = block.min_h(motion.viewport);
+                count = limit;
+            }
+            run_member_edges(projected.into_iter())
+                .take(count)
+                .fold(block, append)
+        } else {
+            run_member_edges(visible).fold(block, append)
+        };
         #[cfg(debug_assertions)]
-        let block = block.when_some(moving_at, |block, (frame_at, head)| {
+        let block = block.when_some(moving_at, |block, motion| {
             block.on_prepaint(move |bounds, _, _| {
-                super::tool_chain::trace_run(head, frame_at, bounds);
+                super::tool_chain::trace_run(motion.trace.1, motion.trace.0, bounds);
             })
         });
         block.into_any_element()

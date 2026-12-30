@@ -21,6 +21,7 @@ mod collapse;
 mod disclosure;
 mod enter;
 mod number;
+mod page;
 mod popup;
 mod reveal;
 mod shimmer;
@@ -33,11 +34,12 @@ mod wave_dots;
 
 pub(super) use collapse::Collapse;
 pub(super) use disclosure::{
-    chevron, clip_row, drive, drive_owned, menu_chevron, moving, moving_at, preview_reveal,
-    progress_at, reveal, reveal_at, settle_disclosures, toggled, toggled_in,
+    chevron, clip_row, drive, drive_owned, menu_chevron, moving, moving_at, preview_page,
+    preview_reveal, progress_at, reveal, reveal_at, settle_disclosures, toggled, toggled_in,
 };
 pub(super) use enter::{fade_in_if, late_in, rise_in, rise_in_if, stagger_in, switch_in};
 pub(super) use number::Number;
+pub(super) use page::OpeningPage;
 pub(super) use popup::{Popup, popup, popup_inner_height, popup_inner_width, restore_focus};
 pub(super) use shimmer::Shimmer;
 pub(super) use slide::{Slide, blend, glide};

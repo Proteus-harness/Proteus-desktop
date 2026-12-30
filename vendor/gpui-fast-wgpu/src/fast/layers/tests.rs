@@ -20,11 +20,11 @@ use gpui::{
 };
 
 use crate::WgpuAtlas;
-use crate::fast::frame::{FrameHost, FrameState, FrameTarget};
+use crate::fast::frame::{FrameHost, FrameState, FrameTarget, PassQueries};
 use crate::fast::layers::TileCache;
 use crate::wgpu_renderer::{
-    GammaParams, GlobalParams, RenderingParameters, WgpuBindGroupLayouts, WgpuPipelines,
-    WgpuRendererCore,
+    FrameQueries, GammaParams, GlobalParams, RenderingParameters, WgpuBindGroupLayouts,
+    WgpuPipelines, WgpuRendererCore,
 };
 
 /// Reuse a target and wait for GPU completion, excluding pixel readback.
@@ -79,6 +79,7 @@ fn rounded_overflow_frame_cost(cx: &mut gpui::TestAppContext) {
                         &view,
                         device_size(side as i32, side as i32),
                         wgpu::Color::WHITE,
+                        None,
                     )
                     .unwrap();
                     let encoded = start.elapsed();
@@ -307,6 +308,46 @@ fn composite_and_compare(harness: &mut Harness, translation: (f32, f32), paths: 
 }
 
 #[test]
+fn frame_queries_cover_each_rasterized_tile_and_the_main_pass() {
+    #[derive(Default)]
+    struct Queries(Vec<&'static str>);
+
+    impl FrameQueries for Queries {
+        fn timestamp_writes(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+            self.0.push("timestamps");
+            None
+        }
+
+        fn pass_began(&mut self, _: &mut wgpu::RenderPass<'_>) {
+            self.0.push("begin");
+        }
+
+        fn pass_ending(&mut self, _: &mut wgpu::RenderPass<'_>) {
+            self.0.push("end");
+        }
+    }
+
+    let Some(mut harness) = Harness::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let tiles = [coord(0, 0), coord(1, 0)];
+    let layer = layer_frame(LayerKey(1), 1, Scene::default(), &tiles);
+    let scene = tiled_scene(layer, &tiles);
+    // The second frame reuses both tiles and only records the main pass.
+    for passes in [tiles.len() + 1, 1] {
+        let mut queries = Queries::default();
+        harness.render_to_texture(
+            &scene,
+            device_size(16, 16),
+            background(),
+            Some(&mut queries),
+        );
+        assert_eq!(queries.0, ["timestamps", "begin", "end"].repeat(passes));
+    }
+}
+
+#[test]
 fn dirty_tiles_are_rasterized_once_they_are_shown() {
     let mut cache = TileCache::default();
     let key = LayerKey(3);
@@ -497,7 +538,7 @@ fn rasterize_and_assemble(harness: &mut Harness, content: Scene, tiles: &[(i32, 
     assemble_tiles(harness, layer, &coords)
 }
 
-fn assemble_tiles(harness: &mut Harness, layer: LayerFrame, coords: &[TileCoord]) -> Vec<u8> {
+fn tiled_scene(layer: LayerFrame, coords: &[TileCoord]) -> Scene {
     let key = layer.key;
     let mut frame = Scene::default();
     for &tile in coords {
@@ -523,6 +564,12 @@ fn assemble_tiles(harness: &mut Harness, layer: LayerFrame, coords: &[TileCoord]
     }
     frame.layers.frames.push(layer);
     frame.finish();
+    frame
+}
+
+fn assemble_tiles(harness: &mut Harness, layer: LayerFrame, coords: &[TileCoord]) -> Vec<u8> {
+    let key = layer.key;
+    let frame = tiled_scene(layer, coords);
     harness.render(&frame, device_size(16, 16), background());
 
     let (min_x, min_y) = (coords[0].x, coords[0].y);
@@ -1023,6 +1070,17 @@ impl Harness {
         size: Size<DevicePixels>,
         clear: Rgba,
     ) -> Vec<u8> {
+        let texture = self.render_to_texture(scene, size, clear, None);
+        read_back(&self.device, &self.queue, &texture, self.format)
+    }
+
+    fn render_to_texture(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+        clear: Rgba,
+        queries: PassQueries<'_>,
+    ) -> wgpu::Texture {
         let (width, height) = (size.width.0 as u32, size.height.0 as u32);
         self.write_globals(width, height);
         self.atlas.before_frame();
@@ -1049,8 +1107,9 @@ impl Harness {
             b: clear.b as f64,
             a: clear.a as f64,
         };
-        crate::fast::frame::record_into(self, scene, &view, size, clear).expect("frame recorded");
-        read_back(&self.device, &self.queue, &texture, self.format)
+        crate::fast::frame::record_into(self, scene, &view, size, clear, queries)
+            .expect("frame recorded");
+        texture
     }
 
     /// Writes the gamma parameters every scene's globals share.

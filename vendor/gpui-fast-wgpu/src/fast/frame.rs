@@ -40,8 +40,10 @@ use crate::fast::layers::{TileCache, composite, raster};
 use crate::fast::pass_state::PassState;
 use crate::fast::rounded_clip::{Clip, ClipPass, ClipSets, Masks};
 use crate::wgpu_renderer::{
-    GlobalParams, InstanceData, WgpuBindGroupLayouts, WgpuPipelines, WgpuRendererCore,
+    FrameQueries, GlobalParams, InstanceData, WgpuBindGroupLayouts, WgpuPipelines, WgpuRendererCore,
 };
+
+pub(crate) type PassQueries<'a> = Option<&'a mut (dyn FrameQueries + 'static)>;
 
 /// The renderer's state that outlives a frame.
 #[derive(Default)]
@@ -257,10 +259,11 @@ pub(crate) fn record_frame(
     frame_view: &wgpu::TextureView,
     size: gpui::Size<gpui::DevicePixels>,
     clear_color: wgpu::Color,
+    queries: PassQueries<'_>,
 ) -> Result<bool> {
     // `Queue::submit` returns `None` on Browser WebGPU (wgpu 31), so callers
     // must not treat `Option<SubmissionIndex>::None` as declining the frame.
-    record_into(renderer, scene, frame_view, size, clear_color)?;
+    record_into(renderer, scene, frame_view, size, clear_color, queries)?;
     Ok(true)
 }
 
@@ -272,11 +275,12 @@ pub(crate) fn record_into(
     frame_view: &wgpu::TextureView,
     size: gpui::Size<gpui::DevicePixels>,
     clear: wgpu::Color,
+    queries: PassQueries<'_>,
 ) -> Result<Option<wgpu::SubmissionIndex>> {
     // The state is taken for the frame so that it can change while the host
     // lends out the GPU objects.
     let mut state = std::mem::take(host.frame_state());
-    let result = record_with(host, &mut state, scene, frame_view, size, clear);
+    let result = record_with(host, &mut state, scene, frame_view, size, clear, queries);
     *host.frame_state() = state;
     result
 }
@@ -288,6 +292,7 @@ fn record_with(
     frame_view: &wgpu::TextureView,
     size: gpui::Size<gpui::DevicePixels>,
     clear: wgpu::Color,
+    queries: PassQueries<'_>,
 ) -> Result<Option<wgpu::SubmissionIndex>> {
     state.bind_groups.begin_frame();
     state.depth.begin_frame();
@@ -374,6 +379,7 @@ fn record_with(
                 &rasters,
                 &raster_indices,
                 &graph,
+                queries,
             );
             state.scene_globals = globals;
             Ok(submission)
@@ -631,6 +637,7 @@ fn record(
     rasters: &[raster::TileRaster],
     raster_indices: &[usize],
     graph: &DrawGraph,
+    mut queries: PassQueries<'_>,
 ) -> Option<wgpu::SubmissionIndex> {
     let mut masks = std::mem::take(&mut state.masks);
     masks.begin_frame();
@@ -651,6 +658,7 @@ fn record(
             tile,
             raster_indices[index],
             graph,
+            queries.as_deref_mut(),
         );
     }
     let main = graph.scenes.len() - 1;
@@ -660,6 +668,7 @@ fn record(
         &mut masks,
         globals,
         &mut encoder,
+        queries,
         &SceneDraw {
             scene: main,
             view: frame_view,
@@ -816,6 +825,7 @@ pub(crate) fn draw_scene(
     masks: &mut Masks,
     globals: &[GlobalParams],
     encoder: &mut wgpu::CommandEncoder,
+    mut queries: PassQueries<'_>,
     draw: &SceneDraw,
 ) {
     let graph = draw.graph;
@@ -849,6 +859,9 @@ pub(crate) fn draw_scene(
 
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(draw.label),
+        timestamp_writes: queries
+            .as_deref_mut()
+            .and_then(|queries| queries.timestamp_writes()),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: draw.view,
             resolve_target: None,
@@ -868,6 +881,9 @@ pub(crate) fn draw_scene(
         }),
         ..Default::default()
     });
+    if let Some(queries) = queries.as_deref_mut() {
+        queries.pass_began(&mut pass);
+    }
     let mut bound = PassState::default();
     let mut viewport = None;
     // The group is fixed for this pass, but the dynamic offset selects a
@@ -1026,7 +1042,9 @@ pub(crate) fn draw_scene(
             PrimitiveBatch::NativeViews(_) => {}
         }
     }
-    drop(pass);
+    if let Some(queries) = queries {
+        queries.pass_ending(&mut pass);
+    }
 }
 
 /// The bind group of an atlas texture, or `None` once the atlas has released

@@ -22,6 +22,8 @@ pub struct SelectableText {
     id: ElementId,
     handle: Option<TextSelectionHandle>,
     text: SharedString,
+    // A partially mounted plain-text document may have a longer whole-row copy.
+    whole_text: Option<SharedString>,
     styled_text: StyledText,
     document_order: Option<u64>,
     synthetic_auto_scroll: bool,
@@ -51,6 +53,21 @@ impl SelectableText {
         Self::build(id.into(), None, text.into())
     }
 
+    /// Mount only a UTF-8 prefix while keeping the full text for whole-row
+    /// selection. The painted run, hit testing and its layout must all refer
+    /// to the same prefix; the fallback is not an extra painted run.
+    ///
+    /// # Panics
+    /// Panics unless `end` is a character boundary in `text`.
+    pub fn new_prefix(id: impl Into<ElementId>, text: SharedString, end: usize) -> Self {
+        if end == text.len() {
+            return Self::new(id, text);
+        }
+        let mut element = Self::new(id, &text[..end]);
+        element.whole_text = Some(text);
+        element
+    }
+
     /// Creates a run that joins the document `handle` belongs to.
     pub fn with_handle(
         id: impl Into<ElementId>,
@@ -66,6 +83,7 @@ impl SelectableText {
             handle,
             styled_text: StyledText::new(text.clone()),
             text,
+            whole_text: None,
             document_order: Some(0),
             synthetic_auto_scroll: true,
             text_style: None,
@@ -278,6 +296,7 @@ impl Element for SelectableText {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let whole_text = self.whole_text.as_ref().unwrap_or(&self.text);
         let handle = window.with_element_state(
             global_id.expect("SelectableText must have a stable element id"),
             |retained: Option<SelectionState>, window| {
@@ -298,8 +317,8 @@ impl Element for SelectableText {
                             (handle.clone(), None)
                         } else {
                             (
-                                TextSelectionHandle::new(self.text.clone(), cx),
-                                Some(self.text.clone()),
+                                TextSelectionHandle::new(whole_text.clone(), cx),
+                                Some(whole_text.clone()),
                             )
                         };
                         let subscription = handle.subscribe(
@@ -319,12 +338,12 @@ impl Element for SelectableText {
                     }
                 };
                 if let Some(owned_text) = &mut state.owned_text
-                    && *owned_text != self.text
+                    && owned_text != whole_text
                 {
                     // Whole-row selection uses the fallback, not the runs
                     // projected by the next paint.
-                    state.handle.set_fallback_copy_text(self.text.clone(), cx);
-                    *owned_text = self.text.clone();
+                    state.handle.set_fallback_copy_text(whole_text.clone(), cx);
+                    *owned_text = whole_text.clone();
                 }
                 (state.handle.clone(), state)
             },
@@ -514,6 +533,47 @@ mod tests {
             assert_eq!(
                 TextSelection::selected_text(window, cx),
                 "start\nsecond\nthird\nend"
+            );
+        });
+    }
+
+    struct PrefixTestView;
+
+    impl Render for PrefixTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(TextSelectionLayer)
+                .child(
+                    div()
+                        .h(px(32.))
+                        .child(SelectableText::new("start", "start")),
+                )
+                .child(div().h(px(32.)).child(SelectableText::new_prefix(
+                    "part",
+                    "front\nхвост".into(),
+                    5,
+                )))
+                .child(div().h(px(32.)).child(SelectableText::new("end", "end")))
+        }
+    }
+
+    #[gpui::test]
+    fn new_prefix_keeps_the_whole_row_between_drag_endpoints(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| PrefixTestView);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let start = point(px(1.), px(12.));
+        let end = point(px(220.), px(76.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert_eq!(
+                TextSelection::selected_text(window, cx),
+                "start\nfront\nхвост\nend"
             );
         });
     }

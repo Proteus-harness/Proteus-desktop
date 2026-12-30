@@ -17,7 +17,7 @@ use crate::transcript::tool_args;
 use crate::ui::fade::faded;
 use crate::ui::format;
 use crate::ui::kit::{self, Frame as _, Pressable as _};
-use crate::ui::motion::{Spinner, chevron, preview_reveal, reveal};
+use crate::ui::motion::{OpeningPage, Spinner, chevron, preview_page, reveal};
 
 mod command_syntax;
 mod elapsed;
@@ -295,7 +295,7 @@ impl Fold<'_> {
                     .child(selectable(text.trim_end().to_owned(), Display::Short)),
             );
         }
-        let build = |text: String, display| {
+        let build = |text: String, display, progress| {
             div()
                 .w_full()
                 .min_w_0()
@@ -303,7 +303,17 @@ impl Fold<'_> {
                 .pt_2()
                 .pb_1()
                 .whitespace_normal()
-                .child(selectable(text, display))
+                .child(if command || matches!(display, Display::Peek) {
+                    selectable(text, display).into_any_element()
+                } else {
+                    OpeningPage {
+                        id: id.clone(),
+                        text: text.into(),
+                        progress,
+                        paint_order: false,
+                    }
+                    .into_any_element()
+                })
         };
         let peek = || format::peek_block(text, PEEK_LINES, PEEK_CHARS);
         let preview = (!full).then(peek);
@@ -413,7 +423,7 @@ impl Fold<'_> {
                         .flatten()
                 },
             ));
-        let body = preview_reveal(
+        let body = preview_page(
             full_reveal_key(self.chat.entity_id(), key, &part),
             full,
             cx,
@@ -421,10 +431,10 @@ impl Fold<'_> {
                 div()
                     .relative()
                     .overflow_hidden()
-                    .child(build(preview.unwrap_or_else(peek), Display::Peek))
+                    .child(build(preview.unwrap_or_else(peek), Display::Peek, None))
                     .child(bottom_fade(theme.muted))
             },
-            || {
+            |progress| {
                 let end = if full { end } else { pages::end(text, 0) };
                 let slice = &text[start..end];
                 let shown = slice
@@ -439,6 +449,7 @@ impl Fold<'_> {
                     } else {
                         Display::Page(start)
                     },
+                    progress,
                 )
             },
         );

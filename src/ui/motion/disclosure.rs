@@ -211,9 +211,27 @@ pub(in crate::ui) fn preview_reveal<P: IntoElement, E: IntoElement>(
     preview: impl FnOnce() -> P,
     content: impl FnOnce() -> E,
 ) -> AnyElement {
+    preview_page(key, open, cx, preview, |_| content())
+}
+
+/// Give plain-text pages the same clock as the clipping grid. A cold open
+/// can spread shaping over the transition. Closing/reversing must retain
+/// the already mounted endpoint, as must reduced motion and settled frames.
+pub(in crate::ui) fn preview_page<P: IntoElement, E: IntoElement>(
+    key: impl Into<SharedString>,
+    open: bool,
+    cx: &App,
+    preview: impl FnOnce() -> P,
+    content: impl FnOnce(Option<f32>) -> E,
+) -> AnyElement {
     let key = key.into();
-    let progress = progress(&key, open, cx);
-    preview_with_progress(key, open, progress, preview, content)
+    let now = Instant::now();
+    let progress = progress_at(&key, open, now, cx);
+    let opening = progress.and_then(|_| {
+        let toggle = cx.global::<Toggles>().entries.get(&key)?;
+        (open && toggle.from == 0.).then(|| toggle.tween.linear(now))
+    });
+    preview_with_progress(key, open, progress, preview, || content(opening))
 }
 
 fn preview_with_progress<P: IntoElement, E: IntoElement>(
@@ -259,10 +277,6 @@ pub(in crate::ui) fn moving_at(key: &str, open: bool, at: Instant, cx: &App) -> 
 }
 
 /// Eased share of the content shown while `toggled` animates `key`.
-fn progress(key: &str, open: bool, cx: &App) -> Option<f32> {
-    progress_at(key, open, Instant::now(), cx)
-}
-
 pub(in crate::ui) fn progress_at(key: &str, open: bool, at: Instant, cx: &App) -> Option<f32> {
     if !moves(cx) || cx.reduce_motion() {
         return None;
