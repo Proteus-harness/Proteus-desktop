@@ -851,8 +851,57 @@ impl DeclarativeView {
         nodes
             .iter()
             .enumerate()
-            .map(|(index, node)| self.node(node, &format!("{path}.{index}"), cx))
+            .map(|(index, node)| self.node(node, &child_path(path, index, node), cx))
             .collect()
+    }
+}
+
+// These terminal leaves never use the structural path when rendered.
+fn child_path<'a>(parent: &'a str, index: usize, node: &Node) -> std::borrow::Cow<'a, str> {
+    if matches!(
+        node,
+        Node::Text { .. }
+            | Node::Metric { .. }
+            | Node::Progress { .. }
+            | Node::Badge { .. }
+            | Node::Spacer {}
+            | Node::Divider {}
+    ) {
+        std::borrow::Cow::Borrowed(parent)
+    } else {
+        std::borrow::Cow::Owned(format!("{parent}.{index}"))
+    }
+}
+
+
+#[cfg(test)]
+mod child_path_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn display_leaves_borrow_while_actions_keep_their_child_index() {
+        let parent = "root.panel.日本語";
+        for (index, json) in [
+            r#"{"type":"text","text":"value"}"#,
+            r#"{"type":"metric","label":"Done","value":"23"}"#,
+            r#"{"type":"progress","value":34}"#,
+            r#"{"type":"badge","label":"OK"}"#,
+            r#"{"type":"spacer"}"#,
+            r#"{"type":"divider"}"#,
+            r#"{"type":"button","label":"Run","action":"run"}"#,
+            r#"{"type":"loading","text":"Wait"}"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let node: Node = serde_json::from_str(json).unwrap();
+            let path = child_path(parent, index, &node);
+            if index < 6 {
+                assert!(matches!(path, std::borrow::Cow::Borrowed(p) if p == parent));
+            } else {
+                assert_eq!(path, format!("{parent}.{index}"));
+            }
+        }
     }
 }
 

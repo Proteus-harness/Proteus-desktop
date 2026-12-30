@@ -72,16 +72,14 @@ pub(super) fn embedded_editor_insets(numbered: bool, window: &Window) -> Pixels 
         }
 }
 
-/// Fallback source already owns a SharedString. Share that snapshot, keeping
-/// only the measured scalar; never allocate a second source for measurement.
+/// The fallback shares its source and remembers only the measured prefix and its maximum width.
 #[derive(Default)]
 struct SourceWidth {
     source: SharedString,
     font: Font,
     size: Pixels,
-    cap: Pixels,
+    scanned: usize,
     width: Pixels,
-    complete: bool,
 }
 
 impl SourceWidth {
@@ -93,18 +91,20 @@ impl SourceWidth {
         cap: Pixels,
         window: &mut Window,
     ) -> Pixels {
-        if self.source == *source
-            && self.font == font
-            && self.size == size
-            && (self.complete || cap <= self.cap)
-        {
-            return self.width.min(cap);
+        if self.source != *source || self.font != font || self.size != size {
+            *self = Self {
+                source: source.clone(),
+                font,
+                size,
+                scanned: 0,
+                width: px(0.),
+            };
         }
-        let mut width = px(0.);
-        let mut complete = true;
-        for line in source.split_terminator('\n') {
+        let font = &self.font;
+        let size = self.size;
+        advance_source_width(source.as_ref(), &mut self.scanned, &mut self.width, cap, |line| {
             // Match the plain SelectableText shaper used by this fallback.
-            let line = SharedString::from(line.trim_end_matches('\r'));
+            let line = SharedString::from(line);
             let run = TextRun {
                 len: line.len(),
                 font: font.clone(),
@@ -113,27 +113,31 @@ impl SourceWidth {
                 underline: None,
                 strikethrough: None,
             };
-            width = width.max(
-                window
-                    .text_system()
-                    .shape_line(line, size, &[run], None)
-                    .width(),
-            );
-            if width >= cap {
-                complete = false;
-                break;
-            }
-        }
-        *self = Self {
-            source: source.clone(),
-            font,
-            size,
-            cap,
-            width,
-            complete,
-        };
-        width.min(cap)
+            window.text_system().shape_line(line, size, &[run], None).width()
+        })
     }
+}
+
+/// Continue a previously measured prefix when the viewport gets wider.
+fn advance_source_width(
+    source: &str,
+    scanned: &mut usize,
+    width: &mut Pixels,
+    cap: Pixels,
+    mut measure: impl FnMut(&str) -> Pixels,
+) -> Pixels {
+    if *scanned == source.len() || (*scanned != 0 && cap <= *width) {
+        return (*width).min(cap);
+    }
+    for raw in source[*scanned..].split_inclusive('\n') {
+        let line = raw.strip_suffix('\n').unwrap_or(raw).trim_end_matches('\r');
+        *width = (*width).max(measure(line));
+        *scanned += raw.len();
+        if *width >= cap {
+            break;
+        }
+    }
+    (*width).min(cap)
 }
 
 fn hidden_edges(width: Pixels, content: Pixels, offset: Pixels) -> (bool, bool) {
@@ -445,8 +449,24 @@ mod inset_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{embedded_editor_height, hidden_edges};
+    use super::{advance_source_width, embedded_editor_height, hidden_edges};
     use gpui_kit::px;
+    #[test]
+    fn widening_source_layout_resumes_after_the_last_measured_line() {
+        let source = "\r\n短行\r\n12345\r\n\n123456789";
+        let (mut scanned, mut width) = (0, px(0.));
+        let mut lines = Vec::new();
+        for (cap, expected, measured) in [(3., 3., 3), (4., 4., 3), (1., 1., 3), (8., 8., 5), (12., 9., 5)] {
+            let got = advance_source_width(source, &mut scanned, &mut width, px(cap), |line| {
+                lines.push(line.to_owned());
+                px(line.chars().count() as f32)
+            });
+            assert_eq!(got, px(expected));
+            assert_eq!(lines.len(), measured);
+        }
+        assert_eq!(lines, ["", "短行", "12345", "", "123456789"]);
+    }
+
     #[test]
     fn actual_horizontal_overflow_reserves_one_track_below_all_source_rows() {
         for scale in [0.75, 1., 1.5, 2.] {

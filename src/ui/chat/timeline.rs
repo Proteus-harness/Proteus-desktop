@@ -8,8 +8,9 @@ use std::{
     rc::Rc,
 };
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, ElementExt as _, Transition, transition};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTurns;
@@ -30,6 +31,7 @@ mod preview;
 use bookmarks::{bookmark_menu, marker_bookmark_item, next_bookmark_request};
 
 const MARK_HEIGHT: f32 = 8.;
+const ARROW_HEIGHT: f32 = 16.;
 const TOP_INSET: f32 = 16.;
 const MAX_MARKS: usize = 64;
 
@@ -147,6 +149,14 @@ impl Timeline {
         }
     }
 
+    pub(super) fn hide(&mut self) {
+        // Drop the pointer, the turn index and pending attempt. The hidden
+        // gutter cannot receive a hover-exit or validate a late index reply.
+        let bookmark = self.bookmark_request;
+        *self = Self::new(self.chat.clone(), self.scroller.clone());
+        self.bookmark_request = bookmark;
+    }
+
     /// Keep the gutter outside the list layer. Its slot has fixed geometry,
     /// so its contents can be built after the list measured the actual rows
     /// and painted in this frame, including during a change of direction.
@@ -190,6 +200,24 @@ impl Timeline {
             theme.foreground
         };
         let muted = theme.muted_foreground.opacity(0.6);
+        // The ticks are identical in a long run. Locate this window of turns
+        // with a thin thumb, using the measured stroke centers at any zoom.
+        let slots = &self.strokes.bounds;
+        let total = self.marks().len();
+        if slots.len() >= 2 && slots.len() < total {
+            let first = slots[0].get();
+            let pitch = slots[1].get().center().y - first.center().y;
+            let track = pitch * slots.len() as f32;
+            let thumb = (track * (slots.len() as f32 / total as f32))
+                .max(pitch)
+                .min(track);
+            let fraction = self.strokes.first as f32 / (total - slots.len()) as f32;
+            let top = first.center().y - pitch * 0.5 + (track - thumb) * fraction;
+            window.paint_quad(fill(
+                Bounds::new(point(first.origin.x - px(3.), top), size(px(1.), thumb)),
+                muted,
+            ));
+        }
         for (slot, bounds) in self.strokes.bounds.iter().enumerate() {
             let turn = self.strokes.first + slot;
             let lit = active.contains(&turn);
@@ -431,6 +459,24 @@ impl Timeline {
         }
     }
 
+    fn shift(&mut self, steps: isize, cx: &mut Context<Self>) {
+        let total = self.marks().len();
+        let slots = self.strokes.bounds.len();
+        if slots == 0 || slots >= total {
+            return;
+        }
+        let held = self.held_row.and_then(|row| self.marks().center_at(row));
+        let (first, start) = scroll_mark_window(total, slots, self.strokes.first, held, steps);
+        if start != first {
+            self.held_row = self.marks().held_row(start + slots / 2);
+            self.hovered = self.hovered_turn().map(|old| {
+                self.marks()
+                    .at(start + old.saturating_sub(first).min(slots - 1))
+            });
+            cx.notify();
+        }
+    }
+
     fn hovered_turn(&self) -> Option<usize> {
         let row = self.hovered?;
         let marks = self.marks();
@@ -459,8 +505,8 @@ impl Render for Timeline {
         // within those turns can retain the marker subtree.
         let room = prefs::unscaled(self.height.unwrap_or(window.viewport_size().height), window)
             - TOP_INSET * 2.;
-        let capacity = ((room / MARK_HEIGHT) as usize).min(MAX_MARKS);
         let marks = self.marks();
+        let (capacity, arrows) = mark_layout(room, marks.len());
         if capacity.min(marks.len()) == 0 {
             return Empty.into_any_element();
         }
@@ -471,6 +517,9 @@ impl Render for Timeline {
         let hovered = self.hovered_turn();
 
         let shown = display_marks(marks.len(), capacity, center);
+        let before = shown.start;
+        let after = marks.len() - shown.end;
+        let step = shown.len().saturating_sub(1).max(1) as isize;
         // Resolve the session key once before constructing the marker tree.
         // Keep only flags so building interactive children can borrow cx anew.
         let bookmarked = marker_bookmarks(
@@ -519,19 +568,10 @@ impl Render for Timeline {
                 this.wheel_remainder -= prefs::unscaled(delta.y, window) / MARK_HEIGHT;
                 let steps = this.wheel_remainder.trunc() as isize;
                 this.wheel_remainder -= steps as f32;
-                let held_center = this.held_row.and_then(|row| this.marks().center_at(row));
-                let (first, start) =
-                    scroll_mark_window(total, slots, this.strokes.first, held_center, steps);
-                if start != first {
-                    this.held_row = this.marks().held_row(start + slots / 2);
-                    this.hovered = this.hovered_turn().map(|old| {
-                        this.marks()
-                            .at(start + old.saturating_sub(first).min(slots - 1))
-                    });
-                    cx.notify();
-                }
+                this.shift(steps, cx);
             }))
             .justify_center()
+            .when(arrows, |body| body.child(page_arrow(-step, before, cx)))
             .children(shown.zip(bookmarked).map(|(turn, bookmarked)| {
                 let row = marks.at(turn);
                 marker(
@@ -558,6 +598,7 @@ impl Render for Timeline {
                     cx,
                 )
             }))
+            .when(arrows, |body| body.child(page_arrow(step, after, cx)))
             .into_any_element();
         self.strokes = strokes;
         body
@@ -681,6 +722,46 @@ fn scroll_mark_window(
         .map(|center| display_marks(total, slots, center).start)
         .unwrap_or_else(|| painted.min(total - slots));
     (first, first.saturating_add_signed(steps).min(total - slots))
+}
+
+fn mark_layout(room: f32, total: usize) -> (usize, bool) {
+    let fits = ((room / MARK_HEIGHT) as usize).min(MAX_MARKS);
+    // On tiny split panes preserve at least one mark and wheel navigation.
+    if total <= fits || room < 2. * ARROW_HEIGHT + MARK_HEIGHT {
+        return (fits, false);
+    }
+    (
+        (((room - 2. * ARROW_HEIGHT) / MARK_HEIGHT) as usize).min(MAX_MARKS),
+        true,
+    )
+}
+
+fn page_arrow(step: isize, hidden: usize, cx: &Context<Timeline>) -> Div {
+    // A blank slot at the boundary keeps every other hit target stationary.
+    let slot = div().flex_none().w_full().h(prefs::scaled(ARROW_HEIGHT));
+    if hidden == 0 {
+        return slot;
+    }
+    let (id, label, icon) = if step < 0 {
+        ("turns-up", "Предыдущие метки", IconName::ChevronUp)
+    } else {
+        ("turns-down", "Следующие метки", IconName::ChevronDown)
+    };
+    slot.child(
+        Button::new(id)
+            .accessibility_label(format!("{label} · ещё {hidden}"))
+            .size_full()
+            .cursor_pointer()
+            .justify_start()
+            .text_color(cx.theme().muted_foreground)
+            .hover(|button| button.text_color(cx.theme().foreground))
+            .child(Icon::new(icon).xsmall())
+            .on_click(cx.listener(move |timeline, _, _, cx| {
+                cx.stop_propagation();
+                timeline.wheel_remainder = 0.;
+                timeline.shift(step, cx);
+            })),
+    )
 }
 
 fn display_marks(count: usize, capacity: usize, center: usize) -> Range<usize> {
@@ -1035,6 +1116,25 @@ mod tests {
             assert!(timeline.read(cx).strokes.first < first);
             assert_eq!(scroller.read(cx).timeline_rows(), before);
         });
+        let (page_up, was) = visual.update(|window, cx| {
+            let state = timeline.read(cx);
+            let hit = state.strokes.bounds[0].get().center();
+            let dy = crate::ui::prefs::scaled((super::MARK_HEIGHT + super::ARROW_HEIGHT) / 2.)
+                .to_pixels(window.rem_size());
+            (point(hit.x, hit.y - dy), state.strokes.first)
+        });
+        visual.simulate_mouse_move(page_up, None, Default::default());
+        tick(visual);
+        visual.simulate_click(page_up, Default::default());
+        tick(visual);
+        visual.update(|_, cx| {
+            let state = timeline.read(cx);
+            assert_eq!(
+                state.strokes.first,
+                was.saturating_sub(state.strokes.bounds.len() - 1)
+            );
+            assert_eq!(scroller.read(cx).timeline_rows(), before);
+        });
         visual.simulate_mouse_move(point(px(500.), px(260.)), None, Default::default());
         tick(visual);
         visual.simulate_mouse_move(hit, None, Default::default());
@@ -1044,7 +1144,17 @@ mod tests {
         visual.update(|_, cx| {
             let state = timeline.read(cx);
             assert!(state.scroller.read(cx).timeline_rows().contains(&target));
+            crate::ui::prefs::update_settings(cx, |prefs| prefs.view.turn_markers = false);
         });
+        tick(visual);
+        visual.update(|_, cx| {
+            assert!(timeline.read(cx).strokes.bounds.is_empty());
+            assert!(timeline.read(cx).held_row.is_none());
+            assert_eq!(timeline.read(cx).marks().len(), 0);
+            crate::ui::prefs::update_settings(cx, |prefs| prefs.view.turn_markers = true);
+        });
+        tick(visual);
+        visual.update(|_, cx| assert!(!timeline.read(cx).strokes.bounds.is_empty()));
     }
 
     #[::core::prelude::v1::test]
@@ -1307,6 +1417,16 @@ mod tests {
             &cursor, None, 3
         ));
     }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn arrows_only_consume_slots_when_the_mark_window_overflows() {
+    assert_eq!(mark_layout(80., 10), (10, false));
+    assert_eq!(mark_layout(80., 11), (6, true));
+    assert_eq!(mark_layout(720., 65), (64, true));
+    assert_eq!(mark_layout(32., 65), (4, false));
+    assert_eq!(mark_layout(40., 65), (1, true));
 }
 
 #[cfg(test)]

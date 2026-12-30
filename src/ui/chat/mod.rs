@@ -230,6 +230,7 @@ pub(super) struct Chat {
     pub session: Session,
     /// Invalidates a delayed catalog when another config snapshot was applied.
     config_generation: u64,
+    catalog_read: Option<u64>,
     context_requests: context_requests::ContextRequests,
     projection_requests: context_requests::ContextRequests,
     projection_supported: bool,
@@ -267,6 +268,7 @@ pub(super) struct Chat {
     tool_command_syntax: tool_row::CommandSyntax,
     /// Resident calls in open runs; a page can evict the current header.
     open_chains: HashSet<u64>,
+    chain_memory: tool_chain::ChainMemory,
     /// Rows pushed by live events, for enter motion.
     fresh_rows: Recent,
     /// Last represented row and settlement state whose timestamp was measured.
@@ -543,6 +545,7 @@ impl Chat {
             readonly: None,
             session,
             config_generation: 0,
+            catalog_read: None,
             context_requests: context_requests::ContextRequests::default(),
             projection_requests: Default::default(),
             projection_supported: false,
@@ -574,6 +577,7 @@ impl Chat {
             patch_stats: patch::PatchStats::default(),
             tool_command_syntax: tool_row::CommandSyntax::default(),
             open_chains: HashSet::new(),
+            chain_memory: Default::default(),
             fresh_rows: Recent::default(),
             stamp_tail: None,
             turn_copy: Default::default(),
@@ -631,6 +635,11 @@ impl Chat {
         let fonts = RowFonts::current(cx);
         let remeasure = row_sizes_changed(self.view, view) || self.row_fonts != fonts;
         let autoscroll_changed = self.view.autoscroll != view.autoscroll;
+        let markers_changed = self.view.turn_markers != view.turn_markers;
+        if markers_changed && !view.turn_markers {
+            let timeline = self.thread_view.read(cx).timeline.clone();
+            timeline.update(cx, |timeline, _| timeline.hide());
+        }
         let appearance_changed = self.view.surface_radius != view.surface_radius;
         let footer_changed = self.view.turn_time != view.turn_time
             || self.view.turn_model != view.turn_model
@@ -642,7 +651,7 @@ impl Chat {
             || self.view.turn_info_always != view.turn_info_always;
         self.view = view;
         self.row_fonts = fonts;
-        if footer_changed && !remeasure {
+        if (footer_changed || markers_changed) && !remeasure {
             // The fixed footer slot keeps its height, including on hover.
             self.thread_view.update(cx, |_, cx| cx.notify());
         }

@@ -59,7 +59,7 @@ GPUI. Git, ripgrep, bubblewrap и Node.js для соответствующих 
 
 - [Проекты, профили, клавиши и терминал](docs/usage.md)
 - [Управление с Android](docs/usage.md#управление-с-android) · [Скачать APK](https://github.com/Proteus-harness/Proteus-android/releases)
-- [Задачи вне чата](docs/usage.md#задачи-вне-чата)
+- [Демонстрация операций Core вне чата](docs/usage.md#задачи-вне-чата)
 
 [Варианты установки, совместимость и обновление отдельных пакетов](docs/distribution.md)
 

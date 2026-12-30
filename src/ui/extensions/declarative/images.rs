@@ -62,7 +62,7 @@ impl Images {
                                 source.clone(),
                                 Asset {
                                     svg: Arc::new(svg),
-                                    aspect: budget::intrinsic_aspect(source),
+                                    aspect: source.intrinsic_aspect(),
                                 },
                             );
                         }

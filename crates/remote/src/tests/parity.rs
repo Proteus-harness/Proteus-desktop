@@ -17,6 +17,7 @@ fn tool(id: String, status: &str, layout: ToolLayout) -> Message {
         text: format!("shell · {status}"),
         tool_name: Some("shell".into()),
         tool_status: Some(status.into()),
+        tool_span: None,
         tool_layout: Some(layout),
         streaming: false,
         outside_context: false,
@@ -27,17 +28,19 @@ fn tool(id: String, status: &str, layout: ToolLayout) -> Message {
     }
 }
 
-// No intervening user or assistant row: only the footer on saved-299
+// No intervening user or assistant row: only the footer on step:299
 // prevents this live detail owner from joining the archived calls.
 pub(super) fn live_tool() -> Message {
-    tool(
+    let mut row = tool(
         "row-5".into(),
         "done",
         ToolLayout {
             watch: Some(cursor().watch),
             ..Default::default()
         },
-    )
+    );
+    row.tool_span = Some(300..301);
+    row
 }
 
 pub(super) fn history(chat: &str, at: HistoryCursor) -> Result<HistoryPage, Error> {
@@ -50,7 +53,7 @@ pub(super) fn history(chat: &str, at: HistoryCursor) -> Result<HistoryPage, Erro
     // Desktop's mobile row_page projects each saved page independently.
     // Do not pre-stitch the three chains on behalf of the reader.
     let layout = ToolLayout {
-        chain: Some(format!("saved-{start}")),
+        chain: Some(format!("section:{start}")),
         ..Default::default()
     };
     let messages = (start..before)
@@ -60,7 +63,8 @@ pub(super) fn history(chat: &str, at: HistoryCursor) -> Result<HistoryPage, Erro
                 142 => "interrupted",
                 _ => "done",
             };
-            let mut row = tool(format!("saved-{i}"), status, layout.clone());
+            let mut row = tool(format!("step:{i}"), status, layout.clone());
+            row.tool_span = Some(i..i + 1);
             if i == 200 {
                 row.outside_context = true;
                 row.child = Some(ChildLink {

@@ -317,12 +317,41 @@ impl Transcript {
                 .into_iter()
                 .collect();
         }
+        let first = rows[0].key;
+        if rows.len() >= 256
+            && first.checked_add((rows.len() - 1) as u64) == rows.last().map(|row| row.key)
+            && rows.iter().enumerate().all(|(index, row)| row.key.checked_sub(first) == Some(index as u64))
+        {
+            // Once proven dense, a bit per resident row replaces the
+            // temporary key set. Remove on first hit, even with aliases.
+            let mut wanted = vec![u64::MAX; rows.len().div_ceil(64)];
+            let mut remaining = rows.len();
+            return self.collect_external_item_ids(|key| {
+                let index = usize::try_from(key.checked_sub(first)?).ok()?;
+                if index >= rows.len() {
+                    return None;
+                }
+                let word = &mut wanted[index / 64];
+                let bit = 1 << (index % 64);
+                if *word & bit == 0 {
+                    return None;
+                }
+                *word &= !bit;
+                remaining -= 1;
+                Some(remaining == 0)
+            });
+        }
+
         let mut wanted: HashSet<_> = rows.iter().map(|row| row.key).collect();
+        self.collect_external_item_ids(|key| wanted.remove(&key).then(|| wanted.is_empty()))
+    }
+
+    fn collect_external_item_ids(&self, mut take: impl FnMut(u64) -> Option<bool>) -> HashSet<String> {
         let mut ids = HashSet::new();
-        for ((_, item), key) in &self.external_ids {
-            if wanted.remove(key) {
+        for ((_, item), &key) in &self.external_ids {
+            if let Some(last) = take(key) {
                 ids.insert(item.as_ref().to_owned());
-                if wanted.is_empty() {
+                if last {
                     break;
                 }
             }
@@ -637,6 +666,29 @@ mod tests {
             transcript.external_item_ids_through(1),
             HashSet::from(["older".to_owned(), "server".to_owned()])
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn external_item_set_dense_and_reordered_prefixes_keep_the_same_first_alias() {
+        let mut transcript = Transcript::default();
+        for n in 0..600 {
+            transcript.external_upsert(item(&format!("item:{n}"), "turn", "text", true));
+        }
+        let alias_key = transcript.entries[256].key;
+        transcript.external_ids.insert(("second-turn".into(), "alias".into()), alias_key);
+
+        for reordered in [false, true] {
+            if reordered {
+                transcript.entries.swap(1, 520);
+            }
+            for end in [254, 255, 256, 510] {
+                let mut wanted: HashSet<_> = transcript.entries[..=end].iter().map(|row| row.key).collect();
+                let expected: HashSet<_> = transcript.external_ids.iter()
+                    .filter_map(|((_, item), key)| wanted.remove(key).then(|| item.as_ref().to_owned()))
+                    .collect();
+                assert_eq!(transcript.external_item_ids_through(end), expected);
+            }
+        }
     }
 
     #[::core::prelude::v1::test]

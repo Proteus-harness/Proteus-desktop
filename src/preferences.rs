@@ -193,6 +193,9 @@ pub struct Preferences {
     pub sessions: SessionMarks,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub pinned_projects: BTreeSet<PathBuf>,
+    /// Manual folder ranks. Pin membership always takes precedence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_order: BTreeMap<PathBuf, usize>,
     pub recent: RecentWorkspaces,
     pub shortcuts: Shortcuts,
     pub visual_configs: VisualConfigRegistry,
@@ -330,6 +333,7 @@ device_settings! {
     ChatWidth => view.chat_width = ViewPreferences::default().chat_width,
     SettingsWidth => view.settings_width = ViewPreferences::default().settings_width,
     CompactTools => view.compact_tools = ViewPreferences::default().compact_tools,
+    TurnMarkers => view.turn_markers = ViewPreferences::default().turn_markers,
     Autoscroll => view.autoscroll = ViewPreferences::default().autoscroll,
     TurnTime => view.turn_time = ViewPreferences::default().turn_time,
     TurnModel => view.turn_model = ViewPreferences::default().turn_model,
@@ -401,6 +405,9 @@ pub struct ViewPreferences {
     pub surface_radius: u16,
     /// Fold runs of tool calls into one row.
     pub compact_tools: bool,
+    /// The left-hand navigation strip; hiding it does not clear bookmarks.
+    #[serde(skip_serializing_if = "turn_markers_default")]
+    pub turn_markers: bool,
     /// Follow a streaming answer to the end of the chat.
     pub autoscroll: bool,
     /// Show when the assistant turn completed.
@@ -417,6 +424,10 @@ pub struct ViewPreferences {
     pub turn_info_always: bool,
 }
 
+fn turn_markers_default(value: &bool) -> bool {
+    *value
+}
+
 impl Default for ViewPreferences {
     fn default() -> Self {
         Self {
@@ -427,6 +438,7 @@ impl Default for ViewPreferences {
             settings_width: 720,
             surface_radius: 16,
             compact_tools: true,
+            turn_markers: true,
             autoscroll: true,
             turn_time: true,
             turn_model: true,
@@ -778,6 +790,18 @@ fn save_changes_at(before: &Preferences, after: &Preferences, path: &Path) -> Re
             .difference(&before.pinned_projects)
             .cloned(),
     );
+    // A reorder in one pin group must not replace another writer's ranks
+    // for other projects (including catalogs not loaded by this process).
+    if before.project_order != after.project_order {
+        disk.project_order.retain(|path, _| {
+            !before.project_order.contains_key(path) || after.project_order.contains_key(path)
+        });
+        for (path, rank) in &after.project_order {
+            if before.project_order.get(path) != Some(rank) {
+                disk.project_order.insert(path.clone(), *rank);
+            }
+        }
+    }
     if before.recent != after.recent {
         for path in before
             .recent
@@ -804,6 +828,39 @@ fn save_changes_at(before: &Preferences, after: &Preferences, path: &Path) -> Re
         }
     }
     publish(&disk, path)
+}
+
+#[test]
+fn project_order_survives_reopen_and_merges_by_full_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("preferences.json");
+    let mut base = parse("{}", &file).unwrap();
+    assert!(
+        serde_json::to_value(&base)
+            .unwrap()
+            .get("project_order")
+            .is_none()
+    );
+    let a = PathBuf::from("/one/Проект");
+    let b = PathBuf::from("/two/Проект");
+    base.project_order.insert(a.clone(), 0);
+    base.project_order.insert(b.clone(), 1);
+    save_at(&base, &file).unwrap();
+    assert_eq!(load_at(&file).unwrap(), base);
+
+    let mut other = base.clone();
+    other.pinned_projects.insert("/remote".into());
+    other.project_order.insert("/remote".into(), 0);
+    save_changes_at(&base, &other, &file).unwrap();
+    let mut local = base.clone();
+    local.project_order.insert(a.clone(), 1);
+    local.project_order.insert(b.clone(), 0);
+    save_changes_at(&base, &local, &file).unwrap();
+    let saved = load_at(&file).unwrap();
+    assert_eq!(saved.pinned_projects, other.pinned_projects);
+    assert_eq!(saved.project_order[&a], 1);
+    assert_eq!(saved.project_order[&b], 0);
+    assert_eq!(saved.project_order[Path::new("/remote")], 0);
 }
 
 #[test]
@@ -888,7 +945,7 @@ mod chat_spaces_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        BadgePlace, ExtensionPreferences, Preferences, SETTINGS_WIDTH, SURFACE_RADIUS,
+        BadgePlace, ExtensionPreferences, Preference, Preferences, SETTINGS_WIDTH, SURFACE_RADIUS,
         ViewPreferences,
     };
 
@@ -1245,6 +1302,22 @@ mod tests {
     }
 
     #[test]
+    fn resetting_markers_restores_the_sparse_legacy_view_without_changing_other_settings() {
+        let mut prefs = Preferences::default();
+        prefs.view.autoscroll = false;
+        let before = serde_json::to_value(&prefs).unwrap();
+        assert!(before.pointer("/view/turn_markers").is_none());
+        prefs.view.turn_markers = false;
+        let changed = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(changed["view"]["turn_markers"], false);
+        let mut restored: Preferences = serde_json::from_value(changed).unwrap();
+        assert!(!Preference::TurnMarkers.is_default(&restored));
+        Preference::TurnMarkers.reset(&mut restored);
+        assert!(restored.view.turn_markers);
+        assert_eq!(serde_json::to_value(restored).unwrap(), before);
+    }
+
+    #[test]
     fn each_setting_reset_changes_only_its_value_and_preserves_workspace_state() {
         use super::Preference::*;
         use serde_json::{Value, json};
@@ -1532,6 +1605,7 @@ mod tests {
             r#"{"view":{"scale":100,"chat_text":16,"chat_width":820,"compact_tools":true,"autoscroll":true}}"#,
         )
         .unwrap();
+        assert!(legacy.view.turn_markers);
         assert_eq!(legacy.view.surface_radius, 16);
         assert_eq!(legacy.view.settings_width, 720);
 

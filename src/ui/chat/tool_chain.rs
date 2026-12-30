@@ -13,6 +13,8 @@ use crate::transcript::{Entry, tool_chain, tool_chain_key, tool_run};
 use crate::ui::kit::Pressable as _;
 use crate::ui::motion::{self, chevron};
 
+mod memory;
+pub(super) use memory::ChainMemory;
 pub(super) mod nesting;
 mod summary;
 
@@ -30,7 +32,7 @@ impl Chat {
             return;
         };
         let open = !self.chain_open(head);
-        set_open(&mut self.open_chains, &entries[rows.clone()], open);
+        self.set_chain_open(rows.clone(), open);
         let reveal = chain_reveal_key(cx.entity_id(), head);
         let animated = motion::toggled_in(self.thread_view.entity_id(), reveal, open, cx);
         self.scroller
@@ -48,7 +50,7 @@ impl Chat {
 
 // The first call owns the button, not the disclosure. The next page can
 // evict any number of leading calls while the reader is inside the group.
-pub(super) fn set_open(anchors: &mut HashSet<u64>, rows: &[Entry], open: bool) {
+fn set_open(anchors: &mut HashSet<u64>, rows: &[Entry], open: bool) {
     for entry in rows {
         if open {
             if entry.is_call() {

@@ -19,6 +19,7 @@ pub(in crate::ui) struct Caption {
     text: SharedString,
     anchor: Option<crate::ui::tip::TooltipAnchor>,
     start: bool,
+    busy: bool,
     description: Option<SharedString>,
     context: Option<SharedString>,
     suffix: Option<AnyElement>,
@@ -30,6 +31,7 @@ pub(in crate::ui) fn caption(id: impl Into<ElementId>, text: impl Into<SharedStr
         text: text.into(),
         anchor: None,
         start: false,
+        busy: false,
         description: None,
         context: None,
         suffix: None,
@@ -37,6 +39,11 @@ pub(in crate::ui) fn caption(id: impl Into<ElementId>, text: impl Into<SharedStr
 }
 
 impl Caption {
+    pub(in crate::ui) fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
     pub(in crate::ui) fn description(
         mut self,
         description: Option<impl AsRef<str> + Into<SharedString>>,
@@ -80,16 +87,27 @@ impl Caption {
 }
 
 impl RenderOnce for Caption {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use crate::ui::tip::Tip as _;
-        let clipped = Rc::new(Cell::new(false));
         let text = self.text.clone();
-        let label = if self.start {
-            faded_start(self.text)
+        // The retained label reports clipping to the same single tooltip as
+        // the idle label. Don't subscribe the whole tab strip to the clock.
+        let (label, clipped) = if self.busy && !self.start {
+            let view = ActivityLabel(self.text).view(window, cx);
+            let clipped = view.read(cx).clipped.clone();
+            (view.into_any_element(), clipped)
         } else {
-            faded(self.text)
-        }
-        .report_clipping(clipped.clone());
+            let clipped = Rc::new(Cell::new(false));
+            let label = if self.start {
+                faded_start(self.text)
+            } else {
+                faded(self.text)
+            };
+            (
+                label.report_clipping(clipped.clone()).into_any_element(),
+                clipped,
+            )
+        };
         let content = match self.suffix {
             Some(suffix) => gpui_kit::component::h_flex()
                 .min_w_0()
@@ -97,7 +115,7 @@ impl RenderOnce for Caption {
                 .child(div().flex_1().min_w_0().child(label))
                 .child(suffix)
                 .into_any_element(),
-            None => label.into_any_element(),
+            None => label,
         };
         let resolve = move |cx: &App| {
             let hints = cx
@@ -178,21 +196,36 @@ struct ActivityLabel(SharedString);
 
 impl RenderOnce for ActivityLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.view(window, cx)
+    }
+}
+
+impl ActivityLabel {
+    fn view(self, window: &mut Window, cx: &mut App) -> Entity<RunningTitle> {
         window.with_global_id("running-title".into(), |id, window| {
             window.with_element_state(id, |old: Option<Entity<RunningTitle>>, _| {
                 let view = old
-                    .filter(|v| v.read(cx).0 == self.0)
-                    .unwrap_or_else(|| cx.new(|_| RunningTitle(self.0)));
+                    .filter(|v| v.read(cx).text == self.0)
+                    .unwrap_or_else(|| {
+                        cx.new(|_| RunningTitle {
+                            text: self.0,
+                            clipped: Rc::default(),
+                        })
+                    });
                 (view.clone(), view)
             })
         })
     }
 }
 
-struct RunningTitle(SharedString);
+struct RunningTitle {
+    text: SharedString,
+    clipped: Rc<Cell<bool>>,
+}
+
 impl Render for RunningTitle {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut label = faded(self.0.clone());
+        let mut label = faded(self.text.clone()).report_clipping(self.clipped.clone());
         label.activity = Some(super::motion::Shimmer::phase(window, cx));
         label
     }

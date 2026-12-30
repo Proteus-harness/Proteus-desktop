@@ -2,7 +2,7 @@
 //! Its order is the order of task creation, not the order of the current turn.
 use super::{find_progress, status, task_child, task_link};
 use proteus_contracts::app_protocol::AppTranscriptMessage as Message;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 fn overlay(row: &Message) -> bool {
     row.role == "system"
@@ -40,6 +40,9 @@ pub(crate) fn fold_background(rows: &mut Vec<Message>) {
         return;
     }
     let (history, suffix) = rows.split_at_mut(start);
+    let mut scans = 0;
+    let mut attempted_index = false;
+    let mut by_child = None;
     // A followup can reuse a thread. Resolve exact typed sessions first,
     // before an unbound progress row can steal a later call's binding.
     for exact in [true, false] {
@@ -59,11 +62,27 @@ pub(crate) fn fold_background(rows: &mut Vec<Message>) {
             if exact && tool.metadata["subagent_session"].is_null() {
                 continue;
             }
-            let candidates = suffix.iter().enumerate().rev().filter_map(|(i, r)| {
-                let agent = r.subagent.as_ref()?;
+            // Remain allocation-free for short scans and small suffixes.
+            // The index keeps only candidate positions; find_progress still
+            // resolves the full binding in the original reverse order.
+            if !attempted_index && unmatched >= 24 && scans >= 16 {
+                attempted_index = true;
+                by_child = progress_by_child(suffix);
+            }
+            let candidate = |i: usize| {
+                let agent = suffix[i].subagent.as_ref()?;
                 (!exact || agent.session.is_some()).then_some((i, agent))
-            });
-            if let Some(index) = find_progress(tool, child, candidates) {
+            };
+            let matched = match &by_child {
+                Some(index) => index.get(child).and_then(|positions| {
+                    find_progress(tool, child, positions.iter().rev().copied().filter_map(candidate))
+                }),
+                None => {
+                    scans += 1;
+                    find_progress(tool, child, (0..suffix.len()).rev().filter_map(candidate))
+                }
+            };
+            if let Some(index) = matched {
                 let mut agent = suffix[index].subagent.take().expect("matched child");
                 unmatched -= 1;
                 bound -= usize::from(agent.session.is_some());
@@ -135,6 +154,39 @@ pub(crate) fn fold_background(rows: &mut Vec<Message>) {
     rows.truncate(start + write);
 }
 
+fn progress_by_child(suffix: &[Message]) -> Option<HashMap<String, Vec<usize>>> {
+    // An index doesn't shorten a scan for repeated generations of one child.
+    let mut seen = [""; 4];
+    let mut distinct = 0;
+    for agent in suffix.iter().filter_map(|row| row.subagent.as_ref()) {
+        let child = agent.child_thread_id.as_str();
+        if !seen[..distinct].contains(&child) {
+            seen[distinct] = child;
+            distinct += 1;
+            if distinct == seen.len() {
+                break;
+            }
+        }
+    }
+    if distinct != seen.len() {
+        return None;
+    }
+
+    let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, row) in suffix.iter().enumerate() {
+        let Some(agent) = &row.subagent else {
+            continue;
+        };
+        match index.get_mut(agent.child_thread_id.as_str()) {
+            Some(positions) => positions.push(i),
+            None => {
+                index.insert(agent.child_thread_id.clone(), vec![i]);
+            }
+        }
+    }
+    Some(index)
+}
+
 fn recorded(row: &Message) -> Option<&str> {
     row.tool.as_ref().and_then(task_child)
 }
@@ -195,6 +247,50 @@ mod tests {
                 assert_eq!(row.timestamp_ms, Some(i as i64 + 1));
             }
         }
+    }
+
+    #[test]
+    fn indexed_fold_keeps_reverse_order_and_full_session_bindings() {
+        let mut rows: Vec<_> = (1..=64)
+            .map(|n| {
+                let mut row = task(n);
+                row.tool.as_mut().unwrap().metadata["child_thread_id"] = json!(format!("child-{n}"));
+                row
+            })
+            .collect();
+        rows.extend((1..=64).rev().map(|n| {
+            let mut row = progress(Some(n));
+            row.subagent.as_mut().unwrap().child_thread_id = format!("child-{n}");
+            row
+        }));
+        let mut repeated = progress(Some(30));
+        let latest = repeated.subagent.as_mut().unwrap();
+        latest.child_thread_id = "child-30".into();
+        latest.status = "running".into();
+        rows.push(repeated);
+        let mut conflicting = progress(Some(999));
+        conflicting.subagent.as_mut().unwrap().child_thread_id = "child-30".into();
+        rows.push(conflicting);
+        let mut untyped = progress(None);
+        untyped.subagent.as_mut().unwrap().child_thread_id = "child-30".into();
+        rows.push(untyped);
+
+        fold_background(&mut rows);
+        assert_eq!(rows.len(), 67);
+        for (i, row) in rows[..64].iter().enumerate() {
+            let n = i + 1;
+            let agent = row.subagent.as_ref().unwrap();
+            assert_eq!(agent.child_thread_id, format!("child-{n}"));
+            assert_eq!(agent.session.as_ref().unwrap().session_id.as_u128(), n as u128);
+            assert_eq!(row.timestamp_ms, Some(n as i64));
+        }
+        assert_eq!(rows[29].subagent.as_ref().unwrap().status, "running");
+        assert_eq!(rows[64].subagent.as_ref().unwrap().status, "completed");
+        assert_eq!(
+            rows[65].subagent.as_ref().unwrap().session.as_ref().unwrap().session_id.as_u128(),
+            999
+        );
+        assert!(rows[66].subagent.as_ref().unwrap().session.is_none());
     }
 
     #[test]

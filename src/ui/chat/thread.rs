@@ -173,12 +173,12 @@ impl Chat {
             // Keep an inspected result open if the next call adds a header.
             let entries =
                 super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
+            let rows = nesting::disclosure_rows(entries, row);
             if entries[row].is_call()
                 && let Some(ToolGroup::Unfolded(run)) = crate::transcript::tool_group(entries, row)
             {
-                super::tool_chain::set_open(&mut self.open_chains, &entries[run], open);
+                self.set_chain_open(run, open);
             }
-            let rows = nesting::disclosure_rows(entries, row);
             self.scroller
                 .update(cx, |scroller, cx| scroller.toggled(rows, animated, cx));
         }

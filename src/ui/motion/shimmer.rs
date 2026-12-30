@@ -28,7 +28,7 @@ impl Shimmer {
         cx: &App,
     ) -> Vec<TextRun> {
         let theme = cx.theme();
-        caption_runs(text, style, theme.link, theme.foreground, phase)
+        caption_runs(text, style, theme.chat_secondary_foreground, theme.foreground, phase)
     }
 
     pub(in crate::ui) fn strength(position: f32, phase: f32) -> f32 {

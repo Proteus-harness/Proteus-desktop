@@ -23,6 +23,7 @@ mod codex;
 mod pending;
 pub(super) use codex::CodexCatalog;
 pub(super) use pending::{CreationTicket, PendingDeletes};
+mod child_labels;
 pub(in crate::ui) mod session_projection;
 mod subagent;
 
@@ -31,6 +32,7 @@ pub(super) struct OpenChat {
     pub view: Entity<Chat>,
     /// Only until this chat's first nonempty catalog preview arrives.
     initial_title: Option<InitialTitle>,
+    children: child_labels::ChildLabels,
     _events: Subscription,
 }
 
@@ -711,17 +713,33 @@ impl Workspace {
         let visible = self.settings.is_none() && self.layout.is_visible(id);
         view.update(cx, |chat, cx| chat.set_tab_visible(visible, cx));
         let tab = id.to_owned();
+        // State events include usage samples. Refresh the strip and rail on
+        // actual status transitions, even without a catalog activity event.
+        let status = |view: &Entity<Chat>, cx: &App| {
+            let session = &view.read(cx).session;
+            (session.state(), session.running())
+        };
+        let mut previous = status(&view, cx);
         let events = cx.subscribe(&view, move |this, chat, event: &ChatEvent, cx| {
+            if matches!(event, ChatEvent::SessionStateChanged(_)) {
+                let next = status(&chat, cx);
+                if next != previous {
+                    previous = next;
+                    cx.notify();
+                }
+            }
             this.on_chat_event(&tab, &chat, event, cx)
         });
         self.chats.insert(
             id.to_owned(),
             OpenChat {
+                children: child_labels::ChildLabels::read(view.read(cx)),
                 view,
                 initial_title: None,
                 _events: events,
             },
         );
+        self.fill_child_titles(None);
         if self.active_chat.as_deref() == Some(id) {
             self.defer_visual_agent(cx);
         }
@@ -773,11 +791,7 @@ impl Workspace {
         event: &ChatEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.is_some() && matches!(event, ChatEvent::SessionStateChanged(_)) {
-            // State-only notifications normally bypass the workspace. The
-            // rail needs the start/stop edges, never individual text deltas.
-            cx.notify();
-        }
+        self.refresh_child_labels(tab, chat, event, cx);
         match event {
             ChatEvent::ProfileChanged => {
                 if self.active_chat_view() == Some(chat) {
@@ -848,6 +862,7 @@ impl Workspace {
                 return;
             }
             ChatEvent::RunSettled => {
+                Chat::retry_model_catalog(chat, cx);
                 // A streaming tab skipped by trim stays in the older prefix.
                 // Retry at the next paint, never on individual text deltas.
                 self.parked_replies.request_trim();
@@ -991,11 +1006,13 @@ impl Workspace {
     /// Existing scopes compare their resolved folder before sending anything.
     pub(super) fn set_sessions(
         &mut self,
-        sessions: Vec<AppSessionSummary>,
+        mut sessions: Vec<AppSessionSummary>,
         cx: &mut Context<Self>,
     ) {
         forget_catalogued_projects(&mut self.session_projects, &sessions);
+        self.retain_child_titles(&mut sessions);
         self.sessions.refresh_core(sessions);
+        self.fill_child_titles(None);
         for open in self.chats.values_mut() {
             if open
                 .initial_title

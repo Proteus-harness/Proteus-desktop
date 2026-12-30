@@ -98,6 +98,20 @@ impl DeclarativeBadge {
 
     pub(super) fn toggle_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hover.cancel();
+        // Opening (including promotion of a hover preview) is an explicit
+        // request for the choices. Hovering and closing must never do I/O.
+        if (!self.popup.is_open() || self.popup.current().is_some_and(|p| p.preview))
+            && super::installed(self.host.extension()).is_some_and(|extension| {
+                extension
+                    .manifest
+                    .required_features
+                    .iter()
+                    .any(|feature| feature == "session.settings.v1")
+            })
+            && let Some(chat) = self.host.chat(cx)
+        {
+            crate::ui::chat::Chat::retry_model_catalog(&chat, cx);
+        }
         if !self.popup.is_open() {
             self.open_popup(false, window, cx);
         } else if let Some(panel) = self.popup.value_mut()

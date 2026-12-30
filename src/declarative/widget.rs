@@ -18,13 +18,32 @@ const MAX_NODES: usize = 5_000;
 
 /// Owned wire text shared with the native image keys. Constructing the handle
 /// moves the decoded String, so preparing an SVG need not copy its contents.
-#[derive(Clone, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Deserialize)]
 #[serde(from = "String")]
-pub struct SvgSource(std::sync::Arc<String>);
+pub struct SvgSource(Arc<SvgData>);
+
+struct SvgData {
+    text: String,
+    intrinsic_aspect: std::sync::OnceLock<Option<f64>>,
+}
+
+impl PartialEq for SvgSource {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for SvgSource {}
+
+impl Hash for SvgSource {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
 
 impl From<String> for SvgSource {
     fn from(source: String) -> Self {
-        Self(std::sync::Arc::new(source))
+        Self(Arc::new(SvgData { text: source, intrinsic_aspect: Default::default() }))
     }
 }
 
@@ -37,7 +56,15 @@ impl From<&str> for SvgSource {
 
 impl SvgSource {
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        self.0.text.as_str()
+    }
+
+    pub(super) fn remember_intrinsic_aspect(&self, aspect: impl FnOnce() -> Option<f64>) {
+        self.0.intrinsic_aspect.get_or_init(aspect);
+    }
+
+    pub(crate) fn intrinsic_aspect(&self) -> Option<f64> {
+        self.0.intrinsic_aspect.get().copied().unwrap_or_else(|| super::svg::intrinsic_aspect(self.as_str()))
     }
 }
 
@@ -768,7 +795,7 @@ impl Node {
                 {
                     bail!("svg dimensions must be finite and within 1..=4096");
                 }
-                super::svg::validate(source)?;
+                super::svg::validate_and_record_aspect(source)?;
             }
             Node::Code {
                 height: Some(height),

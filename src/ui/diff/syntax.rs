@@ -279,27 +279,54 @@ fn side(file: &File, old: bool, theme: &HighlightTheme) -> Option<Side> {
     let source = source.finish();
     debug_assert_eq!(offset, source.len());
     highlighter.update(None, &source, None);
-    let mut side = project_styles(ranges, highlighter.styles(&(0..source.len()), theme))?;
-    side.rows = rows;
-    Some(side)
+    project_styles(ranges, highlighter.styles(&(0..source.len()), theme), rows)
 }
 
-fn project_styles(ranges: Vec<Range<usize>>, mut styles: Vec<Span>) -> Option<Side> {
+fn project_styles(
+    ranges: Vec<Range<usize>>,
+    mut styles: Vec<Span>,
+    rows: Option<Vec<usize>>,
+) -> Option<Side> {
     // StyledText supplies the inherited style in gaps. A resolved default
     // style has the same effect, so there is no reason to retain it per row.
     styles.retain(|(_, style)| *style != HighlightStyle::default());
     if styles.is_empty() {
         return None;
     }
-    let mut ends = Vec::with_capacity(ranges.len());
+    // A byte of a non-default style can contribute to at most one row:
+    // the source ranges do not overlap. Only index painted rows when even
+    // this upper bound is small enough to beat a dense endpoint array.
+    let budget = ranges.len() / 8;
+    if rows.is_none()
+        && ranges.len() >= 512
+        && styles.len() <= budget
+        && styles
+            .iter()
+            .try_fold(budget, |left, (span, _)| left.checked_sub(span.len()))
+            .is_some()
+    {
+        project_style_rows::<true>(ranges, styles, Some(Vec::new()))
+    } else {
+        project_style_rows::<false>(ranges, styles, rows)
+    }
+}
+
+fn project_style_rows<const SPARSE: bool>(
+    ranges: Vec<Range<usize>>,
+    styles: Vec<Span>,
+    mut rows: Option<Vec<usize>>,
+) -> Option<Side> {
+    let mut ends = Vec::with_capacity(if SPARSE { 0 } else { ranges.len() });
     let mut spans = PaintSpans::new(&ranges, styles.len());
     let mut palette = Vec::new();
     let mut ids = std::collections::HashMap::new();
     // Both sequences are ordered; do not rescan every token for every line.
     let mut at = 0;
-    for range in ranges {
+    for (index, range) in ranges.into_iter().enumerate() {
         if range.is_empty() {
-            ends.push(spans.len());
+            if !SPARSE {
+                ends.push(spans.len());
+            }
             continue;
         }
         while at < styles.len() && styles[at].0.end <= range.start {
@@ -319,11 +346,16 @@ fn project_styles(ranges: Vec<Range<usize>>, mut styles: Vec<Span>) -> Option<Si
                 spans.push(start..end, id);
             }
         }
-        ends.push(spans.len());
+        if !SPARSE || ends.last().copied().unwrap_or_default() != spans.len() {
+            if SPARSE {
+                rows.as_mut().unwrap().push(index);
+            }
+            ends.push(spans.len());
+        }
     }
     (spans.len() != 0).then(|| Side {
         ends,
-        rows: None,
+        rows,
         palette,
         spans: spans.finish(),
     })
@@ -444,18 +476,35 @@ mod tests {
     fn default_highlight_spans_leave_no_cached_rows_without_overrides() {
         let plain = [(0..11, HighlightStyle::default())];
         let rows = [0..5, 5..5, 0..0, 6..11];
-        assert!(project_styles(rows.to_vec(), plain.to_vec()).is_none());
+        assert!(project_styles(rows.to_vec(), plain.to_vec(), None).is_none());
 
         let marked = HighlightStyle {
             font_weight: Some(gpui_kit::FontWeight::BOLD),
             ..HighlightStyle::default()
         };
         let mixed = vec![(0..2, HighlightStyle::default()), (2..8, marked)];
-        let projected = project_styles(rows.to_vec(), mixed).unwrap();
+        let projected = project_styles(rows.to_vec(), mixed, None).unwrap();
         assert!(projected.line(0).eq([(2..5, marked)]));
         assert_eq!(projected.line(1).next(), None);
         assert_eq!(projected.line(2).next(), None);
         assert!(projected.line(3).eq([(0..2, marked)]));
+    }
+
+    #[test]
+    fn sparse_style_index_preserves_painted_unified_rows() {
+        let marked = HighlightStyle {
+            font_weight: Some(gpui_kit::FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        let mut ranges: Vec<_> = (0..1_024).map(|i| 8 * i..8 * i + 6).collect();
+        ranges[26] = 0..0;
+        let styles = vec![(8 * 13 + 3..8 * 13 + 6, marked), (8 * 24 + 4..8 * 28 + 2, marked)];
+        let dense = project_style_rows::<false>(ranges.clone(), styles.clone(), None).unwrap();
+        let sparse = project_styles(ranges, styles, None).unwrap();
+        assert_eq!(sparse.rows.as_deref(), Some(&[13, 24, 25, 27, 28][..]));
+        for i in 0..1_024 {
+            assert!(sparse.line(i).eq(dense.line(i)), "row {i}");
+        }
     }
 
     #[test]
@@ -469,6 +518,7 @@ mod tests {
         let side = project_styles(
             vec![0..0, start..start + 22, start + 23..start + 30],
             vec![(start + 15..start + 27, marked)],
+            None,
         )
         .unwrap();
         assert!(matches!(side.spans, PaintSpans::Compact(_)));
@@ -486,7 +536,7 @@ mod tests {
         };
         let start = u32::MAX as usize + 1;
         let side =
-            project_styles(vec![0..start + 16], vec![(start + 1..start + 9, marked)]).unwrap();
+            project_styles(vec![0..start + 16], vec![(start + 1..start + 9, marked)], None).unwrap();
         assert!(matches!(side.spans, PaintSpans::Wide(_)));
         assert!(side.line(0).eq([(start + 1..start + 9, marked)]));
     }

@@ -193,6 +193,13 @@ const COMPACT_TOOLS: RowText = text(
     "Компактные цепочки инструментов",
     Some("Соседние вызовы и их рассуждения сворачиваются в одну строку."),
 );
+const TURN_MARKERS: RowText = text(
+    Preference::TurnMarkers,
+    "Метки сообщений",
+    Some(
+        "Показывать слева шкалу перехода к сообщениям и закладкам. В длинных чатах её можно листать стрелками или колёсиком.",
+    ),
+);
 const AUTOSCROLL: RowText = text(
     Preference::Autoscroll,
     "Автопрокрутка",
@@ -286,13 +293,14 @@ pub(super) const APPEARANCE_ROWS: &[&RowText] = &[
     &HINT_DESCRIPTION,
     &HINT_SHORTCUT,
 ];
-pub(super) const CHAT_ROWS: [&RowText; 8] = [
+pub(super) const CHAT_ROWS: [&RowText; 9] = [
     &SEND,
     &CHAT_FONT,
     &USER_CHAT_FONT,
     &TEXT_SIZE,
     &CHAT_WIDTH,
     &COMPACT_TOOLS,
+    &TURN_MARKERS,
     &AUTOSCROLL,
     &NOTIFICATIONS_ROW,
 ];
@@ -523,6 +531,14 @@ impl SettingsView {
                     "pref-compact-tools",
                     current.view.compact_tools,
                     |prefs, checked| prefs.view.compact_tools = checked,
+                ),
+            ),
+            row(
+                &TURN_MARKERS,
+                setting_switch(
+                    "pref-turn-markers",
+                    current.view.turn_markers,
+                    |prefs, checked| prefs.view.turn_markers = checked,
                 ),
             ),
             row(

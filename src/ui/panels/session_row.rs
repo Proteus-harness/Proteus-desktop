@@ -3,11 +3,7 @@
 
 use std::rc::Rc;
 
-use super::{
-    hover_card,
-    session_list::{OrderGroup, branch_key},
-    session_menu,
-};
+use super::{hover_card, session_list::OrderGroup, session_menu};
 use crate::conversations::ConversationSummary;
 use crate::sessions::{SessionMark, SessionPlace};
 use crate::ui::chat::ChatState;
@@ -32,7 +28,7 @@ pub(super) struct Look {
     pub(super) depth: usize,
     pub(super) place: SessionPlace,
     pub(super) branch_open: bool,
-    pub(super) branch_fits: bool,
+    pub(super) branch_toggleable: bool,
 }
 
 impl Workspace {
@@ -52,7 +48,7 @@ impl Workspace {
             depth,
             place,
             branch_open,
-            branch_fits,
+            branch_toggleable,
         } = look;
         let theme = cx.theme();
         // Keep the painted row's address across delayed clicks. Only actions
@@ -78,7 +74,8 @@ impl Workspace {
         );
         let busy = !waiting
             && (status == Some(AppSessionActivityStatus::Running)
-                || matches!(live, Some(ChatState::Busy(_))));
+                || matches!(live, Some(ChatState::Busy(_)))
+                || self.child_running(summary, cx));
         let indicator = waiting.then(|| {
             Icon::new(IconName::CircleAlert)
                 .xsmall()
@@ -225,6 +222,7 @@ impl Workspace {
                 item.child(
                     div()
                         .id(("session-branch-toggle", ix))
+                        .debug_selector(|| format!("session-branch-toggle-{ix}"))
                         .flex_none()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(motion::chevron(
@@ -236,14 +234,10 @@ impl Workspace {
                         .tip_text("Дочерние сессии")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            let open = !this.session_list.branches.remove(branch.as_ref());
-                            if open {
-                                this.session_list.branches.insert(branch.as_ref().clone());
+                            if branch_toggleable && this.session_list.search.is_empty() {
+                                this.session_list.toggle_branch(&branch, cx);
+                                cx.notify();
                             }
-                            if branch_fits {
-                                motion::toggled(branch_key(&branch), open, cx);
-                            }
-                            cx.notify();
                         })),
                 )
             })

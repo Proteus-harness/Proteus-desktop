@@ -21,7 +21,7 @@ struct Picker {
 
 // Reorder versions within each family, keeping the first-seen order of families and
 // unrelated unversioned models. No integer parsing or overflow.
-fn sort_versions<T>(items: &mut [T], name: impl Fn(&T) -> &str) {
+fn sort_versions<'a, T>(items: &mut [T], name: impl Fn(&T) -> &'a str) {
     fn parts(id: &str) -> (&str, &str) {
         let i = id.find(|c: char| c.is_ascii_digit()).unwrap_or(id.len());
         let (family, rest) = id.split_at(i);
@@ -38,6 +38,41 @@ fn sort_versions<T>(items: &mut [T], name: impl Fn(&T) -> &str) {
             (n.len(), n)
         })
     }
+    if items.len() >= 128 {
+        struct Newest<'a>(&'a str);
+
+        impl Ord for Newest<'_> {
+            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                numbers(other.0).cmp(numbers(self.0))
+            }
+        }
+
+        impl PartialOrd for Newest<'_> {
+            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        impl PartialEq for Newest<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                self.cmp(other).is_eq()
+            }
+        }
+
+        impl Eq for Newest<'_> {}
+
+        // The caller already owns the catalog. Borrow the family and cache the
+        // parsed key once instead of splitting and hashing both IDs per comparison.
+        let mut families = HashMap::new();
+        for (i, item) in items.iter().enumerate() {
+            families.entry(parts(name(item)).0).or_insert(i);
+        }
+        items.sort_by_cached_key(|item| {
+            let (family, version) = parts(name(item));
+            (families[family], Newest(version))
+        });
+        return;
+    }
     let mut families = HashMap::new();
     for (i, item) in items.iter().enumerate() {
         let (family, _) = parts(name(item));
@@ -52,6 +87,24 @@ fn sort_versions<T>(items: &mut [T], name: impl Fn(&T) -> &str) {
             .cmp(&families[b])
             .then_with(|| numbers(bv).cmp(numbers(av)))
     });
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn cached_version_keys_keep_family_order_and_stable_numeric_ties() {
+    let names = ["β-v01-rc", "plain", "β-v1", "β-v.2", "β-v2..0", "alpha-8", "β-v3", "alpha-12", "β-v3.0"];
+    let mut items: Vec<_> = (0..20).flat_map(|trial| names.into_iter().map(move |name| (name, trial))).collect();
+    sort_versions(&mut items, |(name, _)| *name);
+    let expected = ["β-v3.0", "β-v3", "β-v2..0", "β-v01-rc", "β-v1", "plain", "β-v.2", "alpha-12", "alpha-8"];
+    let mut all = Vec::new();
+    for name in expected {
+        if name == "β-v01-rc" {
+            all.extend((0..20).flat_map(|trial| [("β-v01-rc", trial), ("β-v1", trial)]));
+        } else if name != "β-v1" {
+            all.extend((0..20).map(|trial| (name, trial)));
+        }
+    }
+    assert_eq!(items, all);
 }
 
 impl Picker {
@@ -93,7 +146,7 @@ impl Picker {
     }
 
     fn sort(&self, models: &mut [(&str, Vec<&str>)]) {
-        sort_versions(models, |(id, _)| id);
+        sort_versions(models, |(id, _)| *id);
         if self.order.is_empty() {
             return;
         }

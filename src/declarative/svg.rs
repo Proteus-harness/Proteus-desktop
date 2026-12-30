@@ -3,7 +3,21 @@
 
 use anyhow::{Result, bail};
 
+const ASPECT_CACHE_MIN_BYTES: usize = 32 * 1024;
+
 pub fn validate(source: &str) -> Result<()> {
+    validated_document(source).map(|_| ())
+}
+
+pub(super) fn validate_and_record_aspect(source: &super::widget::SvgSource) -> Result<()> {
+    let document = validated_document(source.as_str())?;
+    if source.len() >= ASPECT_CACHE_MIN_BYTES {
+        source.remember_intrinsic_aspect(|| root_aspect(document.root_element()));
+    }
+    Ok(())
+}
+
+fn validated_document(source: &str) -> Result<roxmltree::Document<'_>> {
     if source.len() > 1024 * 1024 {
         bail!("svg source exceeds 1 MiB");
     }
@@ -22,12 +36,102 @@ pub fn validate(source: &str) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(document)
+}
+
+pub(crate) fn intrinsic_aspect(source: &str) -> Option<f64> {
+    let document = roxmltree::Document::parse(source).ok()?;
+    root_aspect(document.root_element())
+}
+
+fn root_aspect(root: roxmltree::Node<'_, '_>) -> Option<f64> {
+    if let (Some(width), Some(height)) = (
+        root.attribute("width").and_then(physical_length),
+        root.attribute("height").and_then(physical_length),
+    ) {
+        return Some(width / height);
+    }
+    let values: Vec<_> = root
+        .attribute("viewBox")?
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .filter(|part| !part.is_empty())
+        .take(5) // Four coordinates plus a sentinel for extra arguments.
+        .map(str::parse::<f64>)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if values.len() == 4
+        && values.iter().all(|value| value.is_finite())
+        && values[2] > 0.
+        && values[3] > 0.
+    {
+        Some(values[2] / values[3])
+    } else {
+        None
+    }
+}
+
+fn physical_length(value: &str) -> Option<f64> {
+    let value = value.trim();
+    let units = [
+        ("px", 1.),
+        ("in", 96.),
+        ("cm", 96. / 2.54),
+        ("mm", 96. / 25.4),
+        ("pt", 96. / 72.),
+        ("pc", 16.),
+        ("Q", 96. / 101.6),
+    ];
+    let (number, factor) = units
+        .iter()
+        .find_map(|(unit, factor)| value.strip_suffix(unit).map(|number| (number, *factor)))
+        .unwrap_or((value, 1.));
+    let length = number.trim().parse::<f64>().ok()? * factor;
+    (length.is_finite() && length > 0.).then_some(length)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_lengths_convert_absolute_units_and_reject_relative_lengths() {
+        for value in [
+            "96", "96px", "1in", "2.54cm", "25.4mm", "72pt", "6pc", "101.6Q",
+        ] {
+            let pixels = physical_length(value).unwrap();
+            assert!((pixels - 96.).abs() < 1e-10, "{value}: {pixels}");
+        }
+        for value in ["", "0", "-1px", "NaN", "inf", "100%", "1em", "1rem"] {
+            assert_eq!(physical_length(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn aspect_memo_is_not_a_validation_result_or_part_of_the_source_key() {
+        use super::super::widget::SvgSource;
+        use std::collections::HashMap;
+
+        let xml = format!(
+            r#"<svg width="100%" viewBox="0,0,20,10">{}</svg>"#,
+            "<g/>".repeat(9_000)
+        );
+        let source = SvgSource::from(xml.clone());
+        let independent = SvgSource::from(xml.clone());
+        validate_and_record_aspect(&source).unwrap();
+        assert_eq!(source.intrinsic_aspect(), Some(2.));
+        assert_eq!(source, independent);
+        let mut sources = HashMap::new();
+        sources.insert(source, 1);
+        assert_eq!(sources.get(xml.as_str()), Some(&1));
+
+        let rejected = SvgSource::from("<svg><foreignObject/></svg>".to_owned());
+        // Even pre-populated metadata must never replace document validation.
+        rejected.remember_intrinsic_aspect(|| Some(2.));
+        assert_eq!(
+            validate_and_record_aspect(&rejected).unwrap_err().to_string(),
+            validate(rejected.as_str()).unwrap_err().to_string(),
+        );
+    }
 
     #[test]
     fn accepts_local_paint_references_but_never_opens_href_files() {

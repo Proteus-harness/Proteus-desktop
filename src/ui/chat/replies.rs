@@ -393,8 +393,8 @@ impl Chat {
         if self.replies.mounted.len() <= NEARBY_REPLIES {
             return true;
         }
-        let entries = super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
-        if self.session.running() || entries.iter().any(|entry| entry.streaming) {
+        let transcript = super::displayed(self.codex.as_ref(), &self.history, &self.session);
+        if self.session.running() || transcript.has_streaming_rows() {
             return false;
         }
         let Some(viewport) = self.scroller.read(cx).parked_reply_viewport() else {
