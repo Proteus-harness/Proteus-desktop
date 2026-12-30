@@ -353,6 +353,7 @@ impl View {
                     timestamp_ms: None,
                     tool_name: None,
                     tool_status: None,
+                    tool_span: None,
                     tool_layout: None,
                     turn: None,
                 });
@@ -424,6 +425,11 @@ impl View {
             entries,
             &indices,
             &mut state.messages,
+            PageWindow {
+                first,
+                end: entries.len(),
+                base: self.start(),
+            },
             Some(!session.running()),
             self.tool_stats.as_mut(),
             self.summaries,
@@ -645,7 +651,19 @@ fn row_page(
     }
     messages.reverse();
     indices.reverse();
-    project_details(entries, &indices, &mut messages, None, None, summaries);
+    project_details(
+        entries,
+        &indices,
+        &mut messages,
+        PageWindow {
+            first,
+            end,
+            base: before - end,
+        },
+        None,
+        None,
+        summaries,
+    );
     if archive {
         let base = before - end;
         for (&index, msg) in indices.iter().zip(&mut messages) {
@@ -766,10 +784,20 @@ fn measure_tool(
 
 // Project the same fold decisions as Desktop. Only link visible parents so
 // that a child remains accessible if its parent has left the mobile window.
+/// Local bounds of the projected page and global ordinal of entries[0].
+/// Neither the scratch transcript's IDs nor its page-local chain keys are
+/// stable across a history request.
+struct PageWindow {
+    first: usize,
+    end: usize,
+    base: usize,
+}
+
 fn project_details(
     entries: &[Entry],
     indices: &[usize],
     messages: &mut [Message],
+    page: PageWindow,
     complete: Option<bool>,
     mut stats: Option<&mut ToolCountsCache>,
     summaries: bool,
@@ -778,10 +806,11 @@ fn project_details(
     use crate::transcript::{ToolGroup, subagent::ProgressRows, tool_chain_key, tool_group_with};
     use std::collections::HashMap;
     let mut calls = HashMap::new();
-    let mut end = 0;
+    let mut run = 0..0;
+    let mut first = page.first;
     let mut chain = None;
     let mut progress = ProgressRows::default();
-    for (&ix, message) in indices.iter().zip(messages) {
+    for (position, (&ix, message)) in indices.iter().zip(messages).enumerate() {
         // Queue rows have no index. At an archive edge, only recorded metrics
         // (possibly on a hidden receipt) can confirm the end of the turn.
         let entry = &entries[ix];
@@ -805,19 +834,32 @@ fn project_details(
         if !entry.is_call() && entry.role != LocalRole::Reasoning {
             continue;
         }
-        if ix >= end {
-            chain = match tool_group_with(entries, ix, &mut progress) {
-                Some(ToolGroup::Folded(rows)) => {
-                    end = rows.end;
-                    Some(format!("row-{}", tool_chain_key(entries, &rows)))
-                }
-                Some(ToolGroup::Unfolded(rows)) => {
-                    end = rows.end;
-                    None
-                }
-                None => None,
+        if ix >= run.end {
+            let (rows, folded) = match tool_group_with(entries, ix, &mut progress) {
+                Some(ToolGroup::Folded(rows)) => (rows, true),
+                Some(ToolGroup::Unfolded(rows)) => (rows, false),
+                None => continue,
             };
+            chain = folded.then(|| format!("row-{}", tool_chain_key(entries, &rows)));
+            first = rows.start.max(page.first);
+            run = rows;
         }
+        // Include skipped aliases/summaries only inside the same raw run.
+        // Never claim hidden ordinals outside this page, a text fragment,
+        // a queue item or a separator. Unfolded members can gain a call
+        // when another page arrives; no detail handle is created for them.
+        let end = if indices
+            .get(position + 1)
+            .is_some_and(|&next| next < run.end)
+        {
+            ix + 1
+        } else {
+            run.end.min(page.end)
+        };
+        if message.prefix.is_none() {
+            message.tool_span = Some(page.base + first..page.base + end);
+        }
+        first = end;
         let Some(tool) = entry.tool.as_ref().filter(|_| message.tool_name.is_some()) else {
             // Standalone lifecycle cards have no tool payload. They still
             // belong to the run, but must never acquire a detail capability.
@@ -934,6 +976,7 @@ fn message(
                     .filter(|s| visible.len() == text.len() && s.len() <= 256)
                     .map(str::to_owned)
             }),
+        tool_span: None,
         tool_layout: None,
         turn: None,
     })
@@ -1718,6 +1761,14 @@ mod tests {
             rows = page.messages;
         }
         assert_eq!(rows[0].text, "Start");
+        assert_eq!(rows[0].tool_span, None);
+        assert_eq!(rows[1].tool_span, Some(4..5));
+        assert_eq!(rows.last().unwrap().tool_span, Some(228..229));
+        assert!(
+            rows[1..]
+                .windows(2)
+                .all(|pair| pair[0].continues_tool_run(&pair[1]))
+        );
         assert_eq!(rows.iter().filter(|row| row.outside_context).count(), 2);
         assert!(rows[2].outside_context && rows[201].outside_context);
         assert_eq!(
@@ -2140,6 +2191,8 @@ mod tests {
         assert_eq!(single.messages.len(), 1);
         assert!(single.messages[0].child.is_some());
         assert!(single.messages[0].tool_layout.is_none());
+        // The hidden task receipt belongs to this card, not a new run.
+        assert_eq!(single.messages[0].tool_span, Some(0..2));
         assert!(single.messages[0].turn.is_some());
     }
 
@@ -2241,6 +2294,11 @@ mod tests {
             v.session.transcript.entries(),
             &[2],
             &mut clipped.messages[2..],
+            PageWindow {
+                first: 2,
+                end: 3,
+                base: 0,
+            },
             Some(!v.session.running()),
             v.tool_stats.as_mut(),
             v.summaries,

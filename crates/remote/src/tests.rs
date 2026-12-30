@@ -85,6 +85,7 @@ impl Turn {
                 timestamp_ms: None,
                 tool_name: None,
                 tool_status: None,
+                tool_span: None,
                 tool_layout: None,
                 turn: None,
                 prefix: None,
@@ -98,6 +99,7 @@ impl Turn {
                 timestamp_ms: None,
                 tool_name: None,
                 tool_status: None,
+                tool_span: None,
                 tool_layout: None,
                 turn: (!active).then(|| TurnInfo {
                     input_tokens: Some(200),
@@ -131,6 +133,7 @@ impl Turn {
                 timestamp_ms: None,
                 tool_name: None,
                 tool_status: None,
+                tool_span: None,
                 tool_layout: None,
                 turn: None,
                 prefix: None,

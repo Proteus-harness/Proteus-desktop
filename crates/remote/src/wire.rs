@@ -223,9 +223,29 @@ pub struct Message {
     pub tool_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_layout: Option<ToolLayout>,
+    /// Half-open raw positions covered by this member of a candidate tool
+    /// run, in the same coordinate space as HistoryCursor::before. Adjacent
+    /// spans can join even if two pages have different local disclosure IDs.
+    /// This is presentation data, never permission to fetch tool details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_span: Option<std::ops::Range<usize>>,
     /// Only on the final visible row of a completed turn. Older peers ignore it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnInfo>,
+}
+
+impl Message {
+    /// Only compare neighbours in one verified watch/revision. A missing
+    /// span is not an invitation to join a legacy and a modern row.
+    pub fn continues_tool_run(&self, next: &Self) -> bool {
+        let member =
+            |row: &Self| matches!(row.role, Role::Tool | Role::Reasoning) && row.prefix.is_none();
+        matches!((&self.tool_span, &next.tool_span), (Some(a), Some(b))
+            if a.end == b.start && !a.is_empty() && !b.is_empty())
+            && self.turn.is_none()
+            && member(self)
+            && member(next)
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
