@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{SLOW, ease_enter};
+use crate::ui::shared::PopupKind;
 use crate::primitives::motion::{Presence, destination};
 
 const POPUP_MARGIN: Pixels = px(12.);
@@ -57,6 +58,7 @@ fn effect(plays: bool, reduced: bool) -> Effect {
 #[derive(Clone)]
 pub(in crate::ui) struct PopupFrame {
     pub open: bool,
+    kind: PopupKind,
     placement: Placement,
     align: Align,
     gap: Pixels,
@@ -74,6 +76,11 @@ impl PopupFrame {
         self
     }
 
+    pub fn selector(mut self) -> Self {
+        self.kind = PopupKind::Selector;
+        self.align_end()
+    }
+
     /// A card adjoins its row so the pointer can move straight into it.
     pub fn hover_card(mut self) -> Self {
         self.placement = Placement::Right;
@@ -84,6 +91,7 @@ impl PopupFrame {
 
     /// Put a widget panel next to its trigger with a stationary fade.
     pub fn widget_panel(mut self, placement: Placement) -> Self {
+        self.kind = PopupKind::Panel;
         self.placement = placement;
         self.align = Align::Center;
         self
@@ -212,6 +220,7 @@ impl<T> Popup<T> {
         }
         Some(PopupFrame {
             open: mounted.presence.is_open(),
+            kind: PopupKind::Panel,
             placement: Placement::Bottom,
             align: Align::Start,
             gap: px(8.),
@@ -233,7 +242,7 @@ pub(in crate::ui) fn popup(
     let fixed = (!frame.open).then(|| frame.position.get()).flatten();
     // Every trigger (including icon-only overflow menus) uses the final
     // geometry for its entire lifetime. Animate opacity, never a clip mask.
-    let surface = crate::ui::kit::popup_surface(cx)
+    let surface = crate::ui::kit::popup_surface(frame.kind, cx)
         .id(id)
         .relative()
         .child(element)
@@ -420,8 +429,11 @@ mod tests {
         popup.show_at((), now);
         popup.update_anchor(trigger);
         let frame = popup.frame_at(now + SLOW / 2, Effect::Fade).unwrap();
+        assert_eq!(frame.clone().selector().kind, PopupKind::Selector);
+        assert_eq!(frame.clone().hover_card().kind, PopupKind::Panel);
         for placement in [Placement::Top, Placement::Bottom, Placement::Right] {
             let panel = frame.clone().widget_panel(placement);
+            assert_eq!(panel.kind, PopupKind::Panel);
             assert_eq!(panel.anchor, trigger);
             assert_eq!(panel.placement, placement);
             assert_eq!(panel.align, Align::Center);

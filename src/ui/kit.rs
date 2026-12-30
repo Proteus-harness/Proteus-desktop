@@ -199,12 +199,13 @@ pub(crate) fn trimmed_input(input: &InputState) -> String {
 }
 
 /// Flat surface with clipped child paint for menus and popovers.
-pub(crate) fn popup_surface(cx: &App) -> gpui_kit::Div {
+pub(crate) fn popup_surface(kind: super::shared::PopupKind, cx: &App) -> gpui_kit::Div {
     let theme = cx.theme();
     super::shared::popup(
         popup_text(cx),
+        kind,
         theme.popover,
-        settings_selector_border(cx),
+        theme.foreground,
         theme.radius_lg,
     )
     .text_color(theme.popover_foreground)

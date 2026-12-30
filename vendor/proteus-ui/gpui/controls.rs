@@ -269,13 +269,45 @@ pub(crate) fn choice_fill(accent: Hsla) -> Hsla {
     accent.opacity(0.22)
 }
 
+/// A visible outline belongs to a selector, never to a widget or hover card.
+/// Opening, pinning and reversing a popup do not change its role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PopupKind {
+    Panel,
+    Selector,
+}
+
+impl PopupKind {
+    fn edge(self, ink: Hsla) -> Hsla {
+        match self {
+            Self::Panel => gpui_kit::transparent_black(),
+            Self::Selector => selector_border(ink),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_selectors_paint_a_popup_edge() {
+    let ink = gpui_kit::rgb(0xeeeeee).into();
+    assert_eq!(PopupKind::Panel.edge(ink).a, 0.);
+    assert_eq!(PopupKind::Selector.edge(ink), selector_border(ink));
+    assert!(PopupKind::Selector.edge(ink).a > 0.);
+}
+
 /// Keep the border in layout even when transparent. The host decides which
 /// side has space, where to clip scrolling content and who owns focus.
-pub(crate) fn popup<T: Styled>(surface: T, background: Hsla, edge: Hsla, radius: Pixels) -> T {
+pub(crate) fn popup<T: Styled>(
+    surface: T,
+    kind: PopupKind,
+    background: Hsla,
+    ink: Hsla,
+    radius: Pixels,
+) -> T {
     surface
         .bg(background)
         .border_1()
-        .border_color(edge)
+        .border_color(kind.edge(ink))
         .rounded(radius)
 }
 

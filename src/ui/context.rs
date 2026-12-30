@@ -281,6 +281,8 @@ impl RenderOnce for ContextMenu {
         };
         let frame = match self.widget_placement {
             Some(placement) => frame.widget_panel(placement),
+            None if settings_selector => frame.selector(),
+            None if align_end => frame.align_end(),
             None => frame,
         };
         let menu = match state.read(cx).scroll.clone() {
@@ -290,7 +292,7 @@ impl RenderOnce for ContextMenu {
         root.child(motion::popup(
             div().relative().p(inset).child(menu),
             ElementId::Name(format!("{:?}:popup", self.id).into()),
-            if align_end { frame.align_end() } else { frame },
+            frame,
             cx,
         ))
     }

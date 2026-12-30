@@ -224,7 +224,7 @@ impl Meter {
         );
         let muted = cx.theme().muted_foreground;
         let readings = &tracker.readings;
-        let panel = kit::popup_surface(cx).w(width);
+        let panel = kit::popup_surface(crate::ui::shared::PopupKind::Panel, cx).w(width);
         let panel = if readings.get(View::Total).is_some() {
             panel.child(self.tabs(owner.clone(), cx))
         } else {
