@@ -25,6 +25,7 @@ mod controls;
 mod copy_button;
 mod disclosure;
 mod frame;
+pub(super) mod hover_card;
 mod icon_button;
 mod prompt;
 pub(crate) use prompt::prompt;

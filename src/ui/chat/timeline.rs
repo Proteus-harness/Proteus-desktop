@@ -24,7 +24,7 @@ use super::{
 use crate::api::Api;
 use crate::sessions::TurnBookmark;
 use crate::transcript::{Entry, Role};
-use crate::ui::{context::RightClickMenu as _, format, motion, panels::hover_card, prefs};
+use crate::ui::{context::RightClickMenu as _, format, kit::hover_card, motion, prefs};
 
 mod bookmarks;
 mod preview;
@@ -986,15 +986,11 @@ fn marker(
             }
         }))
         .child(trigger);
-    hover_card::row(("turn-card", row).into(), trigger, cx)
-        .flex_none()
-        .h(prefs::scaled(MARK_HEIGHT))
-        .content(move |_, window, cx| {
-            let card = preview::card(&preview_chat, row, ordinal, next, window, cx);
-            div()
-                .id("turn-preview")
-                .child(motion::switch_in(card, "turn-enter"))
-        })
+    hover_card::row(("turn-card", row).into(), trigger, move |window, cx| {
+        preview::card(&preview_chat, row, ordinal, next, window, cx)
+    })
+    .flex_none()
+    .h(prefs::scaled(MARK_HEIGHT))
 }
 
 fn jump(chat: &mut Chat, row: usize, cx: &mut Context<Chat>) {

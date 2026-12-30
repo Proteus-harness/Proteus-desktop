@@ -2,7 +2,6 @@
 //! time in the side panel next to the rail.
 
 mod header;
-pub(super) mod hover_card;
 mod session_list;
 mod session_menu;
 mod session_row;

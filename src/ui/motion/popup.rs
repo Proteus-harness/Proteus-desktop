@@ -5,6 +5,7 @@
 
 use std::{cell::Cell, rc::Rc, time::Instant};
 
+use gpui_kit::base::animation::EffectTransition;
 use gpui_kit::base::{Align, POPUP_PRIORITY, Placement, Positioner, ResolvedPosition};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -12,6 +13,12 @@ use gpui_kit::*;
 use super::{SLOW, ease_enter};
 
 const POPUP_MARGIN: Pixels = px(12.);
+
+/// Non-interactive tips have no retained exit, but open with the same
+/// full-size fade as the interactive popup host.
+pub(super) fn opening() -> EffectTransition {
+    EffectTransition::new(SLOW).ease(ease_enter).fade(0., 1.)
+}
 
 /// Space available inside the two 1 px frame edges of an unattached popup.
 pub(in crate::ui) fn popup_inner_height(window: &Window) -> Pixels {
@@ -61,6 +68,14 @@ impl PopupFrame {
     /// Tint the existing frame without changing its layout.
     pub fn border_color(mut self, color: Hsla) -> Self {
         self.border_color = Some(color);
+        self
+    }
+
+    /// A card adjoins its row so the pointer can move straight into it.
+    pub fn hover_card(mut self) -> Self {
+        self.placement = Placement::Right;
+        self.align = Align::Start;
+        self.gap = px(0.);
         self
     }
 

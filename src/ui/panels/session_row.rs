@@ -3,13 +3,13 @@
 
 use std::rc::Rc;
 
-use super::{hover_card, session_list::OrderGroup, session_menu};
+use super::{session_list::OrderGroup, session_menu};
 use crate::conversations::ConversationSummary;
 use crate::sessions::{SessionMark, SessionPlace};
 use crate::ui::chat::ChatState;
 use crate::ui::context::RightClickMenu as _;
 use crate::ui::kit;
-use crate::ui::kit::{ButtonLabel as _, Hint as _};
+use crate::ui::kit::{ButtonLabel as _, Hint as _, hover_card};
 use crate::ui::tip::Tip as _;
 use crate::ui::workspace::Workspace;
 use crate::ui::{format, motion, prefs, reorder};
@@ -294,20 +294,19 @@ impl Workspace {
         let Some((card_id, card_title, last_change, details)) = card else {
             return row.into_any_element();
         };
-        hover_card::row(card_id, row, cx)
-            .content(move |_, window, cx| {
-                let last_change = last_change.map(|timestamp| {
-                    format!("Последнее действие: {}", format::relative_age(timestamp))
-                });
-                hover_card::surface(
-                    card_title,
-                    None,
-                    last_change.into_iter().chain(details()),
-                    window,
-                    cx,
-                )
-            })
-            .into_any_element()
+        hover_card::row(card_id, row, move |window, cx| {
+            let last_change = last_change.map(|timestamp| {
+                format!("Последнее действие: {}", format::relative_age(timestamp))
+            });
+            hover_card::surface(
+                card_title,
+                None,
+                last_change.into_iter().chain(details()),
+                window,
+                cx,
+            )
+        })
+        .into_any_element()
     }
 }
 

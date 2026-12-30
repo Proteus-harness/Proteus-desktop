@@ -1,17 +1,16 @@
 //! Tooltip travel follows the same motion preference as pages and disclosures.
-//! Reduced motion keeps a short fade; Off paints the final frame immediately.
+//! New tips fade like popups; only sibling switches can travel.
 
 use gpui_kit::base::TooltipTransition;
 use gpui_kit::base::animation::{EffectTransition, ease_in_out_cubic};
 use gpui_kit::{AnyElement, App, Div, ElementId, IntoElement, Pixels, px};
 
-use super::{BASE, FAST, ease_enter};
+use super::{BASE, popup};
 use crate::preferences::MotionPreference;
 
 #[derive(Debug, PartialEq)]
 enum Effect {
     Fade,
-    Enter,
     Slide(Pixels),
 }
 
@@ -22,7 +21,7 @@ fn effect(transition: &TooltipTransition, motion: MotionPreference) -> Option<Ef
         MotionPreference::Full => {}
     }
     match transition {
-        TooltipTransition::Enter { .. } => Some(Effect::Enter),
+        TooltipTransition::Enter { .. } => Some(Effect::Fade),
         TooltipTransition::Switch {
             previous, current, ..
         } if (current.origin.y - previous.origin.y).abs() < px(10.) => {
@@ -41,11 +40,7 @@ pub(in crate::ui) fn present(element: Div, transition: TooltipTransition, cx: &A
         TooltipTransition::Enter { epoch } | TooltipTransition::Switch { epoch, .. } => epoch,
     };
     let animation = match effect {
-        Effect::Fade => EffectTransition::new(FAST).ease(ease_enter).fade(0., 1.),
-        Effect::Enter => EffectTransition::new(FAST)
-            .ease(ease_enter)
-            .slide_y(px(4.), px(0.))
-            .fade(0., 1.),
+        Effect::Fade => popup::opening(),
         Effect::Slide(shift) => EffectTransition::new(BASE)
             .ease(ease_in_out_cubic)
             .slide_x(shift, px(0.)),
@@ -98,7 +93,7 @@ mod tests {
                 &TooltipTransition::Enter { epoch: 1 },
                 MotionPreference::Full
             ),
-            Some(Effect::Enter)
+            Some(Effect::Fade)
         );
     }
 

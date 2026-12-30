@@ -26,7 +26,7 @@ pub(super) struct DeclarativeBadge {
     pub(super) popup: crate::ui::motion::Popup<super::popup::BadgePopup>,
     pub(super) last_popup: Option<Snapshot>,
     pub(super) popup_epoch: u64,
-    pub(super) hover: super::popup::HoverPreview,
+    pub(super) hover: crate::ui::kit::hover_card::HoverPreview,
     pub(super) bounds: Rc<Cell<Bounds<Pixels>>>,
     _view: Subscription,
 }

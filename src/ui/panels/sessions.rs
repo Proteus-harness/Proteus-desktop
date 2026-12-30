@@ -16,7 +16,6 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::hover_card;
 use super::session_list::{ItemId, LayoutSlot, OrderGroup, branch_key};
 use super::session_row::Look;
 use crate::sessions::{Project, Row, View};
@@ -25,6 +24,7 @@ use crate::ui::context::RightClickMenu as _;
 use crate::ui::fade::activity_label;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
+use crate::ui::kit::hover_card;
 use crate::ui::tip::Tip as _;
 use crate::ui::workspace::Workspace;
 use crate::ui::{motion, prefs};
@@ -719,9 +719,12 @@ impl Workspace {
                 super::session_menu::project(menu, &project, &workspace, cx)
             })
             .trigger_style(StyleRefinement::default().w_full());
-        hover_card::row(ElementId::Path(Arc::from(card_path.as_ref())), row, cx)
-            .mt_1()
-            .content(move |_, window, cx| project_card(&card_path, count, window, cx))
+        hover_card::row(
+            ElementId::Path(Arc::from(card_path.as_ref())),
+            row,
+            move |window, cx| project_card(&card_path, count, window, cx),
+        )
+        .mt_1()
     }
 
     fn render_more(

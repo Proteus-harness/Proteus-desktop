@@ -3,6 +3,7 @@
 use super::SurfaceKind;
 use super::badge::{DeclarativeBadge, local_view};
 use crate::preferences::BadgePlace;
+use crate::ui::kit::hover_card::HoverPreview;
 use crate::ui::{motion, prefs};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -20,22 +21,6 @@ pub(super) struct BadgePopup {
     restore: Option<FocusHandle>,
 }
 
-/// The trigger and its deferred popup have independent GPUI hitboxes. A
-/// single cancellable delay bridges the gap in either direction. A click
-/// cancels any outstanding timer, including one waiting to show a preview.
-#[derive(Default)]
-pub(super) struct HoverPreview {
-    trigger: bool,
-    panel: bool,
-    timer: Option<Task<()>>,
-}
-
-impl HoverPreview {
-    pub(super) fn cancel(&mut self) {
-        self.timer = None;
-    }
-}
-
 impl DeclarativeBadge {
     pub(super) fn hover_trigger(
         &mut self,
@@ -48,32 +33,27 @@ impl DeclarativeBadge {
     }
 
     fn schedule_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.hover.cancel();
-        let delay = match self.popup.current() {
-            None if self.hover.trigger => crate::ui::tip::show_delay(cx),
-            Some(panel) if panel.preview && !self.hover.trigger && !self.hover.panel => {
-                std::time::Duration::from_millis(130)
-            }
-            _ => return,
-        };
-        self.hover.timer = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            this.update_in(cx, |this, window, cx| {
-                if this.hover.trigger
-                    && !this.popup.is_open()
-                    && !cx.has_active_drag()
-                    && this.bounds.get().contains(&window.mouse_position())
-                {
-                    this.open_popup(true, window, cx);
-                } else if !this.hover.trigger
-                    && !this.hover.panel
-                    && this.popup.current().is_some_and(|panel| panel.preview)
-                {
-                    this.close_popup(window, cx);
-                }
-            })
-            .ok();
-        }));
+        if self.popup.current().is_some_and(|panel| !panel.preview) {
+            self.hover.cancel();
+            return;
+        }
+        self.hover
+            .schedule(self.popup.is_open(), window, cx, Self::apply_preview);
+    }
+
+    fn apply_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hover.trigger
+            && !self.popup.is_open()
+            && !cx.has_active_drag()
+            && self.bounds.get().contains(&window.mouse_position())
+        {
+            self.open_popup(true, window, cx);
+        } else if !self.hover.trigger
+            && !self.hover.panel
+            && self.popup.current().is_some_and(|panel| panel.preview)
+        {
+            self.close_popup(window, cx);
+        }
     }
 
     fn open_popup(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
