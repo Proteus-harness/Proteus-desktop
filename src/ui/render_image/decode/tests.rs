@@ -433,6 +433,171 @@ fn shrinking_a_previous_gif_frame_keeps_display_channels_and_exact_dimensions() 
 }
 
 #[::core::prelude::v1::test]
+fn native_depth_resize_keeps_samples_color_and_display_bytes() {
+    use image::{ImageBuffer, Luma, LumaA, Rgb};
+    let (w, h, edge) = (1537, 959, 1151);
+    let (tw, th) = fit(w, h, edge);
+    let value = |x: u32, y: u32, c: u32| {
+        ((x * 131 + y * 47 + c * 977) ^ (x * 19 + y * 5 + c * 71)) as u16
+    };
+    let check = |img: DynamicImage| {
+        let fast = row_resize::try_downfit_native(&img, edge).unwrap();
+        let reference = img.resize_exact(tw, th, image::imageops::FilterType::Triangle);
+        assert_eq!(fast.color(), reference.color());
+        assert_eq!(fast.dimensions(), reference.dimensions());
+        assert_eq!(fast.color_space(), reference.color_space());
+        assert!(fast.as_bytes() == reference.as_bytes());
+        let fast = dynamic_bgra(fast);
+        let reference = dynamic_bgra(reference);
+        assert_eq!(fast.color_space(), reference.color_space());
+        assert!(fast.as_raw() == reference.as_raw());
+        let mut wrong_color = img;
+        wrong_color
+            .set_color_space(image::metadata::Cicp::DISPLAY_P3)
+            .unwrap();
+        assert!(row_resize::try_downfit_native(&wrong_color, edge).is_none());
+    };
+    check(DynamicImage::ImageLuma8(ImageBuffer::from_fn(w, h, |x, y| {
+        Luma([value(x, y, 0) as u8])
+    })));
+    check(DynamicImage::ImageLumaA8(ImageBuffer::from_fn(w, h, |x, y| {
+        LumaA([value(x, y, 0) as u8, value(x, y, 1) as u8])
+    })));
+    check(DynamicImage::ImageLuma16(ImageBuffer::from_fn(w, h, |x, y| {
+        Luma([value(x, y, 0)])
+    })));
+    check(DynamicImage::ImageLumaA16(ImageBuffer::from_fn(w, h, |x, y| {
+        LumaA([value(x, y, 0), value(x, y, 1)])
+    })));
+    check(DynamicImage::ImageRgb16(ImageBuffer::from_fn(w, h, |x, y| {
+        Rgb([value(x, y, 0), value(x, y, 1), value(x, y, 2)])
+    })));
+    check(DynamicImage::ImageRgba16(ImageBuffer::from_fn(w, h, |x, y| {
+        Rgba([
+            value(x, y, 0),
+            value(x, y, 1),
+            value(x, y, 2),
+            value(x, y, 3),
+        ])
+    })));
+    let small = DynamicImage::ImageLuma8(image::GrayImage::new(800, 600));
+    assert!(row_resize::try_downfit_native(&small, 384).is_none());
+    assert!(row_resize::try_downfit_native(&small, 4096).is_none());
+    let empty = DynamicImage::ImageLuma8(image::GrayImage::new(0, 1));
+    assert!(row_resize::try_downfit_native(&empty, 384).is_none());
+}
+
+
+#[::core::prelude::v1::test]
+fn streamed_png_keeps_all_pixels_and_finishes_the_idat_frame() {
+    let (w, h) = (3073, 2049);
+    let rgba = RgbaImage::from_fn(w, h, |x, y| {
+        Rgba([
+            (x % 7) as u8,
+            (y % 13) as u8,
+            ((x + y) % 11) as u8,
+            ((x * 3 + y * 7) % 251) as u8,
+        ])
+    });
+    let rgb = DynamicImage::ImageRgba8(rgba.clone()).into_rgb8();
+    for image in [DynamicImage::ImageRgb8(rgb), DynamicImage::ImageRgba8(rgba)] {
+        let mut encoded = Cursor::new(Vec::new());
+        image.write_to(&mut encoded, ImageFormat::Png).unwrap();
+        let encoded = encoded.into_inner();
+        for edge in [384, 3072] {
+            let expected = thumbnail(image.clone(), edge);
+            let actual = row_resize::stream_png(&encoded, edge)
+                .unwrap()
+                .expect("large noninterlaced downfit");
+            assert_eq!(actual.dimensions(), expected.dimensions());
+            assert_eq!(actual.color_space(), expected.color_space());
+            assert!(actual.as_raw() == expected.as_raw());
+        }
+        let expected = dynamic_bgra(image);
+        let actual = row_resize::stream_png(&encoded, 4096)
+            .unwrap()
+            .expect("large RGB/RGBA identity viewer");
+        assert_eq!(actual.dimensions(), expected.dimensions());
+        assert_eq!(actual.color_space(), expected.color_space());
+        assert!(actual.as_raw() == expected.as_raw());
+        // Flip the CRC of the last IDAT chunk, after all its payload rows.
+        let mut corrupt = encoded;
+        let mut start = 8;
+        let mut last_idat = None;
+        while start + 12 <= corrupt.len() {
+            let len = u32::from_be_bytes(corrupt[start..start + 4].try_into().unwrap()) as usize;
+            if &corrupt[start + 4..start + 8] == b"IDAT" {
+                last_idat = Some(start + 8 + len);
+            }
+            start += 12 + len;
+        }
+        corrupt[last_idat.unwrap()] ^= 1;
+        let error = row_resize::stream_png(&corrupt, 384).unwrap_err();
+        let mut reader = ImageReader::with_format(Cursor::new(corrupt), ImageFormat::Png);
+        reader.limits(limits());
+        let reference = reader
+            .into_decoder()
+            .map_err(anyhow::Error::from)
+            .and_then(|decoder| still(decoder, 384, ImageFormat::Png))
+            .err()
+            .expect("corrupt final IDAT must be rejected");
+        assert_eq!(error.to_string(), reference.to_string());
+    }
+}
+
+
+#[::core::prelude::v1::test]
+fn streamed_opaque_gif_keeps_frame_pixels_disposal_and_delays() {
+    use std::borrow::Cow;
+    let (w, h) = (2501u16, 2000u16);
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = ::gif::Encoder::new(&mut bytes, w, h, &[]).unwrap();
+        for (i, disposal) in [
+            ::gif::DisposalMethod::Keep,
+            ::gif::DisposalMethod::Background,
+            ::gif::DisposalMethod::Previous,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut pixels = vec![i as u8; usize::from(w) * usize::from(h)];
+            for (x, pixel) in pixels.iter_mut().enumerate() {
+                *pixel = ((x / 13 + i) % 4) as u8;
+            }
+            let frame = ::gif::Frame {
+                width: w,
+                height: h,
+                delay: 3 + i as u16,
+                dispose: disposal,
+                palette: Some(vec![1, 2, 3, 100, 50, 60, 99, 12, 10, 30, 210, 200]),
+                buffer: Cow::Owned(pixels),
+                ..Default::default()
+            };
+            encoder.write_frame(&frame).unwrap();
+        }
+    }
+    for edge in [384, 4096] {
+        let actual = row_resize::stream_gif(&bytes, edge)
+            .unwrap()
+            .expect("full opaque frames can stream");
+        let expected = animation(
+            image::codecs::gif::GifDecoder::new(Cursor::new(&bytes)).unwrap(),
+            edge,
+            "GIF",
+        )
+        .unwrap();
+        assert_eq!(actual.len(), expected.len());
+        for (actual, expected) in actual.iter().zip(&expected) {
+            assert_eq!(actual.delay(), expected.delay());
+            assert_eq!(actual.buffer().dimensions(), expected.buffer().dimensions());
+            assert_eq!(actual.buffer().color_space(), expected.buffer().color_space());
+            assert!(actual.buffer().as_raw() == expected.buffer().as_raw());
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
 fn fused_large_rgb_turn_matches_the_two_pass_bgra_path() {
     let (width, height) = (1351, 777); // Non-square and just above the large-image threshold.
     let mut raw: Vec<u8> = (0..width * height * 3).map(|i| ((i * 13 + i / 77) % 251) as u8).collect();
@@ -455,4 +620,362 @@ fn fused_large_rgb_turn_matches_the_two_pass_bgra_path() {
             assert!(actual.as_raw() == expected.as_raw(), "pixel mismatch for {orientation:?}, {color:?}");
         }
     }
+}
+
+#[::core::prelude::v1::test]
+fn square_rgba_turn_reuses_exact_owned_raster_and_matches_previous_path() {
+    use image::metadata::Cicp;
+
+    for n in [1024, 1025] {
+        let reference = RgbaImage::from_fn(n, n, |x, y| {
+            Rgba([(x * 13) as u8, (y * 77) as u8, (x + y * 3) as u8, (x * y) as u8])
+        });
+        for (orientation, reverse_x, reverse_y) in [
+            (Orientation::Rotate90FlipH, false, false),
+            (Orientation::Rotate90, false, true),
+            (Orientation::Rotate270FlipH, true, true),
+            (Orientation::Rotate270, true, false),
+        ] {
+            let source = reference.clone();
+            let view = QuarterTurn { source: &source, reverse_x, reverse_y };
+            let expected = bgra(resize_to_fit(&view, 4096));
+            let allocation = source.as_raw().as_ptr();
+            let actual = oriented_thumbnail(DynamicImage::ImageRgba8(source), orientation, 4096);
+            assert_eq!(actual.as_raw().as_ptr(), allocation);
+            assert_eq!(actual.dimensions(), expected.dimensions());
+            assert_eq!(actual.color_space(), expected.color_space());
+            assert_eq!(actual.as_raw(), expected.as_raw());
+
+            // A non-sRGB quarter-turn keeps the original metadata behavior.
+            let mut outside = reference.clone();
+            outside.set_color_space(Cicp::DISPLAY_P3).unwrap();
+            let view = QuarterTurn { source: &outside, reverse_x, reverse_y };
+            let expected = bgra(resize_to_fit(&view, 4096));
+            let actual = oriented_thumbnail(DynamicImage::ImageRgba8(outside), orientation, 4096);
+            assert_eq!(actual.color_space(), expected.color_space());
+            assert_eq!(actual.as_raw(), expected.as_raw());
+        }
+    }
+    let n = 1024;
+    let mut raw = vec![0; n as usize * n as usize * 4];
+    raw.extend([1, 2, 3, 4]);
+    let padded = RgbaImage::from_raw(n, n, raw).unwrap();
+    let actual = oriented_thumbnail(DynamicImage::ImageRgba8(padded), Orientation::Rotate90, 4096);
+    assert_eq!(actual.as_raw().len(), n as usize * n as usize * 4);
+    assert!(actual.as_raw().iter().all(|&byte| byte == 0));
+}
+
+#[::core::prelude::v1::test]
+fn encoded_square_rgba_quarter_turns_keep_pixels_in_viewer() {
+    use image::ImageEncoder;
+    let n = 1025;
+    let input = RgbaImage::from_fn(n, n, |x, y| {
+        Rgba([(x * 13) as u8, (y * 77) as u8, (x + y * 3) as u8, (x * y) as u8])
+    });
+    for (tag, orientation) in [
+        (5, Orientation::Rotate90FlipH),
+        (6, Orientation::Rotate90),
+        (7, Orientation::Rotate270FlipH),
+        (8, Orientation::Rotate270),
+    ] {
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
+        exif[18] = tag;
+        let mut encoded = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut encoded);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder.write_image(input.as_raw(), n, n, image::ExtendedColorType::Rgba8).unwrap();
+        let mut reference = DynamicImage::ImageRgba8(input.clone());
+        reference.apply_orientation(orientation);
+        let expected = bgra(reference.into_rgba8());
+        let preview = large(encoded).unwrap();
+        assert_eq!(preview.image.as_bytes(0).unwrap(), expected.as_raw());
+    }
+}
+
+#[::core::prelude::v1::test]
+fn streamed_native_png_keeps_precision_in_thumbnail_and_viewer() {
+    use ::png::{BitDepth, ColorType};
+    for (color, depth, channels, hint_channels) in [
+        (ColorType::Grayscale, BitDepth::Eight, 1usize, 1usize),
+        (ColorType::GrayscaleAlpha, BitDepth::Eight, 2, 2),
+        (ColorType::Grayscale, BitDepth::Sixteen, 1, 1),
+        (ColorType::GrayscaleAlpha, BitDepth::Sixteen, 2, 2),
+        (ColorType::Rgb, BitDepth::Sixteen, 3, 3),
+        (ColorType::Rgba, BitDepth::Sixteen, 4, 3),
+    ] {
+        // Exercise both exact-size and almost-exact-size viewer outputs.
+        let w = if matches!(color, ColorType::Grayscale | ColorType::Rgba) {
+            4096u32
+        } else {
+            4097u32
+        };
+        let sample_bytes = if depth == BitDepth::Sixteen { 2 } else { 1 };
+        let h = (16 * 1024 * 1024usize)
+            .div_ceil(w as usize * hint_channels * sample_bytes) as u32;
+        let mut samples = Vec::with_capacity(w as usize * h as usize * channels * sample_bytes);
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..channels as u32 {
+                    let value = ((x % 13) * 313 + (y % 17) * 1777 + c * 15437) as u16;
+                    if sample_bytes == 2 {
+                        samples.extend_from_slice(&value.to_be_bytes());
+                    } else {
+                        samples.push(value as u8);
+                    }
+                }
+            }
+        }
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = ::png::Encoder::new(&mut encoded, w, h);
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&samples)
+                .unwrap();
+        }
+        drop(samples);
+        let fast = row_resize::stream_png(&encoded, 384)
+            .unwrap()
+            .expect("large native thumbnail must stream");
+        let mut reader = ImageReader::with_format(Cursor::new(&encoded), ImageFormat::Png);
+        reader.limits(limits());
+        let stock = still(reader.into_decoder().unwrap(), 384, ImageFormat::Png).unwrap();
+        let stock = stock[0].buffer();
+        assert_eq!(fast.dimensions(), stock.dimensions());
+        assert_eq!(fast.color_space(), stock.color_space());
+        assert!(fast.as_raw() == stock.as_raw(), "{color:?} {depth:?}");
+        let fast_view = row_resize::stream_png(&encoded, 4096)
+            .unwrap()
+            .expect("large native viewer must stream");
+        let mut reader = ImageReader::with_format(Cursor::new(&encoded), ImageFormat::Png);
+        reader.limits(limits());
+        let stock_view = still(reader.into_decoder().unwrap(), 4096, ImageFormat::Png).unwrap();
+        let stock_view = stock_view[0].buffer();
+        assert_eq!(fast_view.dimensions(), stock_view.dimensions());
+        assert_eq!(fast_view.color_space(), stock_view.color_space());
+        assert!(fast_view.as_raw() == stock_view.as_raw(), "{color:?} {depth:?} viewer");
+    }
+}
+
+#[::core::prelude::v1::test]
+fn packed_png_expands_palette_transparency_and_grayscale_before_resampling() {
+    use ::png::{BitDepth, ColorType};
+    for (color, depth, w, h) in [
+        (ColorType::Indexed, BitDepth::Four, 4096u32, 1500u32),
+        (ColorType::Grayscale, BitDepth::Two, 4096u32, 4096u32),
+    ] {
+        let bits = depth as u8;
+        let max = (1 << bits) - 1;
+        let stride = (w as usize * usize::from(bits)).div_ceil(8);
+        let mut samples = vec![0u8; stride * h as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let sample = ((x / 11 + y / 7) as u8) & max;
+                let bit = x * usize::from(bits);
+                samples[y * stride + bit / 8] |= sample << (8 - usize::from(bits) - bit % 8);
+            }
+        }
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = ::png::Encoder::new(&mut encoded, w, h);
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            if color == ColorType::Indexed {
+                let palette: Vec<u8> = (0..=max)
+                    .flat_map(|v| [v.wrapping_mul(17), v.wrapping_mul(31), v.wrapping_mul(43)])
+                    .collect();
+                encoder.set_palette(palette);
+                let mut alpha = vec![255; usize::from(max) + 1];
+                alpha[0] = 0;
+                alpha[1] = 127;
+                encoder.set_trns(alpha);
+            } else {
+                encoder.set_trns(vec![0, 1]);
+            }
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&samples)
+                .unwrap();
+        }
+        drop(samples);
+        for edge in [384, 4096] {
+            let actual = row_resize::stream_png(&encoded, edge)
+                .unwrap()
+                .expect("packed large PNG must stream");
+            let mut reader = ImageReader::with_format(Cursor::new(&encoded), ImageFormat::Png);
+            reader.limits(limits());
+            let expected = still(reader.into_decoder().unwrap(), edge, ImageFormat::Png).unwrap();
+            let expected = expected[0].buffer();
+            assert_eq!(actual.dimensions(), expected.dimensions());
+            assert_eq!(actual.color_space(), expected.color_space());
+            assert!(actual.as_raw() == expected.as_raw());
+        }
+    }
+}
+
+#[test]
+fn large_webp_animation_reuses_rows_without_changing_frames() {
+    fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+        if payload.len() % 2 != 0 {
+            out.push(0);
+        }
+    }
+    let (w, h) = (2048u32, 1536u32);
+    let mut data = b"WEBP".to_vec();
+    let mut extended = vec![0x12, 0, 0, 0]; // Alpha and animation.
+    extended.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
+    extended.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
+    chunk(&mut data, b"VP8X", &extended);
+    chunk(&mut data, b"ANIM", &[0; 6]);
+    for index in 0..2u32 {
+        let rgba = RgbaImage::from_fn(w, h, |x, y| {
+            Rgba([(x % 17) as u8, (y % 23) as u8, (index * 127) as u8, 191])
+        });
+        let mut encoded = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut encoded)
+            .encode(rgba.as_raw(), w, h, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let mut frame = vec![0; 6];
+        frame.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
+        frame.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
+        frame.extend_from_slice(&((index + 1) * 10).to_le_bytes()[..3]);
+        frame.push(2); // Replace, not blend.
+        frame.extend_from_slice(&encoded[12..]); // VP8L chunk.
+        chunk(&mut data, b"ANMF", &frame);
+    }
+    let mut encoded = b"RIFF".to_vec();
+    encoded.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    encoded.extend_from_slice(&data);
+    let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(&encoded)).unwrap();
+    decoder.set_background_color(Rgba([0, 0, 0, 0])).unwrap();
+    let source = decoder.into_frames().collect_frames().unwrap();
+    let preview = large(encoded).unwrap();
+    assert_eq!(preview.image.frame_count(), 2);
+    let (tw, th) = fit(w, h, 1024);
+    for (index, frame) in source.into_iter().enumerate() {
+        let delay = frame.delay();
+        let source = DynamicImage::ImageRgba8(frame.into_buffer());
+        assert!(row_resize::try_downfit(&source, 1024, Orientation::NoTransforms).is_some());
+        let expected = if index == 0 {
+            image::imageops::resize(
+                &dynamic_bgra(source), tw, th, image::imageops::FilterType::Triangle,
+            )
+        } else {
+            thumbnail(source, 1024)
+        };
+        let size = preview.image.size(index);
+        assert_eq!((size.width.0 as u32, size.height.0 as u32), expected.dimensions());
+        assert_eq!(preview.image.delay(index), delay);
+        assert!(preview.image.as_bytes(index).unwrap() == expected.as_raw());
+    }
+}
+
+#[test]
+fn identity_jpeg_reuses_rgb_allocation_without_changing_display_samples() {
+    use image::Rgb;
+    let (w, h) = (2049, 1537);
+    let rgb = image::RgbImage::from_fn(w, h, |x, y| {
+        Rgb([(x * 13) as u8, (y * 29) as u8, ((x + y) * 11) as u8])
+    });
+    let mut encoded = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 82)
+        .encode(rgb.as_raw(), w, h, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    assert!(encoded.len() >= 64 * 1024);
+    let decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&encoded)).unwrap();
+    let expected = dynamic_bgra(DynamicImage::from_decoder(decoder).unwrap());
+    let preview = large(encoded).unwrap();
+    assert_eq!(preview.pixels, u64::from(w) * u64::from(h));
+    let size = preview.image.size(0);
+    assert_eq!((size.width.0 as u32, size.height.0 as u32), (w, h));
+    assert!(preview.image.as_bytes(0).unwrap() == expected.as_raw());
+
+    // ImageBuffer allows a backing allocation longer than the dimensions.
+    // Padding is not part of the output and must not be expanded.
+    let padded = image::RgbImage::from_raw(2, 1, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap();
+    let expected = dynamic_bgra(DynamicImage::ImageRgb8(padded.clone()));
+    let actual = expand_owned_rgb_bgra(padded);
+    assert_eq!(actual.color_space(), expected.color_space());
+    assert_eq!(actual.as_raw(), expected.as_raw());
+}
+
+#[test]
+fn borrowed_jpeg_aspect_matches_stock_header_orientation_and_limits() {
+    let stock = |bytes: &[u8]| -> Option<f32> {
+        let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg);
+        reader.limits(limits());
+        let mut decoder = reader.into_decoder().ok()?;
+        let (width, height) = decoder.dimensions();
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let (width, height) = oriented_size(width, height, decoder.orientation().ok()?);
+        Some(width as f32 / height as f32)
+    };
+    let mut original = Vec::new();
+    let rgb = image::RgbImage::from_fn(801, 601, |x, y| {
+        image::Rgb([(x * 13) as u8, (y * 29) as u8, ((x + y) * 11) as u8])
+    });
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut original, 82)
+        .encode(rgb.as_raw(), 801, 601, image::ExtendedColorType::Rgb8)
+        .unwrap();
+
+    // JPEG trailing data is not part of its header. Pad the fixtures so this
+    // test exercises the large-input path, even for a short/corrupt header.
+    let check = |mut bytes: Vec<u8>| {
+        bytes.resize(bytes.len().max(256 * 1024), 0);
+        assert_eq!(aspect(&bytes), stock(&bytes));
+        assert_eq!(jpeg_aspect(&bytes), stock(&bytes));
+    };
+    assert_eq!(jpeg_aspect(&original), stock(&original));
+    check(original.clone());
+    for orientation in 0..=9u8 {
+        let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+        exif[24] = orientation;
+        let mut tagged = original[..2].to_vec();
+        tagged.extend_from_slice(&[0xff, 0xe1]);
+        tagged.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        tagged.extend_from_slice(&exif);
+        tagged.extend_from_slice(&original[2..]);
+        check(tagged);
+    }
+    for end in [2, 3, 8, 32, 128, original.len() / 2] {
+        check(original[..end].to_vec());
+    }
+    let sof = original.windows(2).position(|marker| marker == [0xff, 0xc0]).unwrap();
+    for width in [0, 32_768u16, 32_769, u16::MAX] {
+        let mut changed = original.clone();
+        changed[sof + 7..sof + 9].copy_from_slice(&width.to_be_bytes());
+        check(changed);
+    }
+}
+
+#[test]
+fn identity_static_webp_reuses_rgb_allocation_without_changing_display_samples() {
+    use image::ImageEncoder;
+
+    let (width, height) = (3072, 2048);
+    let rgb = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8])
+    });
+    let mut bytes = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+        .write_image(rgb.as_raw(), width, height, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    drop(rgb);
+    let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(&bytes)).unwrap();
+    assert!(!decoder.has_animation());
+    assert_eq!(decoder.color_type(), image::ColorType::Rgb8);
+    assert!(reuse_rgb_dimensions(width, height, 4096));
+    let expected = still_impl::<false>(decoder, 4096, ImageFormat::WebP).unwrap();
+    let actual = large(bytes).unwrap();
+    assert_eq!(actual.pixels, u64::from(width) * u64::from(height));
+    assert_eq!(actual.image.as_bytes(0).unwrap(), expected[0].buffer().as_raw());
 }

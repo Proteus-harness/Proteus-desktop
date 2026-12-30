@@ -155,7 +155,7 @@ impl Runtime {
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
-        restrict_package_host(self.extension(), &mut host);
+        restrict_package_host(&self.extension(), &mut host);
         let context = host.scope();
         if let Some(scope) = self.scopes.get_mut(&context) {
             // Isolated settings/preview owners have a stable context even
@@ -194,7 +194,8 @@ impl Runtime {
                     .accepts_session_update(&event.update)
                     && this.session_events.admit(event.event_id)
                 {
-                    let names = this.extension().manifest.session_entry_tools.as_deref();
+                    let extension = this.extension();
+                    let names = extension.manifest.session_entry_tools.as_deref();
                     this.send(&Outgoing::SessionUpdate {
                         context: &session_context,
                         session_dir: &event.session_dir,
@@ -254,10 +255,11 @@ impl Runtime {
             session_dir: session.clone(),
             window_visual,
         });
-        if self.lifetime.session() && self.extension().manifest.session_events && !snapshot_known {
+        let extension = self.extension();
+        if self.lifetime.session() && extension.manifest.session_events && !snapshot_known {
             self.send(&host.session_snapshot(
-                self.extension().manifest.session_entries,
-                self.extension().manifest.session_entry_tools.as_deref(),
+                extension.manifest.session_entries,
+                extension.manifest.session_entry_tools.as_deref(),
                 cx,
             ));
         }
@@ -396,7 +398,7 @@ impl Runtime {
             }
             if runtime.read(cx).lifetime == Lifetime::Workspace {
                 let current = super::super::installed(host.extension());
-                super::super::rehost_runtime(&runtime, &host, current, cx);
+                super::super::rehost_runtime(&runtime, &host, current.as_deref(), cx);
             }
             runtime.update(cx, |this, cx| {
                 this.ensure_scope(host, window, cx);

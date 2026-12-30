@@ -148,10 +148,10 @@ pub struct Workspace {
     pub(super) navigation_generation: u64,
     /// Extension panels, document tabs and icons built so far; the tab
     /// layout and the side panel themselves are client preferences.
-    pub(super) panels: HashMap<&'static str, SurfaceView>,
+    pub(super) panels: HashMap<SharedString, SurfaceView>,
     pub(super) space_views: spaces::SpaceViews,
-    pub(super) extension_processes: HashMap<&'static str, AnyEntity>,
-    pub(super) badges: HashMap<&'static str, AnyView>,
+    pub(super) extension_processes: HashMap<SharedString, AnyEntity>,
+    pub(super) badges: HashMap<SharedString, AnyView>,
     pub(super) badge_strips: Rc<super::badges::BadgeStrips>,
     /// Horizontal space outside the workspace, measured inside the window frame.
     pub(super) workspace_insets: Rc<Cell<Pixels>>,
@@ -161,8 +161,8 @@ pub struct Workspace {
     /// Width of the side panel while its edge is dragged.
     pub(super) sidebar_drag: Option<f32>,
     /// The panel still visible during its exit.
-    pub(super) sidebar_last: Option<&'static str>,
-    pub(super) rendered_panel: Option<&'static str>,
+    pub(super) sidebar_last: Option<SharedString>,
+    pub(super) rendered_panel: Option<SharedString>,
     /// A tab is being dragged, so panes show where it can go.
     pub(super) tab_drag: bool,
     pub(super) tab_arrangement: super::tabs::TabArrangement,

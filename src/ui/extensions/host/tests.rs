@@ -454,3 +454,20 @@ fn a_live_preview_entity_cannot_retitle_its_replacement_or_closed_tab() {
         assert!(!workspace.read(cx).space_views.titles.contains_key(&id));
     });
 }
+
+#[test]
+fn host_id_survives_the_source_string_and_derived_host() {
+    let source = String::from("owned-host-test-id");
+    let host = Host::new(WeakEntity::new_invalid(), source.as_str()).content_only();
+    let key = host.extension_key();
+    drop(source);
+
+    let next = String::from("owned-host-next");
+    let nested = host.with_extension(next.as_str());
+    drop(next);
+    assert_eq!(host.extension(), "owned-host-test-id");
+    assert_eq!(nested.extension(), "owned-host-next");
+    assert!(nested.runtime_scope().content_only);
+    drop(host);
+    assert_eq!(key.as_ref(), "owned-host-test-id");
+}

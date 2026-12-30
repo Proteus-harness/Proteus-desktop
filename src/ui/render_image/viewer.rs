@@ -26,6 +26,7 @@ pub(in crate::ui) fn open(
     tip::dismiss(window, cx);
     let view = cx.new(|_| Viewer::default());
     let target = view.downgrade();
+    let alive = Arc::downgrade(&view.read(cx).owner);
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
             // A nearly window-sized photo should not slide out from under
@@ -44,23 +45,40 @@ pub(in crate::ui) fn open(
         if target.upgrade().is_some() {
             let decoded = cx
                 .background_executor()
-                .spawn(async move { read().and_then(decode::large) })
+                .spawn(async move { load_while_owned(&alive, read, decode::large) })
                 .await;
-            let _ =
-                target.update(cx, |viewer, cx| {
+            if let Some(decoded) = decoded {
+                let _ = target.update(cx, |viewer, cx| {
                     viewer.result = Some(decoded.map(|p| Bitmap::new(p.image, Some(cx))).map_err(
                         |error| format!("Не удалось открыть изображение: {error}").into(),
                     ));
                     cx.notify();
                 });
+            }
         }
         let _ = leave.try_recv();
     })
     .detach();
 }
 
+// Do not start a costly decode if the dialog retired during its read.
+// This is a best-effort check at phase boundaries, not cancellation of I/O
+// or of a decoder that has already started.
+fn load_while_owned<T>(
+    alive: &std::sync::Weak<()>,
+    read: impl FnOnce() -> anyhow::Result<Vec<u8>>,
+    decode: impl FnOnce(Vec<u8>) -> anyhow::Result<T>,
+) -> Option<anyhow::Result<T>> {
+    if alive.strong_count() == 0 {
+        return None;
+    }
+    let bytes = read();
+    (alive.strong_count() != 0).then(|| bytes.and_then(decode))
+}
+
 #[derive(Default)]
 struct Viewer {
+    owner: Arc<()>,
     result: Option<Result<Arc<Bitmap>, SharedString>>,
     area: Rc<Cell<Bounds<Pixels>>>,
     transform: Transform,
@@ -228,6 +246,70 @@ impl Render for Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn viewer_admission_checks_ownership_before_and_after_read() {
+        let owner = Arc::new(());
+        let alive = Arc::downgrade(&owner);
+        let result = load_while_owned::<()>(
+            &alive,
+            || {
+                drop(owner);
+                Ok(vec![1, 2, 3])
+            },
+            |_| panic!("closed viewer must not decode"),
+        );
+        assert!(result.is_none());
+        assert!(
+            load_while_owned::<()>(
+                &alive,
+                || panic!("closed viewer must not read"),
+                |_| panic!("closed viewer must not decode"),
+            )
+            .is_none()
+        );
+
+        let owner = Arc::new(());
+        let alive = Arc::downgrade(&owner);
+        let result = load_while_owned(&alive, || Ok(vec![1, 2, 3]), Ok);
+        assert_eq!(result.unwrap().unwrap(), [1, 2, 3]);
+        let result = load_while_owned::<()>(
+            &alive,
+            || Err(anyhow::anyhow!("read error")),
+            |_| panic!("failed read must not decode"),
+        );
+        assert_eq!(result.unwrap().unwrap_err().to_string(), "read error");
+        let result = load_while_owned::<()>(
+            &alive,
+            || Ok(vec![1]),
+            |_| Err(anyhow::anyhow!("decoder error")),
+        );
+        assert_eq!(result.unwrap().unwrap_err().to_string(), "decoder error");
+        drop(owner);
+    }
+
+    #[::core::prelude::v1::test]
+    fn live_viewer_accepts_real_encoded_image() {
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            129,
+            95,
+            image::Rgba([10, 20, 30, 255]),
+        ));
+        image.write_to(&mut encoded, image::ImageFormat::Png).unwrap();
+        let bytes = encoded.into_inner();
+        let owner = Arc::new(());
+        let alive = Arc::downgrade(&owner);
+        let reference = decode::large(bytes.clone()).unwrap();
+        let result = load_while_owned(&alive, || Ok(bytes), decode::large)
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.image.size(0), reference.image.size(0));
+        assert_eq!(result.pixels, reference.pixels);
+        assert_eq!(result.image.as_bytes(0), reference.image.as_bytes(0));
+        drop(owner);
+    }
+
     #[::core::prelude::v1::test]
     fn zoom_follows_pointer_and_pan_cannot_lose_the_image() {
         let mut t = Transform::default();

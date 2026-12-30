@@ -88,7 +88,7 @@ impl Workspace {
             let name = panel.name;
             let command = if name == SESSIONS_PANEL {
                 Some(Command::ToggleSessions)
-            } else if Some(name) == files {
+            } else if Some(&name) == files.as_ref() {
                 Some(Command::ToggleFiles)
             } else {
                 None
@@ -97,14 +97,14 @@ impl Workspace {
             rail_button(
                 ElementId::Name(format!("rail-panel-{name}").into()),
                 icon,
-                shown == Some(name),
+                shown == Some(name.as_ref()),
                 (name == SESSIONS_PANEL && self.settings.is_some() && self.running_chats(cx) > 0)
                     .then(|| self.session_pulse.clone()),
-                panel.title,
+                panel.title.as_ref(),
                 keys.as_deref(),
                 cx,
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.press_panel(name, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.press_panel(name.as_ref(), window, cx)))
         });
         v_flex().gap_1().items_center().children(buttons)
     }

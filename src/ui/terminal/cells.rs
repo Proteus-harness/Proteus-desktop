@@ -91,7 +91,9 @@ fn render_run(run: &Run, cell: Size<Pixels>) -> Div {
         .when(style.italic, |this| this.italic())
         .when(style.underline, |this| this.underline())
         .when(style.strike, |this| this.line_through())
-        .child(run.text.clone())
+        // String's GPUI element is a SharedString already. Borrow the immutable
+        // run until that conversion instead of allocating an intermediate clone.
+        .child(SharedString::from(run.text.as_str()))
 }
 
 pub(in crate::ui) fn screen(

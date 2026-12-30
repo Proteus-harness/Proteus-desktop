@@ -2,6 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
@@ -18,7 +19,7 @@ pub struct Manifest {
     #[serde(default)]
     pub required_features: Vec<String>,
     /// Equals the folder name; tab ids and preferences use it.
-    pub id: String,
+    pub id: Arc<str>,
     pub title: String,
     #[serde(default)]
     pub author: String,
@@ -100,7 +101,7 @@ pub struct Surfaces {
 #[serde(deny_unknown_fields)]
 pub struct ContentSurface {
     #[serde(default)]
-    pub languages: Vec<String>,
+    pub languages: Vec<Arc<str>>,
     /// Full-body media types. The first enabled contributor wins.
     #[serde(default)]
     pub formats: Vec<String>,
@@ -183,7 +184,7 @@ fn popup_height() -> f32 {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PanelSurface {
-    pub title: String,
+    pub title: Arc<str>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -226,7 +227,7 @@ pub struct Installed {
 
 impl Installed {
     pub(crate) fn id(&self) -> &str {
-        self.manifest.id.as_str()
+        self.manifest.id.as_ref()
     }
 }
 
@@ -289,7 +290,7 @@ pub(crate) fn discover_presence(
     user: Option<&Path>,
 ) -> (Vec<Presence>, Vec<Problem>) {
     discover_sources_with(bundled, user, |dir, manifest| Presence {
-        id: manifest.id,
+        id: manifest.id.to_string(),
         dir,
     })
 }
@@ -397,7 +398,7 @@ pub(crate) fn load(dir: &Path) -> Result<Manifest> {
         .with_context(|| format!("cannot read {}", path.display()))?;
     let manifest = parse(&text).with_context(|| format!("invalid {}", path.display()))?;
     let folder = dir.file_name().and_then(|name| name.to_str()).unwrap_or("");
-    if manifest.id != folder {
+    if manifest.id.as_ref() != folder {
         bail!("id `{}` must equal the folder name `{folder}`", manifest.id);
     }
     if !manifest.agent_instructions.is_empty() {
@@ -832,7 +833,7 @@ mod tests {
 
         assert_eq!(installed.len(), 1);
         let todo = &installed[0].manifest;
-        assert_eq!(todo.id, "todo");
+        assert_eq!(todo.id.as_ref(), "todo");
         assert_eq!(
             todo.surfaces.badge.as_ref().unwrap().place,
             BadgePlace::ComposerStart
@@ -859,7 +860,7 @@ mod tests {
             "surfaces":{"content":{"languages":["future-diagram","c++"]}}});
         let parsed = parse(&value.to_string()).unwrap();
         assert_eq!(
-            parsed.surfaces.content.unwrap().languages,
+            parsed.surfaces.content.unwrap().languages.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
             ["future-diagram", "c++"]
         );
         for languages in [

@@ -107,7 +107,7 @@ pub(crate) fn prepare(
                 files.text(crate::declarative::manifest::MANIFEST)?,
             )?;
             ensure!(
-                manifest.id == entry.id,
+                manifest.id.as_ref() == entry.id.as_str(),
                 "id каталога должен совпадать с extension.json"
             );
             let root = &locations.extensions;

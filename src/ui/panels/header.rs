@@ -21,7 +21,7 @@ impl Workspace {
         panel: &PanelInfo,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let name = panel.name;
+        let name = panel.name.as_ref();
         h_flex()
             .flex_none()
             .h_10()
@@ -35,7 +35,7 @@ impl Workspace {
                         .min_w_0()
                         .text_sm()
                         .font_semibold()
-                        .child(faded(panel.title)),
+                        .child(faded(panel.title.clone())),
                 )
             })
             .when(name == SESSIONS_PANEL, |header| {
@@ -47,7 +47,7 @@ impl Workspace {
                             self.session_list.focus.clone(),
                             "Поиск по сессиям",
                         )
-                        .title(panel.title),
+                        .title(panel.title.clone()),
                     )
                     .child(
                         kit::button("open-project-folder")

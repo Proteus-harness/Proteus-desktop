@@ -282,7 +282,7 @@ pub(super) struct Chat {
     /// Retained selection of the common strip above the input.
     activity_dock: activity_dock::DockState,
     /// Chat-bound fixed contributions; inactive tabs release their processes.
-    extension_activities: HashMap<&'static str, crate::ui::extensions::ActivityContribution>,
+    extension_activities: HashMap<SharedString, crate::ui::extensions::ActivityContribution>,
     notice: Notice,
     composer_host: Option<ComposerHost>,
     /// Current owner; asynchronous replies follow a transferred tab.
@@ -614,8 +614,8 @@ impl Chat {
     fn preferences_changed(&mut self, cx: &mut Context<Self>) {
         let before = self.extension_activities.len();
         self.extension_activities.retain(|id, _| {
-            crate::ui::extensions::is_enabled(id, cx)
-                && crate::ui::extensions::find(id)
+            crate::ui::extensions::is_enabled(id.as_ref(), cx)
+                && crate::ui::extensions::find(id.as_ref())
                     .is_some_and(|entry| entry.manifest.surfaces.activity.is_some())
         });
         if before != self.extension_activities.len() {

@@ -104,11 +104,11 @@ fn chat(cx: &mut VisualTestContext) -> Entity<Chat> {
                         content.formats.iter().any(|format| format == "text/plain")
                     })
             })
-            .map(|entry| entry.id())
+            .map(|entry| entry.manifest.id.clone())
             .collect();
         crate::ui::prefs::update_visual(cx, |visual| {
             for id in contributors {
-                visual.extensions.set_enabled(id, false);
+                visual.extensions.set_enabled(id.as_ref(), false);
             }
         });
         cx.new(|cx| {

@@ -260,8 +260,7 @@ impl Fold<'_> {
             )
         };
         let command = self.shell && part == BlockPart::Subject;
-        let selectable = |text: String, display| {
-            let text: SharedString = text.into();
+        let selectable = |text: SharedString, display| {
             let element = SelectableText::new(id.clone(), text.clone());
             if !command {
                 return element;
@@ -292,10 +291,10 @@ impl Fold<'_> {
                 kit::code_surface(cx)
                     .min_w_0()
                     .whitespace_normal()
-                    .child(selectable(text.trim_end().to_owned(), Display::Short)),
+                    .child(selectable(text.trim_end().to_owned().into(), Display::Short)),
             );
         }
-        let build = |text: String, display, progress| {
+        let build = |text: SharedString, display, progress| {
             div()
                 .w_full()
                 .min_w_0()
@@ -308,7 +307,7 @@ impl Fold<'_> {
                 } else {
                     OpeningPage {
                         id: id.clone(),
-                        text: text.into(),
+                        text,
                         progress,
                         paint_order: false,
                     }
@@ -431,17 +430,13 @@ impl Fold<'_> {
                 div()
                     .relative()
                     .overflow_hidden()
-                    .child(build(preview.unwrap_or_else(peek), Display::Peek, None))
+                    .child(build(preview.unwrap_or_else(peek).into(), Display::Peek, None))
                     .child(bottom_fade(theme.muted))
             },
             |progress| {
                 let end = if full { end } else { pages::end(text, 0) };
                 let slice = &text[start..end];
-                let shown = slice
-                    .strip_suffix("\r\n")
-                    .or_else(|| slice.strip_suffix('\n'))
-                    .unwrap_or(slice)
-                    .replace("\r\n", "\n");
+                let shown = shown_page(slice);
                 build(
                     shown,
                     if start == 0 {
@@ -463,6 +458,47 @@ impl Fold<'_> {
                 .child(body)
                 .child(controls.w_full().px_3().pb_1()),
         )
+    }
+}
+
+// LF-only pages can become the displayed SharedString directly. The source
+// is borrowed only during this call; the UI still owns its exact bounded text.
+fn shown_page(slice: &str) -> SharedString {
+    let slice = slice
+        .strip_suffix("\r\n")
+        .or_else(|| slice.strip_suffix('\n'))
+        .unwrap_or(slice);
+    let mut matches = memchr::memmem::find_iter(slice.as_bytes(), b"\r\n");
+    let Some(first) = matches.next() else {
+        return slice.into();
+    };
+    let mut normalized = String::with_capacity(slice.len());
+    let mut start = 0;
+    for at in std::iter::once(first).chain(matches) {
+        normalized.push_str(&slice[start..at]);
+        normalized.push('\n');
+        start = at + 2;
+    }
+    normalized.push_str(&slice[start..]);
+    normalized.into()
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn displayed_page_matches_normalized_line_endings() {
+    let parts = ["", "hello", "\n", "\r", "\r\n", "😀я", "\r\r\n", "\n\r"];
+    for left in parts {
+        for middle in parts {
+            for right in parts {
+                let text = [left, middle, right].concat();
+                let expected = text
+                    .strip_suffix("\r\n")
+                    .or_else(|| text.strip_suffix('\n'))
+                    .unwrap_or(&text)
+                    .replace("\r\n", "\n");
+                assert_eq!(shown_page(&text).as_ref(), expected);
+            }
+        }
     }
 }
 

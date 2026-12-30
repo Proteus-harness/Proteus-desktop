@@ -53,10 +53,61 @@ pub(super) fn retain_unchanged_files(
         .collect()
 }
 
+/// One winning row certifies the known maximum; no per-line widths are kept.
+#[derive(Clone)]
+struct SingleWidth {
+    maximum: Pixels,
+    witness: usize,
+    changed: Option<std::ops::Range<usize>>,
+}
+
+fn same_width_source(before: &crate::diff::Line, after: &crate::diff::Line) -> bool {
+    before.no_newline == after.no_newline && before.text == after.text
+}
+
+fn partial_width(before: &File, after: &File, old: &SingleWidth) -> Option<SingleWidth> {
+    if before.lines.len().min(after.lines.len()) < 512 || old.changed.is_some() {
+        return None;
+    }
+    let shared = before.lines.len().min(after.lines.len());
+    let prefix = before
+        .lines
+        .iter()
+        .zip(&after.lines)
+        .take_while(|(a, b)| same_width_source(a, b))
+        .count();
+    let suffix = before.lines[prefix..]
+        .iter()
+        .rev()
+        .zip(after.lines[prefix..].iter().rev())
+        .take_while(|(a, b)| same_width_source(a, b))
+        .count();
+    if prefix + suffix < shared / 2 {
+        return None;
+    }
+    // Equal rendered source implies equal width with the same font/size.
+    // The surviving witness certifies that deleting other rows cannot
+    // reduce the old maximum; only the changed middle can increase it.
+    let witness = if old.witness < prefix {
+        old.witness
+    } else if old.witness >= before.lines.len() - suffix {
+        after.lines.len() - (before.lines.len() - old.witness)
+    } else {
+        return None;
+    };
+    Some(SingleWidth {
+        maximum: old.maximum,
+        witness,
+        changed: Some(prefix..after.lines.len() - suffix),
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Measurements {
     style: Option<(Font, Pixels)>,
     widths: Vec<Option<Pixels>>,
+    // Only large, single-file document patches track a witness.
+    single: Option<SingleWidth>,
     /// Preserve the constant-time warm render path instead of scanning every
     /// file's optional slot on each animation frame.
     pending: bool,
@@ -71,11 +122,42 @@ impl Measurements {
             return;
         }
         self.task = None;
+        self.single = None;
         self.widths = unchanged
             .iter()
             .map(|index| index.and_then(|index| self.widths[index]))
             .collect();
         self.pending = self.widths.iter().any(Option::is_none);
+    }
+
+    pub(super) fn reuse_changes(
+        &mut self,
+        unchanged: &[Option<usize>],
+        previous: &[Arc<File>],
+        files: &[Arc<File>],
+        document: bool,
+    ) {
+        let single = if document
+            && let ([before], [after]) = (previous, files)
+            && before.path == after.path
+            && self.has_width(0)
+            && let Some(old) = self.single.as_ref().filter(|old| old.changed.is_none())
+        {
+            if unchanged == [Some(0)] {
+                Some(old.clone())
+            } else {
+                partial_width(before, after, old)
+            }
+        } else {
+            None
+        };
+        self.reuse(unchanged);
+        self.single = single;
+    }
+
+    #[cfg(test)]
+    pub(super) fn partial_rows(&self) -> Option<std::ops::Range<usize>> {
+        self.single.as_ref()?.changed.clone()
     }
 
     fn prepare(&mut self, font: &Font, size: Pixels, count: usize) -> bool {
@@ -85,6 +167,7 @@ impl Measurements {
             .is_none_or(|(cached_font, cached_size)| cached_font != font || *cached_size != size)
         {
             self.task = None;
+            self.single = None;
             self.style = Some((font.clone(), size));
             self.widths.clear();
             self.widths.resize(count, None);
@@ -154,18 +237,49 @@ fn max_width<'a>(
             let source = (line.text.as_str(), line.no_newline);
             previous.replace(source) != Some(source)
         })
-        .map(|line| {
-            let mut text = super::syntax::expand_tabs(&line.text);
-            if line.no_newline {
-                text.to_mut().push_str("  Нет перевода строки");
-            }
-            run.len = text.len();
-            let text: gpui_kit::SharedString = text.into();
-            system
-                .layout_line(text, size, std::slice::from_ref(run), None)
-                .width
-        })
+        .map(|line| line_width(line, system, run, size))
         .fold(px(0.), |a, b| a.max(b))
+}
+
+fn line_width(
+    line: &crate::diff::Line,
+    system: &WindowTextSystem,
+    run: &mut TextRun,
+    size: Pixels,
+) -> Pixels {
+    let mut text = super::syntax::expand_tabs(&line.text);
+    if line.no_newline {
+        text.to_mut().push_str("  Нет перевода строки");
+    }
+    run.len = text.len();
+    let text: gpui_kit::SharedString = text.into();
+    system
+        .layout_line(text, size, std::slice::from_ref(run), None)
+        .width
+}
+
+/// The exact same scalar measurement as max_width, with a winning row.
+fn max_width_witness<'a>(
+    lines: &'a [crate::diff::Line],
+    system: &WindowTextSystem,
+    run: &mut TextRun,
+    size: Pixels,
+    previous: &mut Option<(&'a str, bool)>,
+    first: usize,
+    maximum: &mut Pixels,
+    witness: &mut Option<usize>,
+) {
+    for (index, line) in lines.iter().enumerate() {
+        let source = (line.text.as_str(), line.no_newline);
+        if previous.replace(source) == Some(source) {
+            continue;
+        }
+        let width = line_width(line, system, run, size);
+        if width > *maximum {
+            *witness = Some(first + index);
+        }
+        *maximum = (*maximum).max(width);
+    }
 }
 
 impl super::DiffView {
@@ -222,9 +336,50 @@ impl super::DiffView {
             .map(|(i, file)| (i, Arc::clone(file)))
             .collect();
         let system = Arc::clone(cx.text_system());
+        let single_document = self.list.is_some() && self.files.len() == 1;
+        let partial = self
+            .measured
+            .single
+            .clone()
+            .filter(|single| single.changed.is_some());
         let work = cx.background_executor().spawn(async move {
             let mut result = Vec::with_capacity(pending.len());
+            let mut single = None;
             for (i, file) in pending {
+                if single_document && file.lines.len() >= 512 {
+                    let (mut maximum, mut witness, changed) = match &partial {
+                        Some(partial) => (
+                            partial.maximum,
+                            Some(partial.witness),
+                            partial.changed.clone().unwrap(),
+                        ),
+                        None => (px(0.), None, 0..file.lines.len()),
+                    };
+                    let mut previous = None;
+                    for (chunk_index, chunk) in file.lines[changed.clone()].chunks(128).enumerate()
+                    {
+                        max_width_witness(
+                            chunk,
+                            &WindowTextSystem::new(system.clone()),
+                            &mut run,
+                            size,
+                            &mut previous,
+                            changed.start + chunk_index * 128,
+                            &mut maximum,
+                            &mut witness,
+                        );
+                        futures_lite::future::yield_now().await;
+                    }
+                    single = witness
+                        .filter(|_| maximum.as_f32().is_finite())
+                        .map(|witness| SingleWidth {
+                            maximum,
+                            witness,
+                            changed: None,
+                        });
+                    result.push((i, maximum));
+                    continue;
+                }
                 let mut width = px(0.);
                 let mut previous = None;
                 for chunk in file.lines.chunks(128) {
@@ -240,14 +395,15 @@ impl super::DiffView {
                 }
                 result.push((i, width));
             }
-            result
+            (result, single)
         });
         self.measured.task = Some(cx.spawn(async move |view, cx| {
-            let result = work.await;
+            let (result, single) = work.await;
             let _ = view.update(cx, |view, cx| {
                 for (index, width) in result {
                     view.measured.widths[index] = Some(width);
                 }
+                view.measured.single = single;
                 view.measured.pending = false;
                 view.resized(cx);
                 cx.notify();

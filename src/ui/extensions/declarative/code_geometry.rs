@@ -9,10 +9,12 @@ use gpui_kit::base::{
 use gpui_kit::component::{ActiveTheme as _, input::EditorState, scroll::Scrollbar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::sync::Arc;
 
 pub(super) enum Width {
     Editor(Entity<EditorState>, bool),
     Source(SharedString),
+    SharedSource(Arc<SharedString>),
     Preview(f32),
 }
 
@@ -48,15 +50,31 @@ impl Width {
                 unwrapped + insets
             }
             Self::Source(source) => {
-                let cache = window.use_keyed_state((id.clone(), "source-width"), cx, |_, _| {
-                    SourceWidth::default()
-                });
-                cache.update(cx, |cache, _| {
-                    cache.measure(source, font, size, cap, window)
-                })
+                measure_source(id, source, None, font, size, cap, window, cx)
+            }
+            Self::SharedSource(owner) => {
+                measure_source(id, owner, Some(owner), font, size, cap, window, cx)
             }
         }
     }
+}
+
+fn measure_source(
+    id: &ElementId,
+    source: &SharedString,
+    preview_owner: Option<&Arc<SharedString>>,
+    font: Font,
+    size: Pixels,
+    cap: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> Pixels {
+    let cache = window.use_keyed_state((id.clone(), "source-width"), cx, |_, _| {
+        SourceWidth::default()
+    });
+    cache.update(cx, |cache, _| {
+        cache.measure(source, preview_owner, font, size, cap, window)
+    })
 }
 
 /// Match each authored input padding after GPUI's pre-layout pixel snapping.
@@ -76,6 +94,9 @@ pub(super) fn embedded_editor_insets(numbered: bool, window: &Window) -> Pixels 
 #[derive(Default)]
 struct SourceWidth {
     source: SharedString,
+    // Keep the outer owner only as long as this keyed width state already
+    // keeps the same text. Normal/closed sources release it.
+    preview_owner: Option<Arc<SharedString>>,
     font: Font,
     size: Pixels,
     scanned: usize,
@@ -86,6 +107,7 @@ impl SourceWidth {
     fn measure(
         &mut self,
         source: &SharedString,
+        preview_owner: Option<&Arc<SharedString>>,
         font: Font,
         size: Pixels,
         cap: Pixels,
@@ -94,11 +116,19 @@ impl SourceWidth {
         if self.source != *source || self.font != font || self.size != size {
             *self = Self {
                 source: source.clone(),
+                preview_owner: preview_owner.cloned(),
                 font,
                 size,
                 scanned: 0,
                 width: px(0.),
             };
+        } else {
+            // Equal clipped text can have a new owner. Keep its allocation
+            // without resetting the prefix measured for this viewport.
+            if preview_owner.is_some() && self.source.as_ptr() != source.as_ptr() {
+                self.source = source.clone();
+            }
+            self.preview_owner = preview_owner.cloned();
         }
         let font = &self.font;
         let size = self.size;

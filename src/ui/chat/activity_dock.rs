@@ -15,11 +15,11 @@ use crate::ui::extensions::{self, ActivityContribution, ActivitySummary, Host};
 use crate::ui::kit::{self, ButtonLabel as _};
 use crate::ui::{fade, motion, prefs};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ActivityId {
     Approval(String),
     Question(String),
-    Extension(&'static str),
+    Extension(SharedString),
 }
 
 impl ActivityId {
@@ -27,7 +27,7 @@ impl ActivityId {
         let (kind, id) = match self {
             Self::Approval(id) => ("approval", id.as_str()),
             Self::Question(id) => ("question", id.as_str()),
-            Self::Extension(id) => ("extension", *id),
+            Self::Extension(id) => ("extension", id.as_ref()),
         };
         format!("composer-activity-{chat}-{kind}-{id}").into()
     }
@@ -47,6 +47,7 @@ pub(super) struct DockState {
 impl DockState {
     /// An arriving request opens without replacing the answer being edited.
     /// Extensions only need current visibility, not a retained second list of their contributions.
+    #[inline(always)]
     fn sync_rendered<'a>(
         &mut self,
         rendered: impl Iterator<Item = &'a ActivityId> + Clone,
@@ -60,7 +61,13 @@ impl DockState {
             .filter(|id| rendered.clone().any(|rendered| rendered == *id));
         if !selected_live.is_some_and(ActivityId::pending) {
             let fresh = changed
-                .then(|| pending.clone().find(|id| !self.pending.contains(id)))
+                .then(|| {
+                    if self.pending.len() < 64 {
+                        pending.clone().find(|id| !self.pending.contains(id))
+                    } else {
+                        first_fresh(&self.pending, pending.clone())
+                    }
+                })
                 .flatten();
             if let Some(fresh) = fresh {
                 self.selected = Some(fresh.clone());
@@ -93,6 +100,31 @@ impl DockState {
         }
         previous
     }
+}
+
+// The matching prefix cannot contain a newly arriving request. Only search
+// the differing suffix; unchanged renders keep the original equality path.
+#[inline(never)]
+fn first_fresh<'a>(
+    previous: &[ActivityId],
+    pending: impl Iterator<Item = &'a ActivityId>,
+) -> Option<&'a ActivityId> {
+    let mut suffix = pending.peekable();
+    for id in previous {
+        if suffix.next_if(|next| *next == id).is_none() {
+            break;
+        }
+    }
+    // The usual append needs only one membership check. A reordered suffix
+    // with more than one known request uses a shared index instead of repeating
+    // a full linear membership search for each request.
+    let first = suffix.next()?;
+    if !previous.contains(first) {
+        return Some(first);
+    }
+    suffix.peek()?;
+    let known: std::collections::HashSet<_> = previous.iter().collect();
+    suffix.find(|id| !known.contains(id))
 }
 
 fn dock_present(has_activity: bool, extras_start: bool, extras_end: bool) -> bool {
@@ -147,13 +179,13 @@ impl Chat {
             })
             .collect();
         self.extension_activities
-            .retain(|id, _| contributions.iter().any(|entry| entry.id() == *id));
+            .retain(|id, _| contributions.iter().any(|entry| entry.id() == id.as_ref()));
         for entry in &contributions {
             if !self.extension_activities.contains_key(entry.id()) {
-                let host = Host::new(self.workspace.clone(), entry.id())
+                let host = Host::new(self.workspace.clone(), entry.manifest.id.clone())
                     .for_chat(cx.weak_entity(), self.session.key.clone());
                 self.extension_activities
-                    .insert(entry.id(), ActivityContribution::new(host, window, cx));
+                    .insert(entry.manifest.id.clone().into(), ActivityContribution::new(host, window, cx));
             }
         }
         let mut activities = Vec::new();
@@ -182,7 +214,7 @@ impl Chat {
                 .expect("visible contribution was built above");
             let (close_requested, summary) = contribution.poll_summary(cx);
             if close_requested
-                && self.activity_dock.selected.as_ref() == Some(&ActivityId::Extension(entry.id()))
+                && self.activity_dock.selected.as_ref() == Some(&ActivityId::Extension(entry.manifest.id.clone().into()))
             {
                 self.activity_dock.selected = None;
             }
@@ -193,7 +225,7 @@ impl Chat {
             }) = summary
             {
                 activities.push(Activity {
-                    id: ActivityId::Extension(entry.id()),
+                    id: ActivityId::Extension(entry.manifest.id.clone().into()),
                     label: label.into(),
                     icon,
                     summary: current,
@@ -266,7 +298,7 @@ impl Chat {
             );
             if !open && !motion::moving(&key, open, cx) {
                 if let ActivityId::Extension(id) = activity.id {
-                    if let Some(contribution) = self.extension_activities.get_mut(id) {
+                    if let Some(contribution) = self.extension_activities.get_mut(id.as_ref()) {
                         contribution.clear_details();
                     }
                 }
@@ -275,7 +307,7 @@ impl Chat {
             let content = match activity.id {
                 ActivityId::Extension(id) => self
                     .extension_activities
-                    .get_mut(id)
+                    .get_mut(id.as_ref())
                     .and_then(|contribution| contribution.details(window, cx))
                     .map(|view| div().p_3().child(view).into_any_element()),
                 ActivityId::Approval(_) if approval_target.as_ref() == Some(&activity.id) => {
@@ -408,7 +440,21 @@ mod tests {
         ActivityId::Question(id.into())
     }
     fn extension(id: &'static str) -> ActivityId {
-        ActivityId::Extension(id)
+        ActivityId::Extension(id.into())
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_new_request_after_an_unchanged_prefix_uses_the_first_fresh_id() {
+        let mut state = DockState::default();
+        let mut rows = (0..512).map(|i| approval(&format!("request-{i}"))).collect::<Vec<_>>();
+        sync(&mut state, rows.clone());
+        state.toggle(&approval("request-0"));
+        rows.push(approval("request-0")); // Duplicate is not new.
+        rows.push(question("arrived"));
+        rows.push(approval("later"));
+        sync(&mut state, rows);
+        assert_eq!(state.selected(), Some(&question("arrived")));
+        assert_eq!(state.pending_target(), Some(question("arrived")));
     }
 
     #[::core::prelude::v1::test]

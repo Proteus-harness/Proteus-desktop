@@ -1,4 +1,5 @@
 //! Retained native inputs must follow the current declaration without replacing drafts.
+use std::sync::Arc;
 use super::*;
 use crate::declarative::{manifest::Installed, protocol::SurfaceKind};
 use crate::ui::extensions::{Host, host::Lifetime};
@@ -78,7 +79,7 @@ fn input_rebind_keeps_the_native_draft_and_preview_separate_from_disclosures() {
     });
     let window = app.add_empty_window();
     window.update(|window, cx| {
-        let installed = Box::leak(Box::new(Installed {
+        let installed = Arc::new(Installed {
             dir: "/synthetic-retained-input".into(),
             revision: 0,
             manifest: serde_json::from_value(json!({
@@ -86,11 +87,11 @@ fn input_rebind_keeps_the_native_draft_and_preview_separate_from_disclosures() {
                 "command":["never-start"], "surfaces":{"page":{}}
             }))
             .unwrap(),
-        }));
+        });
         let host =
             Host::new(WeakEntity::new_invalid(), "input-fixture").isolated(Lifetime::Preview);
         let runtime =
-            cx.new(|cx| super::super::runtime::Runtime::new(installed, host.clone(), window, cx));
+            cx.new(|cx| super::super::runtime::Runtime::new(&installed, host.clone(), window, cx));
         runtime.update(cx, |runtime, _| runtime.error = Some("hold startup".into()));
         let view =
             cx.new(|cx| DeclarativeView::new(runtime, host, SurfaceKind::Page, None, window, cx));
@@ -211,7 +212,7 @@ fn unchanged_code_declarations_retain_the_native_highlighter() {
     });
     let window = app.add_empty_window();
     window.update(|window, cx| {
-        let installed = Box::leak(Box::new(Installed {
+        let installed = Arc::new(Installed {
             dir: "/synthetic-retained-code".into(),
             revision: 0,
             manifest: serde_json::from_value(json!({
@@ -219,10 +220,10 @@ fn unchanged_code_declarations_retain_the_native_highlighter() {
                 "command":["never-start"], "surfaces":{"page":{}}
             }))
             .unwrap(),
-        }));
+        });
         let host = Host::new(WeakEntity::new_invalid(), "code-fixture").isolated(Lifetime::Preview);
         let runtime =
-            cx.new(|cx| super::super::runtime::Runtime::new(installed, host.clone(), window, cx));
+            cx.new(|cx| super::super::runtime::Runtime::new(&installed, host.clone(), window, cx));
         runtime.update(cx, |runtime, _| runtime.error = Some("hold startup".into()));
         let view =
             cx.new(|cx| DeclarativeView::new(runtime, host, SurfaceKind::Page, None, window, cx));

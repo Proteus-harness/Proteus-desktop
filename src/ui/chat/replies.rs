@@ -59,8 +59,8 @@ const NEARBY_REPLIES: usize = 24;
 
 pub(super) struct ReplyRoutes {
     generation: u64,
-    plain: Option<&'static str>,
-    markdown: Option<&'static str>,
+    plain: Option<SharedString>,
+    markdown: Option<SharedString>,
     languages: Rc<[content::LanguageBinding]>,
 }
 
@@ -86,10 +86,10 @@ impl ReplyRoutes {
         })
     }
 
-    fn renderer(&self, media_type: &str) -> Option<&'static str> {
+    fn renderer(&self, media_type: &str) -> Option<&SharedString> {
         match media_type {
-            PLAIN => self.plain,
-            MARKDOWN => self.markdown,
+            PLAIN => self.plain.as_ref(),
+            MARKDOWN => self.markdown.as_ref(),
             _ => None,
         }
     }
@@ -99,7 +99,7 @@ struct Reply {
     role: Role,
     text: Arc<str>,
     languages: Rc<[content::LanguageBinding]>,
-    renderer: &'static str,
+    renderer: SharedString,
     view: Entity<content::ContentView>,
     _changes: Subscription,
     _resize: Subscription,
@@ -202,7 +202,7 @@ impl Replies {
         let languages = &routes.languages;
         if let Some(reply) = self.mounted.get_mut(&key)
             && reply.role == entry.role
-            && reply.renderer == renderer
+            && &reply.renderer == renderer
         {
             // A paused reader can leave an already mounted streaming body
             // below the list's overdraw. Catch up before measuring it again.
@@ -224,7 +224,7 @@ impl Replies {
             source_revision: Some(0),
         };
         let host =
-            Host::new(workspace.clone(), renderer).for_chat(cx.weak_entity(), session.clone());
+            Host::new(workspace.clone(), renderer.clone()).for_chat(cx.weak_entity(), session.clone());
         let host = if readonly { host.content_only() } else { host };
         let defer_body_source = media_type == MARKDOWN && !entry.streaming;
         let view = cx.new(|cx| {
@@ -260,7 +260,7 @@ impl Replies {
                 role: entry.role,
                 text: text.clone(),
                 languages: languages.clone(),
-                renderer,
+                renderer: renderer.clone(),
                 view: view.clone(),
                 _changes: changes,
                 _resize: resize,
@@ -510,7 +510,7 @@ mod tests {
                             role: Role::Assistant,
                             text,
                             languages: Rc::from([]),
-                            renderer: "markdown-render",
+                            renderer: "markdown-render".into(),
                             _changes: cx.observe(&view, |_, _, _| {}),
                             _resize: cx.observe(&view, |_, _, _| {}),
                             view,
@@ -578,11 +578,11 @@ mod tests {
             let contributors: Vec<_> = crate::ui::extensions::catalog()
                 .into_iter()
                 .filter(|entry| entry.manifest.surfaces.content.is_some())
-                .map(|entry| entry.id())
+                .map(|entry| entry.manifest.id.clone())
                 .collect();
             crate::ui::prefs::update_visual(cx, |prefs| {
                 for id in contributors {
-                    prefs.extensions.set_enabled(id, false);
+                    prefs.extensions.set_enabled(id.as_ref(), false);
                 }
             });
             cx.new(|cx| {
@@ -702,7 +702,7 @@ mod tests {
                             role: Role::Assistant,
                             text,
                             languages: Rc::from([]),
-                            renderer: "readiness-fixture",
+                            renderer: "readiness-fixture".into(),
                             view: renderer.clone(),
                             _changes: cx.observe(&renderer, |_, _, _| {}),
                             _resize: cx.observe(&renderer, |_, _, _| {}),
@@ -740,7 +740,7 @@ mod tests {
                     let routes = ReplyRoutes {
                         generation: 0,
                         plain: None,
-                        markdown: Some("readiness-fixture"),
+                        markdown: Some("readiness-fixture".into()),
                         languages: Rc::from([]),
                     };
                     let part = chat.replies.part(

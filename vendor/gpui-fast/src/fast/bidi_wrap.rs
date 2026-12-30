@@ -44,25 +44,50 @@ pub(crate) fn wrap_in_reading_order(
     }
 }
 
+/// For a long line beginning with a known RTL character, the original
+/// wrap's positions are only a non-empty trigger for the reading-order
+/// reflow. Avoid enumerating line-break opportunities twice.
+pub(crate) fn try_rewrap_from_geometry(
+    layout: &Arc<LineLayout>,
+    text: &str,
+    wrap_width: Option<Pixels>,
+    max_lines: Option<usize>,
+) -> Option<(Arc<LineLayout>, SmallVec<[WrapBoundary; 1]>)> {
+    let wrap_width = wrap_width?;
+    if text.len() < 1024
+        || max_lines.is_some_and(|max_lines| max_lines <= 1)
+        || !text.chars().next().is_some_and(is_rtl_character)
+    {
+        return None;
+    }
+    if layout.has_wrap_boundary(text, wrap_width) {
+        let (layout, boundaries) = rewrap(layout, text, wrap_width, max_lines);
+        Some((Arc::new(layout), boundaries))
+    } else {
+        Some((layout.clone(), SmallVec::new()))
+    }
+}
+
 /// Whether `text` holds characters written right to left: Hebrew, Arabic,
 /// Syriac, Thaana, N'Ko and the other scripts of their blocks, their
 /// presentation forms, or an explicit right-to-left mark or embedding.
 fn has_rtl(text: &str) -> bool {
-    !text.is_ascii()
-        && text.chars().any(|c| {
-            matches!(
-                c,
-                '\u{0590}'..='\u{08FF}'
-                    | '\u{200F}'
-                    | '\u{202B}'
-                    | '\u{202E}'
-                    | '\u{2067}'
-                    | '\u{FB1D}'..='\u{FDFF}'
-                    | '\u{FE70}'..='\u{FEFF}'
-                    | '\u{10800}'..='\u{10FFF}'
-                    | '\u{1E800}'..='\u{1EFFF}'
-            )
-        })
+    !text.is_ascii() && text.chars().any(is_rtl_character)
+}
+
+fn is_rtl_character(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0590}'..='\u{08FF}'
+            | '\u{200F}'
+            | '\u{202B}'
+            | '\u{202E}'
+            | '\u{2067}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFF}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
+    )
 }
 
 /// A glyph of the shaped line, in display order.
@@ -371,6 +396,63 @@ mod tests {
         assert_eq!(layout.runs.last().unwrap().font_id, FontId(1));
         assert_eq!(layout.runs.last().unwrap().glyphs[0].id, GlyphId(1));
         assert_eq!(layout.runs.last().unwrap().glyphs[0].position.y, px(-3.));
+    }
+
+    #[test]
+    fn geometry_probe_preserves_long_rtl_reflow_and_no_wrap() {
+        let text = "אבג def ghi. ".repeat(128);
+        let mut display = text.char_indices().map(|(index, _)| index).collect::<Vec<_>>();
+        display.reverse();
+        for mixed in [false, true] {
+            if mixed {
+                for segment in display.chunks_mut(13) {
+                    segment.reverse();
+                }
+            }
+            let layout = Arc::new(shaped(&text, &display, 10.));
+            for (width, max_lines) in [
+                (px(45.), None),
+                (px(45.), Some(2)),
+                (px(45.), Some(7)),
+                (layout.width + px(1.), None),
+            ] {
+                let upstream = layout.compute_wrap_boundaries(
+                    &text,
+                    width,
+                    max_lines,
+                    &mut crate::text_system::WrapScratch::default(),
+                );
+                let expected = wrap_in_reading_order(
+                    layout.clone(), upstream, &text, Some(width), max_lines,
+                );
+                let actual = super::try_rewrap_from_geometry(
+                    &layout, &text, Some(width), max_lines,
+                )
+                .unwrap();
+                assert_eq!(actual.1, expected.1);
+                assert_eq!(actual.0.width, expected.0.width);
+                assert_eq!(actual.0.runs.len(), expected.0.runs.len());
+                for (actual, expected) in actual.0.runs.iter().zip(&expected.0.runs) {
+                    assert_eq!(actual.font_id, expected.font_id);
+                    assert_eq!(actual.glyphs.len(), expected.glyphs.len());
+                    for (actual, expected) in actual.glyphs.iter().zip(&expected.glyphs) {
+                        assert_eq!(actual.index, expected.index);
+                        assert_eq!(actual.id, expected.id);
+                        assert_eq!(actual.position, expected.position);
+                        assert_eq!(actual.is_emoji, expected.is_emoji);
+                    }
+                }
+                assert_eq!(
+                    Arc::ptr_eq(&actual.0, &layout),
+                    Arc::ptr_eq(&expected.0, &layout),
+                );
+            }
+            for max_lines in [Some(0), Some(1)] {
+                assert!(super::try_rewrap_from_geometry(
+                    &layout, &text, Some(px(45.)), max_lines,
+                ).is_none());
+            }
+        }
     }
 
     #[test]

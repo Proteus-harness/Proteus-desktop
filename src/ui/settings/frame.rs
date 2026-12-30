@@ -31,7 +31,7 @@ impl SettingsView {
 
     pub(super) fn render_frame(
         &self,
-        extension: Option<&'static Installed>,
+        extension: Option<&std::sync::Arc<Installed>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -98,7 +98,7 @@ impl SettingsView {
         }
         if let PageId::Extension(id) = &self.page
             && let Some((SettingsSurface::FullPage, owner, page)) = &self.extension_view
-            && *owner == id
+            && owner.as_ref() == id
         {
             return self
                 .page_keys(

@@ -554,7 +554,7 @@ fn extension_preflight_checks_staged_files_before_installing_or_replacing() {
     )
     .unwrap();
     let destination = locations.extensions.join(&entry.id);
-    assert_eq!(manifest::load(&destination).unwrap().id, entry.id);
+    assert_eq!(manifest::load(&destination).unwrap().id.as_ref(), entry.id.as_str());
     // The catalog folder is named demo, not catalog-demo. Validation must use
     // the staged final id, rather than the source or hidden staging folder name.
     assert_ne!(package.file_name(), destination.file_name());

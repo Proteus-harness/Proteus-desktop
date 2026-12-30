@@ -156,7 +156,16 @@ impl CatalogRows {
                         && old.proteus_session_id == Some(new.session_id)
                 }))
         {
-            *self = Self::from(from_proteus(incoming));
+            if self.len() >= 2048
+                && let Some(rows) = Arc::get_mut(&mut self.0)
+            {
+                // A large private catalog can release the previous rows before mapping
+                // the new owned summaries. Detached windows keep their snapshot.
+                *rows = Vec::new();
+                *rows = from_proteus(incoming);
+            } else {
+                *self = Self::from(from_proteus(incoming));
+            }
             return;
         }
         let mut codex = self
@@ -677,6 +686,49 @@ mod tests {
         destination.forget(&[codex.key.clone()].into());
         assert_eq!(destination.len(), 1);
         assert_eq!(&source[0], &codex);
+    }
+
+    #[test]
+    fn large_same_order_catalog_refresh_releases_private_rows_and_preserves_detached_snapshot() {
+        let records = |updated: bool| {
+            let mut rows = (0..2048)
+                .map(|index| {
+                    AppSessionSummary::new(
+                        format!("/sessions/{index}").into(),
+                        SessionId::from_u128(index as u128 + 1),
+                        "/workspace".into(),
+                        if updated { 2 } else { 1 },
+                        None,
+                        Some(if updated { "new".into() } else { "old".into() }),
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows[2047].session_id = rows[3].session_id;
+            if updated {
+                rows[1].parent_session_id = Some(rows[3].session_id);
+                rows[2].parent_session_id = Some(SessionId::from_u128(99999));
+                rows[5].session_dir = "/sessions//5".into();
+            }
+            rows
+        };
+        let mut catalog = CatalogRows::from(from_proteus(records(false)));
+        let owner = Arc::as_ptr(&catalog.0);
+        let expected = from_proteus(records(true));
+        catalog.refresh_core(records(true));
+        assert_eq!(&*catalog, expected);
+        assert_eq!(Arc::as_ptr(&catalog.0), owner);
+        assert_eq!(catalog[1].parent.as_ref(), Some(&catalog[2047].key));
+        assert_eq!(catalog[2].parent, None);
+        assert_eq!(
+            catalog[5].key.proteus_dir().unwrap().as_os_str(),
+            std::ffi::OsStr::new("/sessions//5")
+        );
+
+        let detached = catalog.clone();
+        catalog.refresh_core(records(false));
+        assert_eq!(detached[0].preview.as_deref(), Some("new"));
+        assert_eq!(catalog[0].preview.as_deref(), Some("old"));
+        assert!(!Arc::ptr_eq(&catalog.0, &detached.0));
     }
 
     fn models() -> Vec<crate::agents::codex::Model> {

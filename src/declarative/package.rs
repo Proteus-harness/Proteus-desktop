@@ -36,7 +36,7 @@ fn install_contents(root: &Path, bundled: &Path, files: Contents) -> Result<Mani
     ensure_user_install_id(bundled, &manifest.id)?;
     fs::create_dir_all(root)?;
     let _lock = generation::lock_root(root)?;
-    let existing = root.join(&manifest.id);
+    let existing = root.join(manifest.id.as_ref());
     if existing.try_exists()? {
         let previous = parse(&fs::read_to_string(existing.join(MANIFEST))?)?;
         ensure!(
@@ -279,7 +279,7 @@ mod tests {
         ]);
 
         let manifest = install_bytes(&root, &bytes).unwrap();
-        assert_eq!(manifest.id, "todo");
+        assert_eq!(manifest.id.as_ref(), "todo");
         let mode = std::fs::metadata(root.join("todo/run"))
             .unwrap()
             .permissions()

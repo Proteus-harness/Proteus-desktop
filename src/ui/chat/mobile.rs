@@ -176,6 +176,43 @@ impl Address {
 }
 
 impl Catalog {
+    fn refresh_addresses<const REUSE: bool>(&mut self, rows: &mut CatalogRows) {
+        let mut last_project: Option<(&std::ffi::OsStr, Uuid)> = None;
+        for row in rows.make_mut() {
+            let ChatKey::Proteus(dir) = &row.key else {
+                continue;
+            };
+            let workspace = &row.workspace_path;
+            let project = match last_project {
+                Some((previous, id)) if previous == workspace.as_os_str() => id,
+                _ => {
+                    let id = self.identify(workspace, None);
+                    last_project = Some((workspace.as_os_str(), id));
+                    id
+                }
+            };
+            let mut refresh = |item: &mut Address| {
+                if item.project != project {
+                    item.project = project;
+                    item.workspace.clone_from(workspace);
+                }
+                item.draft = false;
+                item.preview = row.preview.take().as_deref().and_then(title);
+                if item.preview.is_some()
+                    || item.session_id.is_some() && item.session_id != row.proteus_session_id
+                {
+                    item.initial = None;
+                }
+                item.session_id = row.proteus_session_id;
+            };
+            if REUSE && let Some(item) = self.sessions.get_mut(dir) {
+                refresh(item);
+            } else {
+                refresh(self.address(dir.clone(), workspace, project, false));
+            }
+        }
+    }
+
     fn list(&mut self, mut incoming: Vec<AppSessionSummary>, prefs: &Preferences) -> Vec<Chat> {
         // Keep Core's creation order and Desktop's legacy-server stability.
         // Filter before resolving ancestry: even an orphaned child is private.
@@ -188,25 +225,15 @@ impl Catalog {
         drop(seen);
         let mut rows = std::mem::take(&mut self.rows);
         rows.refresh_core(incoming);
-        for row in rows.make_mut() {
-            let ChatKey::Proteus(dir) = &row.key else {
-                continue;
-            };
-            let workspace = &row.workspace_path;
-            let project = self.identify(workspace, None);
-            let item = self.address(dir.clone(), workspace, project, false);
-            if item.project != project {
-                item.project = project;
-                item.workspace.clone_from(workspace);
-            }
-            item.draft = false;
-            item.preview = row.preview.take().as_deref().and_then(title);
-            if item.preview.is_some()
-                || item.session_id.is_some() && item.session_id != row.proteus_session_id
-            {
-                item.initial = None;
-            }
-            item.session_id = row.proteus_session_id;
+        // Stale addresses and published drafts have already been pruned.
+        // Borrow keys only for a mostly warm catalog: otherwise a miss
+        // would add a hash lookup before the normal insertion.
+        let retained = self.sessions.len().saturating_sub(self.drafts.len());
+        let reuse_addresses = retained >= rows.len() - rows.len() / 10;
+        if reuse_addresses {
+            self.refresh_addresses::<true>(&mut rows);
+        } else {
+            self.refresh_addresses::<false>(&mut rows);
         }
         // Newest phone drafts precede durable roots, never in HashMap order.
         rows.make_mut().splice(
@@ -774,6 +801,31 @@ mod project_tests {
         assert_eq!(id, chat_id(&[1; 32], session));
         assert_ne!(id, chat_id(&[2; 32], session));
         assert_ne!(id, chat_id(&[1; 32], Path::new("/other/session")));
+    }
+
+    #[test]
+    fn adjacent_workspace_reuse_preserves_distinct_project_ids() {
+        let mut catalog = Catalog::default();
+        let prefs = Preferences::default();
+        let mut alias = row(3, "a", "third");
+        alias.workspace_path = "/fixtures/private//a".into();
+        let input = vec![
+            row(1, "a", "first"),
+            row(2, "a", "second"),
+            alias,
+            row(4, "b", "fourth"),
+            row(5, "a", "fifth"),
+        ];
+        let ids = |cards: &[Chat]| {
+            cards.iter().map(|card| (card.title.clone(), card.project)).collect::<HashMap<_, _>>()
+        };
+        let first = ids(&catalog.list(input.clone(), &prefs));
+        assert_eq!(first.len(), 5);
+        for name in ["second", "third", "fifth"] {
+            assert_eq!(first["first"], first[name]);
+        }
+        assert_ne!(first["first"], first["fourth"]);
+        assert_eq!(ids(&catalog.list(input, &prefs)), first);
     }
 
     #[test]

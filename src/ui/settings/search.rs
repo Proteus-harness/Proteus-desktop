@@ -37,7 +37,7 @@ pub(super) struct Hit {
     pub(super) title: String,
     pub(super) place: String,
     pub(super) target: spot::Destination,
-    pub(super) extension: Option<&'static Installed>,
+    pub(super) extension: Option<std::sync::Arc<Installed>>,
 }
 
 impl Hit {
@@ -50,7 +50,7 @@ impl Hit {
         }
     }
 
-    fn from_extension(entry: &'static Installed) -> Self {
+    fn from_extension(entry: std::sync::Arc<Installed>) -> Self {
         let page = PageId::Extension(entry.id().to_owned());
         let mut hit = Self::new(entry.manifest.title.as_str(), "Расширения", page);
         hit.extension = Some(entry);
@@ -402,7 +402,7 @@ impl SettingsView {
         search_pages(snapshot, &mut finder);
         for entry in crate::ui::extensions::ordered(cx) {
             finder.add(
-                Hit::from_extension(entry),
+                Hit::from_extension(entry.clone()),
                 &[entry.id(), &entry.manifest.description],
             );
         }

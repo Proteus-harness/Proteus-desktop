@@ -52,7 +52,7 @@ fn page_icon_name(page: &PageId) -> Lucide {
         PageId::Shortcuts => Lucide::Keyboard,
         PageId::Phone => Lucide::Smartphone,
         PageId::Extensions => Lucide::Blocks,
-        PageId::Extension(id) => extensions::find(id).map_or(Lucide::Puzzle, extensions::icon),
+        PageId::Extension(id) => extensions::find(id).as_deref().map_or(Lucide::Puzzle, extensions::icon),
     }
 }
 
@@ -264,7 +264,7 @@ impl SettingsView {
             .pb_3()
             .gap(kit::compact_row_gap())
             .children(hits.into_iter().enumerate().map(|(ix, hit)| {
-                let icon = hit.extension.map_or_else(
+                let icon = hit.extension.as_deref().map_or_else(
                     || page_icon(&hit.target.page),
                     |entry| Icon::new(extensions::icon(entry)),
                 );

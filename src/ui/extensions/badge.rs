@@ -34,7 +34,7 @@ pub(super) type Face = Rc<dyn Fn() -> AnyElement>;
 /// Payload of a widget being dragged; renders as a lifted copy of the widget.
 #[derive(Clone)]
 pub(in crate::ui) struct DraggedBadge {
-    pub id: &'static str,
+    pub id: SharedString,
     face: Face,
     place: BadgePlace,
 }
@@ -112,25 +112,27 @@ pub(super) fn pressable_badge(
     drag_start: Option<Press>,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let id = host.extension();
+    let id = host.extension_key();
     let hover = cx.theme().tokens.list_hover;
     let BadgeAppearance {
         place,
         highlighted,
         has_panel,
     } = appearance;
-    let pinned = prefs::visual(cx).extensions.is_pinned(id);
-    let lifted = drag::is_source(&drag_key(id), cx);
+    let pinned = prefs::visual(cx).extensions.is_pinned(id.as_ref());
+    let lifted = drag::is_source(&drag_key(id.as_ref()), cx);
     let (click_host, menu_host) = (host.clone(), host.clone());
     let dragged = DraggedBadge {
-        id,
+        id: id.clone(),
         face: face.clone(),
         place,
     };
     let press = press.or_else(|| {
         has_panel.then(|| {
-            Rc::new(move |window: &mut Window, cx: &mut App| click_host.activate(id, window, cx))
-                as Press
+            let id = id.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                click_host.activate(id.as_ref(), window, cx)
+            }) as Press
         })
     });
     resting_badge(place, cx)
@@ -165,11 +167,11 @@ pub(super) fn pressable_badge(
                 if let Some(drag_start) = &drag_start {
                     drag_start(window, cx);
                 }
-                drag::start(drag_key(dragged.id), cx);
+                drag::start(drag_key(dragged.id.as_ref()), cx);
                 cx.new(|_| dragged.clone())
             })
         })
-        .right_click_menu(move |menu, _, cx| badge_menu(menu, id, &menu_host, cx))
+        .right_click_menu(move |menu, _, cx| badge_menu(menu, &id, &menu_host, cx))
         .widget_panel(popup_side(place))
         .trigger_style(StyleRefinement::default().flex_none())
 }
@@ -192,38 +194,41 @@ fn tooltip_body(details: &Details, cx: &App) -> Div {
         )
 }
 
-fn badge_menu(menu: PopupMenu, id: &'static str, host: &Host, cx: &App) -> PopupMenu {
-    let Some(entry) = super::find(id) else {
+fn badge_menu(menu: PopupMenu, id: &SharedString, host: &Host, cx: &App) -> PopupMenu {
+    let Some(entry) = super::find(id.as_ref()) else {
         return menu;
     };
     let mut menu = menu;
     if let Some(panel) = &entry.manifest.surfaces.panel {
         let host = host.clone();
+        let id = id.clone();
         menu = menu
             .item(
                 PopupMenuItem::new(format!("Открыть панель «{}»", panel.title))
-                    .on_click(move |_, window, cx| host.activate(id, window, cx)),
+                    .on_click(move |_, window, cx| host.activate(id.as_ref(), window, cx)),
             )
             .separator();
     }
     let extensions = &prefs::visual(cx).extensions;
-    let pinned = extensions.is_pinned(id);
+    let pinned = extensions.is_pinned(id.as_ref());
     // Places change by dragging; pinning only prevents movement. It does not
     // override the producer-owned visibility of a contextual widget.
     if !pinned {
+        let id = id.clone();
         menu = menu.item(
             PopupMenuItem::new("Скрыть виджет").on_click(move |_, _, cx| {
                 prefs::update_visual(cx, |prefs| {
-                    prefs.extensions.set_badge_place(id, BadgePlace::Hidden)
+                    prefs.extensions.set_badge_place(id.as_ref(), BadgePlace::Hidden)
                 })
             }),
         );
     }
+    let id = id.clone();
     menu.item(
         PopupMenuItem::new("Закрепить виджет на месте")
             .checked(pinned)
             .on_click(move |_, _, cx| {
-                prefs::update_visual(cx, |prefs| prefs.extensions.set_pinned(id, !pinned))
+                prefs::update_visual(cx, |prefs| prefs.extensions.set_pinned(id.as_ref(), !pinned))
             }),
     )
 }

@@ -588,11 +588,11 @@ fn saving_two_windows_keeps_unchanged_areas_shared_and_imports_only_new_tabs() {
     let changed = "chat:/checkpoint/0";
     let duplicate = "chat:/checkpoint/1";
     let incoming = "fixture:incoming";
-    let changed_layout = Arc::make_mut(second.roots.get_mut(changed).unwrap());
+    let changed_layout = Arc::make_mut(Arc::make_mut(&mut second.roots).get_mut(changed).unwrap());
     changed_layout.open(incoming, |_| false);
     changed_layout.set_pinned(incoming, true);
     // Different layout and pane Arcs can still contain only duplicate tabs.
-    let duplicate_layout = Arc::make_mut(second.roots.get_mut(duplicate).unwrap());
+    let duplicate_layout = Arc::make_mut(Arc::make_mut(&mut second.roots).get_mut(duplicate).unwrap());
     duplicate_layout.open("fixture:other-close-history", |_| false);
     duplicate_layout.close("fixture:other-close-history");
     assert!(!Arc::ptr_eq(&second.roots[duplicate], &frozen.roots[duplicate]));
@@ -687,4 +687,31 @@ fn sparse_bulk_chat_deletion_preserves_workspace_and_document_state() {
     assert_eq!(spaces, expected);
     assert!(removed.iter().all(|id| snapshot.contains(id)));
     assert_eq!(spaces.validate(), Ok(()));
+}
+
+#[test]
+fn root_catalogue_shares_read_only_navigation_and_detaches_only_for_changes() {
+    let mut spaces = populated();
+    assert!(spaces.select(SECOND));
+    let frozen = spaces.clone();
+    assert!(Arc::ptr_eq(&spaces.roots, &frozen.roots));
+    assert!(spaces.select(FIRST));
+    assert!(spaces.select(SECOND));
+    spaces.extract_chat_except("chat:/missing", SECOND);
+    spaces.omit_drafts(&HashSet::from(["chat:/missing".to_string()]));
+    spaces.remove_chats(["chat:/missing"]);
+    spaces.retain_documents(|_| true);
+    spaces.retarget_document(SECOND, "file:absent", "file:new");
+    assert!(Arc::ptr_eq(&spaces.roots, &frozen.roots));
+
+    let prior = spaces.clone();
+    spaces.select("chat:/new-root");
+    assert!(!Arc::ptr_eq(&spaces.roots, &prior.roots));
+    assert!(!prior.roots.contains_key("chat:/new-root"));
+    assert!(Arc::ptr_eq(&spaces.roots[FIRST], &frozen.roots[FIRST]));
+    let wire = serde_json::to_string(&spaces).unwrap();
+    let reopened = serde_json::from_str::<ChatSpaces>(&wire).unwrap();
+    // The existing wire format intentionally omits transient pane visit history.
+    assert_eq!(serde_json::to_string(&reopened).unwrap(), wire);
+    assert!(reopened.validate().is_ok());
 }

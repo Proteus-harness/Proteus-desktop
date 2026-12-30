@@ -22,15 +22,15 @@ impl Runtime {
             return;
         };
         let connection = api.connection_id();
-        let extension = self.extension_id();
+        let extension = self.extension_id.clone();
         // The sender is among the targets; release its entity borrow first.
         cx.defer(move |cx| {
-            for runtime in invalidation::runtimes(extension, cx) {
+            for runtime in invalidation::runtimes(extension.as_ref(), cx) {
                 runtime.update(cx, |runtime, cx| {
                     runtime.retarget_arguments(connection, &session, &from, &to, cx);
                 });
             }
-            retarget_workspaces(connection, &session, extension, &from, &to, cx);
+            retarget_workspaces(connection, &session, extension.as_ref(), &from, &to, cx);
         });
     }
 
@@ -250,7 +250,7 @@ mod tests {
         let workspace = create(api.clone(), handle);
         let unrelated = create(foreign, handle);
         let sibling = create(api.clone(), sibling_handle);
-        let installed = Box::leak(Box::new(Installed {
+        let installed = Arc::new(Installed {
             dir: PathBuf::from("/synthetic-extension"),
             revision: 0,
             manifest: serde_json::from_value(serde_json::json!({
@@ -258,12 +258,12 @@ mod tests {
                 "surfaces":{"document":{}}
             }))
             .unwrap(),
-        }));
+        });
         let host = Host::new(workspace.downgrade(), "retarget-fixture")
             .for_space(ChatKey::Proteus("/one".into()));
         let runtime = handle
             .update(&mut cx, |_, window, cx| {
-                cx.new(|cx| Runtime::new(installed, host.clone(), window, cx))
+                cx.new(|cx| Runtime::new(&installed, host.clone(), window, cx))
             })
             .unwrap();
         runtime.update(&mut cx, |runtime, cx| {

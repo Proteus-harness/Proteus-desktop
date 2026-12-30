@@ -46,8 +46,57 @@ pub struct ShapedRun {
 /// Glyphs in paint order, with the order of their source byte indices recorded.
 #[derive(Clone, Debug, Default)]
 pub struct ShapedGlyphs {
-    glyphs: Vec<ShapedGlyph>,
+    glyphs: GlyphStorage,
     order: GlyphIndexOrder,
+}
+
+/// A large shaped run may be shared between independent layout headers.
+/// Ordinary runs keep their Vec; mutations recover an owned buffer.
+#[derive(Clone, Debug)]
+enum GlyphStorage {
+    Owned(Vec<ShapedGlyph>),
+    Shared(Arc<Vec<ShapedGlyph>>),
+}
+
+impl Default for GlyphStorage {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
+}
+
+impl std::ops::Deref for GlyphStorage {
+    type Target = Vec<ShapedGlyph>;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(glyphs) => glyphs,
+            Self::Shared(glyphs) => glyphs,
+        }
+    }
+}
+
+impl std::ops::DerefMut for GlyphStorage {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Owned(glyphs) => glyphs,
+            Self::Shared(glyphs) => shared_glyphs_mut(glyphs),
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn shared_glyphs_mut(glyphs: &mut Arc<Vec<ShapedGlyph>>) -> &mut Vec<ShapedGlyph> {
+    Arc::make_mut(glyphs)
+}
+
+impl GlyphStorage {
+    fn into_vec(self) -> Vec<ShapedGlyph> {
+        match self {
+            Self::Owned(glyphs) => glyphs,
+            Self::Shared(glyphs) => Arc::unwrap_or_clone(glyphs),
+        }
+    }
 }
 
 /// Order of source byte indices when visiting glyphs in paint order.
@@ -96,20 +145,40 @@ impl ShapedGlyphs {
                 break;
             }
         }
-        Self { glyphs, order }
+        Self {
+            glyphs: GlyphStorage::Owned(glyphs),
+            order,
+        }
     }
 
     /// Create an empty sequence with room for at least `capacity` glyphs.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            glyphs: Vec::with_capacity(capacity),
+            glyphs: GlyphStorage::Owned(Vec::with_capacity(capacity)),
             order: GlyphIndexOrder::Constant,
         }
     }
 
     /// Recover the glyph buffer for edits that may change its order.
     pub fn into_vec(self) -> Vec<ShapedGlyph> {
-        self.glyphs
+        self.glyphs.into_vec()
+    }
+
+    /// Keep a single immutable pixel-position buffer for a recently shaped
+    /// large run and the active line, without retaining either line header.
+    pub(crate) fn share_for_recent_shape(&mut self) {
+        let GlyphStorage::Owned(glyphs) = &mut self.glyphs else {
+            return;
+        };
+        if glyphs.len() < 1024 {
+            return;
+        }
+        // Do not retain the active run's geometric spare capacity in the
+        // recent cache, whose copied buffer previously held only live glyphs.
+        glyphs.shrink_to_fit();
+        if glyphs.capacity() == glyphs.len() {
+            self.glyphs = GlyphStorage::Shared(Arc::new(std::mem::take(glyphs)));
+        }
     }
 
     pub(crate) fn positions_mut(&mut self) -> impl Iterator<Item = &mut Point<Pixels>> {
@@ -118,12 +187,13 @@ impl ShapedGlyphs {
 
     /// Append a glyph in paint order.
     pub fn push(&mut self, glyph: ShapedGlyph) {
-        if let Some(last) = self.last() {
+        let glyphs = &mut *self.glyphs;
+        if let Some(last) = glyphs.last() {
             self.order = self
                 .order
                 .combine(GlyphIndexOrder::between(last.index, glyph.index));
         }
-        self.glyphs.push(glyph);
+        glyphs.push(glyph);
     }
 
     /// Move another sequence of glyphs onto the end of this one.
@@ -139,7 +209,7 @@ impl ShapedGlyphs {
 
     /// Move a segment's glyphs into the coordinate space of its containing line.
     pub fn translate(&mut self, text_offset: usize, x_offset: Pixels) {
-        for glyph in &mut self.glyphs {
+        for glyph in self.glyphs.iter_mut() {
             glyph.index += text_offset;
             glyph.position.x += x_offset;
         }
@@ -194,11 +264,11 @@ impl ShapedGlyphs {
         };
         (
             Self {
-                glyphs: left.to_vec(),
+                glyphs: GlyphStorage::Owned(left.to_vec()),
                 order: order(left),
             },
             Self {
-                glyphs: right.iter().map(rebase).collect(),
+                glyphs: GlyphStorage::Owned(right.iter().map(rebase).collect()),
                 order: order(right),
             },
         )
@@ -238,7 +308,7 @@ impl IntoIterator for ShapedGlyphs {
     type IntoIter = std::vec::IntoIter<ShapedGlyph>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.glyphs.into_iter()
+        self.glyphs.into_vec().into_iter()
     }
 }
 
@@ -429,9 +499,20 @@ impl LineLayout {
                 break_indices,
             } = scratch;
             glyph_indices.clear();
-            glyph_indices.extend(indices);
             break_indices.clear();
-            break_indices.extend(candidates.filter(|index| glyph_indices.contains(index)));
+            if let [run] = self.runs.as_slice()
+                && run.glyphs.len() >= 64
+                && run.glyphs.order == GlyphIndexOrder::Descending
+            {
+                // A single descending source run is already ordered when
+                // traversed backwards. Match the ascending line-break
+                // candidates directly instead of building a hash set of
+                // all glyph indices and looking up each break in it.
+                collect_descending_breaks(&run.glyphs, candidates, break_indices);
+            } else {
+                glyph_indices.extend(indices);
+                break_indices.extend(candidates.filter(|index| glyph_indices.contains(index)));
+            }
             self.wrap_at_segments(text, wrap_width, max_lines, |index| {
                 let segment = break_indices.partition_point(|break_index| *break_index <= index);
                 let start = segment
@@ -443,6 +524,15 @@ impl LineLayout {
                 start..end
             })
         }
+    }
+
+    /// Whether the first display-order wrap boundary would be emitted.
+    /// Its existence depends on glyph geometry, not which line-break
+    /// opportunity the wrap chooses. The bidi reflow only needs that fact.
+    pub(crate) fn has_wrap_boundary(&self, text: &str, wrap_width: Pixels) -> bool {
+        !self
+            .wrap_at_segments(text, wrap_width, Some(2), |_| 0..text.len())
+            .is_empty()
     }
 
     fn wrap_at_segments(
@@ -522,6 +612,18 @@ impl LineLayout {
 
         boundaries
     }
+}
+
+fn collect_descending_breaks(
+    glyphs: &[ShapedGlyph],
+    candidates: impl Iterator<Item = usize>,
+    breaks: &mut Vec<usize>,
+) {
+    let mut indices = glyphs.iter().rev().map(|glyph| glyph.index).peekable();
+    breaks.extend(candidates.filter(|candidate| {
+        while indices.next_if(|index| index < candidate).is_some() {}
+        indices.peek() == Some(candidate)
+    }));
 }
 
 /// A line of text that has been wrapped to fit a given width
@@ -864,23 +966,33 @@ impl LineLayoutCache {
             drop(state);
             let text = SharedString::from(text);
             let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
-            let wrap_boundaries = if let Some(wrap_width) = wrap_width {
-                unwrapped_layout.compute_wrap_boundaries(
+            let (unwrapped_layout, wrap_boundaries) =
+                if let Some(rewrapped) = crate::fast::bidi_wrap::try_rewrap_from_geometry(
+                    &unwrapped_layout,
                     text.as_ref(),
                     wrap_width,
                     max_lines,
-                    &mut self.wrap_scratch.borrow_mut(),
-                )
-            } else {
-                SmallVec::new()
-            };
-            let (unwrapped_layout, wrap_boundaries) = crate::fast::bidi_wrap::wrap_in_reading_order(
-                unwrapped_layout,
-                wrap_boundaries,
-                text.as_ref(),
-                wrap_width,
-                max_lines,
-            );
+                ) {
+                    rewrapped
+                } else {
+                    let wrap_boundaries = if let Some(wrap_width) = wrap_width {
+                        unwrapped_layout.compute_wrap_boundaries(
+                            text.as_ref(),
+                            wrap_width,
+                            max_lines,
+                            &mut self.wrap_scratch.borrow_mut(),
+                        )
+                    } else {
+                        SmallVec::new()
+                    };
+                    crate::fast::bidi_wrap::wrap_in_reading_order(
+                        unwrapped_layout,
+                        wrap_boundaries,
+                        text.as_ref(),
+                        wrap_width,
+                        max_lines,
+                    )
+                };
             let layout = Arc::new(WrappedLineLayout {
                 unwrapped_layout,
                 wrap_boundaries,
@@ -1422,6 +1534,45 @@ mod tests {
         let clamped = layout.compute_wrap_boundaries(&text, px(30.), Some(5), &mut scratch);
         assert_eq!(clamped.as_slice(), &wrapped[..4]);
         assert_eq!(scratch.break_indices.capacity(), 0);
+    }
+
+    #[test]
+    fn long_descending_runs_match_the_original_break_membership_without_glyph_scratch() {
+        let text = "אבג דהו זחט ".repeat(256);
+        let mut source = text.char_indices().map(|(byte, _)| byte).collect::<Vec<_>>();
+        // Keep duplicate clusters and omit some glyphs at candidate boundaries.
+        source.retain(|index| index % 11 != 0);
+        source.extend(source.iter().step_by(17).copied().collect::<Vec<_>>());
+        source.sort_unstable_by(|a, b| b.cmp(a));
+        let mut layout = make_layout(
+            source
+                .iter()
+                .enumerate()
+                .map(|(position, &index)| glyph_at(position as f32 * 10., index))
+                .collect(),
+        );
+        layout.width = px(source.len() as f32 * 10.);
+        layout.len = text.len();
+        let expected_breaks = LineWrapper::break_indices(&text)
+            .filter(|index| source.contains(index))
+            .collect::<Vec<_>>();
+        for max_lines in [None, Some(1), Some(5), Some(25)] {
+            let expected = layout.wrap_at_segments(&text, px(60.), max_lines, |index| {
+                let segment = expected_breaks.partition_point(|break_index| *break_index <= index);
+                let start = segment
+                    .checked_sub(1)
+                    .and_then(|previous| expected_breaks.get(previous))
+                    .copied()
+                    .unwrap_or(0);
+                let end = expected_breaks.get(segment).copied().unwrap_or(text.len());
+                start..end
+            });
+            let mut scratch = WrapScratch::default();
+            let actual = layout.compute_wrap_boundaries(&text, px(60.), max_lines, &mut scratch);
+            assert_eq!(expected_breaks, scratch.break_indices);
+            assert_eq!(expected, actual);
+            assert_eq!(scratch.glyph_indices.capacity(), 0);
+        }
     }
 
     #[test]

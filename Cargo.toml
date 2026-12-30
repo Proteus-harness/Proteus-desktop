@@ -68,6 +68,10 @@ libc = "0.2"
 memchr = "2.8"
 rustix = { version = "1.1", features = ["fs", "process"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+gif = "=0.14.2"
+png = "=0.18.1"
+zune-core = { version = "=0.5.3", default-features = false }
+zune-jpeg = "=0.5.15"
 serde = { version = "1", features = ["derive", "rc"] }
 # Render context overlays replace an existing key in place or append a new one.
 serde_json = { version = "1", features = ["preserve_order"] }

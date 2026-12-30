@@ -35,19 +35,19 @@ impl SettingsView {
         let rows = extensions::ordered(cx)
             .into_iter()
             .map(|entry| {
-                let id = entry.id();
+                let id: SharedString = entry.manifest.id.clone().into();
                 reorder::Row::new(
-                    id,
+                    id.clone(),
                     entry.manifest.title.as_str(),
-                    self.extension_row(entry, cx),
+                    self.extension_row(&entry, cx),
                 )
                 .preview({
                     let view = cx.weak_entity();
                     move |cx| {
                         // A drag can outlive the installed snapshot of this row.
-                        let entry = extensions::find(id)?;
+                        let entry = extensions::find(id.as_ref())?;
                         view.update(cx, |this, cx| {
-                            this.extension_row(entry, cx).into_any_element()
+                            this.extension_row(&entry, cx).into_any_element()
                         })
                         .ok()
                     }
@@ -70,6 +70,7 @@ impl SettingsView {
                 ),
                 reorder::List::new("settings-extension-order", rows, |id, before, _, cx| {
                     let known = extensions::ids();
+                    let known: Vec<&str> = known.iter().map(|id| id.as_ref()).collect();
                     prefs::update_visual(cx, |prefs| {
                         prefs
                             .extensions
@@ -156,7 +157,7 @@ impl SettingsView {
     }
 
     pub(super) fn extension_removal_confirmation(
-        id: &'static str,
+        id: SharedString,
         confirm: impl Into<ElementId>,
         cancel: impl Into<ElementId>,
         disable_confirm: bool,
@@ -168,7 +169,7 @@ impl SettingsView {
                 .faded_label("Удалить")
                 .danger()
                 .small()
-                .on_click(cx.listener(move |this, _, _, cx| this.remove_extension(id, cx))),
+                .on_click(cx.listener(move |this, _, _, cx| this.remove_extension(id.as_ref(), cx))),
             kit::button(cancel)
                 .faded_label("Отмена")
                 .quiet(cx)
@@ -236,12 +237,12 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn extension_row(&self, entry: &'static Installed, cx: &Context<Self>) -> Stateful<Div> {
+    fn extension_row(&self, entry: &Installed, cx: &Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
-        let id = entry.id();
-        let enabled = extensions::is_enabled(id, cx);
-        let removable = extensions::folder(id).is_some();
-        let confirming = self.removing.as_deref() == Some(id);
+        let id: SharedString = entry.manifest.id.clone().into();
+        let enabled = extensions::is_enabled(id.as_ref(), cx);
+        let removable = extensions::folder(id.as_ref()).is_some();
+        let confirming = self.removing.as_deref() == Some(id.as_ref());
         let anchor = TooltipAnchor::default();
         let mut tags = surface_chips(entry, cx);
         tags.push(if removable {
@@ -267,7 +268,7 @@ impl SettingsView {
         let controls = h_flex().flex_none().gap_2().items_center().map(|controls| {
             if confirming {
                 controls.children(Self::extension_removal_confirmation(
-                    id,
+                    id.clone(),
                     ElementId::Name(format!("extension-remove-yes-{id}").into()),
                     ElementId::Name(format!("extension-remove-no-{id}").into()),
                     self.catalogs.busy(),
@@ -277,10 +278,11 @@ impl SettingsView {
                 controls
                     .child(extension_enabled_switch(
                         ElementId::Name(format!("extension-enabled-{id}").into()),
-                        id,
+                        id.clone(),
                         enabled,
                     ))
                     .when(removable, |controls| {
+                        let id = id.clone();
                         controls.child(
                             kit::button(ElementId::Name(format!("extension-remove-{id}").into()))
                                 .disabled(self.catalogs.busy())
@@ -289,7 +291,7 @@ impl SettingsView {
                                 .small()
                                 .hint("Удалить", cx)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.request_extension_removal(id, cx);
+                                    this.request_extension_removal(id.as_ref(), cx);
                                 })),
                         )
                     })

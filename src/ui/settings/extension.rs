@@ -25,47 +25,47 @@ pub(super) fn preview_key(id: &str) -> String {
 // Keep their control identities and surrounding click handling at the call sites.
 pub(super) fn extension_enabled_switch(
     control: impl Into<ElementId>,
-    id: &'static str,
+    id: SharedString,
     enabled: bool,
 ) -> kit::Switch {
     kit::switch(control)
         .checked(enabled)
         .on_click(move |checked: &bool, _, cx| {
-            prefs::update_visual(cx, |prefs| prefs.extensions.set_enabled(id, *checked));
+            prefs::update_visual(cx, |prefs| prefs.extensions.set_enabled(id.as_ref(), *checked));
         })
 }
 
-pub(super) type SurfaceSlot = Option<(SettingsSurface, &'static str, AnyView)>;
+pub(super) type SurfaceSlot = Option<(SettingsSurface, SharedString, AnyView)>;
 
 fn sync_surface(
     slot: &mut SurfaceSlot,
-    next: Option<(SettingsSurface, &'static Installed)>,
-    build: impl FnOnce(SettingsSurface, &'static Installed) -> AnyView,
+    next: Option<(SettingsSurface, std::sync::Arc<Installed>)>,
+    build: impl FnOnce(SettingsSurface, std::sync::Arc<Installed>) -> AnyView,
 ) {
     // A new revision can keep an open surface, but a different layout owns a
     // different runtime and must not reuse that surface.
-    if slot.as_ref().map(|(kind, id, _)| (*kind, *id))
-        != next.map(|(kind, entry)| (kind, entry.id()))
+    if slot.as_ref().map(|(kind, id, _)| (*kind, id.as_ref()))
+        != next.as_ref().map(|(kind, entry)| (*kind, entry.id()))
     {
-        *slot = next.map(|(kind, entry)| (kind, entry.id(), build(kind, entry)));
+        *slot = next.map(|(kind, entry)| (kind, entry.manifest.id.clone().into(), build(kind, entry)));
     }
 }
 
 impl SettingsView {
     pub(super) fn sync_extension_surfaces(
         &mut self,
-        selected: Option<&'static Installed>,
+        selected: Option<std::sync::Arc<Installed>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let host = |id| extensions::Host::new(self.workspace.clone(), id);
-        let page = selected.and_then(|entry| {
+        let page = selected.as_ref().and_then(|entry| {
             let kind = SettingsSurface::page(entry)?;
             (kind == SettingsSurface::Embedded || extensions::is_enabled(entry.id(), cx))
-                .then_some((kind, entry))
+                .then_some((kind, entry.clone()))
         });
         sync_surface(&mut self.extension_view, page, |kind, entry| {
-            extensions::build_settings_surface(host(entry.id()), entry, kind, window, cx)
+            extensions::build_settings_surface(host(entry.manifest.id.clone()), entry, kind, window, cx)
         });
 
         let preview = selected.filter(|entry| {
@@ -76,26 +76,26 @@ impl SettingsView {
                     || (self
                         .extension_preview
                         .as_ref()
-                        .is_some_and(|(_, old, _)| *old == entry.id())
+                        .is_some_and(|(_, old, _)| old.as_ref() == entry.id())
                         && crate::ui::motion::moving(&super::reveal_key(&key), open, cx)))
         });
         let preview = preview.map(|entry| (SettingsSurface::Preview, entry));
         sync_surface(&mut self.extension_preview, preview, |kind, entry| {
-            extensions::build_settings_surface(host(entry.id()), entry, kind, window, cx)
+            extensions::build_settings_surface(host(entry.manifest.id.clone()), entry, kind, window, cx)
         });
     }
 
     /// Switch beside the page title.
-    pub(super) fn extension_switch(&self, entry: &'static Installed, cx: &App) -> AnyElement {
+    pub(super) fn extension_switch(&self, entry: &Installed, cx: &App) -> AnyElement {
         let id = entry.id();
-        extension_enabled_switch("extension-page-enabled", id, extensions::is_enabled(id, cx))
+        extension_enabled_switch("extension-page-enabled", entry.manifest.id.clone().into(), extensions::is_enabled(id, cx))
             .into_any_element()
     }
 
     pub(super) fn extension_page(
         &self,
         id: &str,
-        entry: Option<&'static Installed>,
+        entry: Option<&std::sync::Arc<Installed>>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(entry) = entry else {
@@ -142,7 +142,7 @@ impl SettingsView {
         }
         let mut details = Vec::new();
         if let Some((SettingsSurface::Embedded, page_id, page)) = &self.extension_view
-            && *page_id == id
+            && page_id.as_ref() == id
         {
             details.push(page.clone().into_any_element());
         }
@@ -204,7 +204,7 @@ impl SettingsView {
             let body = crate::ui::motion::reveal(super::reveal_key(&key), open, cx, || {
                 self.extension_preview
                     .as_ref()
-                    .filter(|(_, preview_id, _)| *preview_id == id)
+                    .filter(|(_, preview_id, _)| preview_id.as_ref() == id)
                     .map(|(_, _, preview)| {
                         div()
                             .px_4()
@@ -228,7 +228,7 @@ impl SettingsView {
         parts
     }
 
-    fn append_surface_rows(rows: &mut Vec<AnyElement>, entry: &'static Installed, cx: &App) {
+    fn append_surface_rows(rows: &mut Vec<AnyElement>, entry: &Installed, cx: &App) {
         let surfaces = &entry.manifest.surfaces;
         let info = |title: SharedString, about: &'static str, control: Div| {
             row(title, Some(about.into()), control, false, cx).into_any_element()
@@ -257,23 +257,23 @@ impl SettingsView {
         if let Some(content) = &surfaces.content {
             for (values, title, about) in [
                 (
-                    &content.formats,
+                    content.formats.join(", "),
                     "Форматы сообщений",
                     "Типы содержимого, которые обрабатывает расширение.",
                 ),
                 (
-                    &content.languages,
+                    content.languages.join(", "),
                     "Языки блоков",
                     "Метки языков в блоках кода, которые обрабатывает расширение.",
                 ),
             ] {
                 if !values.is_empty() {
-                    rows.push(info(title.into(), about, mono(values.join(", "), cx)));
+                    rows.push(info(title.into(), about, mono(values, cx)));
                 }
             }
         }
         if let Some(widget) = &surfaces.badge {
-            let id = entry.id();
+            let id: SharedString = entry.manifest.id.clone().into();
             let saved = &prefs::visual(cx).extensions;
             // Dragging is the only placement control. A hidden widget has no
             // drag handle, so offer a way back without a permanent picker.
@@ -290,9 +290,9 @@ impl SettingsView {
                                     if default == BadgePlace::Hidden {
                                         prefs
                                             .extensions
-                                            .set_badge_place(id, BadgePlace::ComposerStart);
+                                            .set_badge_place(id.as_ref(), BadgePlace::ComposerStart);
                                     } else {
-                                        prefs.extensions.badges.remove(id);
+                                        prefs.extensions.badges.remove(id.as_ref());
                                     }
                                 });
                             })
@@ -301,12 +301,13 @@ impl SettingsView {
                     .into_any_element(),
                 );
             } else {
-                let pin_reset = saved.is_pinned(id).then(|| {
+                let pin_reset = saved.is_pinned(id.as_ref()).then(|| {
+                    let id = id.clone();
                     kit::setting_reset(
                         "extension-widget-pin-reset".into(),
                         "Разрешить перенос виджета",
                         move |_, cx| {
-                            prefs::update_visual(cx, |prefs| prefs.extensions.set_pinned(id, false))
+                            prefs::update_visual(cx, |prefs| prefs.extensions.set_pinned(id.as_ref(), false))
                         },
                         cx,
                     )
@@ -318,11 +319,11 @@ impl SettingsView {
                             "Запрещает перенос мышью. Не меняет условия появления виджета.".into(),
                         ),
                         kit::switch("extension-page-pinned")
-                            .checked(prefs::visual(cx).extensions.is_pinned(id))
+                            .checked(prefs::visual(cx).extensions.is_pinned(id.as_ref()))
                             .on_click(move |checked: &bool, _, cx| {
                                 let checked = *checked;
                                 prefs::update_visual(cx, |prefs| {
-                                    prefs.extensions.set_pinned(id, checked)
+                                    prefs.extensions.set_pinned(id.as_ref(), checked)
                                 });
                             }),
                         false,
@@ -342,8 +343,8 @@ impl SettingsView {
         }
     }
 
-    fn origin_section(&self, entry: &'static Installed, cx: &Context<Self>) -> Div {
-        let id = entry.id();
+    fn origin_section(&self, entry: &Installed, cx: &Context<Self>) -> Div {
+        let id: SharedString = entry.manifest.id.clone().into();
         let mut rows = match extensions::folder_of(entry) {
             None => {
                 let repository = crate::catalog::open::EXTENSIONS
@@ -359,7 +360,7 @@ impl SettingsView {
                 vec![item_row(link, []).into_any_element()]
             }
             Some(folder) => {
-                let confirming = self.removing.as_deref() == Some(id);
+                let confirming = self.removing.as_deref() == Some(id.as_ref());
                 let control = if confirming {
                     h_flex()
                         .gap_2()
@@ -376,7 +377,7 @@ impl SettingsView {
                             .faded_label("Удалить…")
                             .small()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.request_extension_removal(id, cx);
+                                this.request_extension_removal(id.as_ref(), cx);
                             })),
                     )
                 };

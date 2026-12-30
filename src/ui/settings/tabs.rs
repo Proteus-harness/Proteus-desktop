@@ -166,8 +166,8 @@ impl SettingsView {
             PageId::Extensions | PageId::Extension(_) => strip
                 .child(self.settings_tab(PageId::Extensions, "Расширения", cx))
                 .children(self.tabs.extensions.iter().map(|id| {
-                    let label = extensions::find(id)
-                        .map_or(id.as_str(), |entry| entry.manifest.title.as_str());
+                    let entry = extensions::find(id);
+                    let label = entry.as_ref().map_or(id.as_str(), |entry| entry.manifest.title.as_str());
                     self.settings_tab(PageId::Extension(id.clone()), label, cx)
                 })),
             PageId::Providers => {

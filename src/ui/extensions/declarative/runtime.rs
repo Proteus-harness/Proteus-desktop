@@ -14,7 +14,7 @@ mod visual_preferences;
 pub(super) use crate::ui::extensions::host::Lifetime;
 use scopes::Scope;
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -34,21 +34,21 @@ use crate::declarative::protocol::{
 use crate::ui::extensions::host::{Host, HostEvent, OpenDocument};
 
 /// One UI-thread owner for the runtime's admitted installation and retirement.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum PackageBinding {
-    Current(&'static Installed),
-    Retired(&'static Installed),
+    Current(Arc<Installed>),
+    Retired(Arc<Installed>),
 }
 
 impl PackageBinding {
-    pub(super) fn installed(self) -> &'static Installed {
+    pub(super) fn installed(&self) -> &Arc<Installed> {
         match self {
             Self::Current(installation) | Self::Retired(installation) => installation,
         }
     }
 
-    pub(super) fn accepts(self, expected: &Installed) -> bool {
-        matches!(self, Self::Current(current) if std::ptr::eq(current, expected))
+    pub(super) fn accepts(&self, expected: &Installed) -> bool {
+        matches!(self, Self::Current(current) if std::ptr::eq(current.as_ref(), expected))
     }
 }
 
@@ -58,7 +58,8 @@ pub(super) struct Runtime {
     settings_bytes: usize,
     session_events: scopes::EventCursor,
     setting_running: bool,
-    package: Rc<Cell<PackageBinding>>,
+    package: Rc<RefCell<PackageBinding>>,
+    extension_id: SharedString,
     host: Host,
     lifetime: Lifetime,
     scopes: HashMap<String, Scope>,
@@ -111,7 +112,7 @@ fn restrict_package_host(extension: &Installed, host: &mut Host) {
 
 impl Runtime {
     pub(super) fn new(
-        extension: &'static Installed,
+        extension: &Arc<Installed>,
         mut host: Host,
         _window: &Window,
         cx: &mut Context<Self>,
@@ -124,7 +125,8 @@ impl Runtime {
             settings_bytes: 0,
             session_events: scopes::EventCursor::default(),
             setting_running: false,
-            package: Rc::new(Cell::new(PackageBinding::Current(extension))),
+            package: Rc::new(RefCell::new(PackageBinding::Current(Arc::clone(extension)))),
+            extension_id: SharedString::from(&extension.manifest.id),
             host,
             lifetime,
             scopes: HashMap::new(),
@@ -142,28 +144,40 @@ impl Runtime {
         }
     }
 
-    pub(super) fn extension(&self) -> &'static Installed {
-        self.package.get().installed()
+    pub(super) fn extension(&self) -> Arc<Installed> {
+        Arc::clone(self.package.borrow().installed())
     }
 
-    pub(super) fn weak_package(&self) -> Weak<Cell<PackageBinding>> {
+    pub(super) fn weak_package(&self) -> Weak<RefCell<PackageBinding>> {
         Rc::downgrade(&self.package)
     }
 
     pub(super) fn accepts_package(&self, expected: &Installed) -> bool {
-        self.package.get().accepts(expected)
+        self.package.borrow().accepts(expected)
     }
 
     fn retire_package(&self) {
-        self.package.set(PackageBinding::Retired(self.extension()));
+        let extension = self.extension();
+        *self.package.borrow_mut() = PackageBinding::Retired(extension);
     }
 
-    pub(super) fn title(&self) -> &'static str {
-        &self.extension().manifest.title
+    pub(super) fn title(&self) -> SharedString {
+        SharedString::from(self.package.borrow().installed().manifest.title.as_str())
     }
 
     pub(super) fn accepts_views(&self) -> bool {
-        matches!(self.package.get(), PackageBinding::Current(_))
+        matches!(*self.package.borrow(), PackageBinding::Current(_))
+    }
+
+    pub(super) fn retired_and_idle(&self) -> bool {
+        !self.accepts_views() && self.views.is_empty()
+    }
+
+    fn release_retired_if_idle(&self, cx: &mut Context<Self>) {
+        if self.retired_and_idle() {
+            let runtime = cx.weak_entity();
+            cx.defer(move |cx| super::release_retired_processes(runtime, cx));
+        }
     }
 
     pub(super) fn attach(
@@ -212,7 +226,8 @@ impl Runtime {
         }
         // The retained view belongs to Desktop, not to one package revision.
         attached.hidden = hidden;
-        if Self::sends_panel_visibility(self.extension()) {
+        let sends_visibility = Self::sends_panel_visibility(self.package.borrow().installed());
+        if sends_visibility {
             self.render(view, cx);
         }
     }
@@ -236,6 +251,7 @@ impl Runtime {
                 self.generation += 1;
                 self.transport = None;
                 self.clear_process(cx);
+                self.release_retired_if_idle(cx);
             }
         }
     }
@@ -293,7 +309,7 @@ impl Runtime {
             // The child uses a parent-death signal tied to its spawning thread.
             let opened = cx
                 .background_executor()
-                .spawn(async move { Process::spawn(extension) })
+                .spawn(async move { Process::spawn(&extension) })
                 .await;
             let Ok(Some(signals)) = this.update(cx, |this, cx| {
                 if generation != this.generation || !this.launch_allowed(cx) {
@@ -351,10 +367,10 @@ impl Runtime {
 
     pub(super) fn package_changed(
         &mut self,
-        current: Option<&'static Installed>,
+        current: Option<Arc<Installed>>,
         cx: &mut Context<Self>,
     ) {
-        if !self.accepts_views() || current.is_some_and(|extension| self.accepts_package(extension))
+        if !self.accepts_views() || current.as_deref().is_some_and(|extension| self.accepts_package(extension))
         {
             return;
         }
@@ -367,7 +383,7 @@ impl Runtime {
         self.use_package(current, cx);
     }
 
-    fn use_package(&mut self, current: Option<&'static Installed>, cx: &mut Context<Self>) {
+    fn use_package(&mut self, current: Option<Arc<Installed>>, cx: &mut Context<Self>) {
         self.stop(
             if current.is_some() {
                 Reset::Restart
@@ -378,19 +394,20 @@ impl Runtime {
         );
         match current {
             Some(extension) => {
-                self.bind_package(extension);
+                self.bind_package(&extension);
                 self.error = None;
                 self.start(cx);
             }
             None => {
                 self.retire_package();
                 self.error = Some("расширение удалено".into());
+                self.release_retired_if_idle(cx);
             }
         }
         cx.notify();
     }
 
-    fn bind_package(&mut self, extension: &'static Installed) {
+    fn bind_package(&mut self, extension: &Arc<Installed>) {
         if !extension.manifest.dependencies.core {
             // Reused runtime routes do not acquire the permissions of a more
             // permissive package. For a narrower package revoke every retained
@@ -405,7 +422,8 @@ impl Runtime {
                 }
             }
         }
-        self.package.set(PackageBinding::Current(extension));
+        self.extension_id = SharedString::from(&extension.manifest.id);
+        *self.package.borrow_mut() = PackageBinding::Current(Arc::clone(extension));
     }
 
     fn finish_launch(
@@ -451,7 +469,6 @@ impl Runtime {
     }
 
     fn render(&mut self, view: &str, cx: &mut Context<Self>) {
-        let extension = self.extension();
         let Some(process) = &self.process else {
             return;
         };
@@ -515,7 +532,7 @@ impl Runtime {
             context: attached.context.clone(),
             view: view.into(),
             surface: attached.surface,
-            hidden: attached.hidden && Self::sends_panel_visibility(extension),
+            hidden: attached.hidden && Self::sends_panel_visibility(self.package.borrow().installed()),
             argument: attached.argument.clone(),
             content,
             session_dir,
@@ -625,7 +642,7 @@ impl Runtime {
     }
 
     fn narrow_badge(&self) -> bool {
-        self.extension()
+        self.package.borrow().installed()
             .manifest
             .surfaces
             .badge
@@ -721,14 +738,14 @@ impl Runtime {
                 return;
             }
             Signal::Message(Incoming::InvalidateSurfaces {}) => {
-                let extension = self.extension_id();
-                cx.defer(move |cx| invalidation::broadcast_surfaces(extension, cx));
+                let extension = self.extension_id.clone();
+                cx.defer(move |cx| invalidation::broadcast_surfaces(extension.as_ref(), cx));
             }
             Signal::Message(Incoming::InvalidateContent {}) => {
-                let extension = self.extension_id();
+                let extension = self.extension_id.clone();
                 // The sender is one of the targets. Drop its active entity
                 // borrow before walking the registry and updating runtimes.
-                cx.defer(move |cx| invalidation::broadcast(extension, cx));
+                cx.defer(move |cx| invalidation::broadcast(extension.as_ref(), cx));
             }
             Signal::Message(Incoming::ContentError {
                 view,
@@ -927,10 +944,10 @@ impl Runtime {
                     let Some(scope) = self.scopes.get(&context) else {
                         return;
                     };
-                    let (host, id) = (scope.host.clone(), self.extension_id());
+                    let (host, id) = (scope.host.clone(), self.extension_id.clone());
                     let _ = scope.window.update(cx, move |_, window, cx| {
                         let open = OpenDocument { preview, focus };
-                        host.open_document(id, &argument, open, window, cx);
+                        host.open_document(id.as_ref(), &argument, open, window, cx);
                     });
                 }
             }
@@ -945,8 +962,8 @@ impl Runtime {
         cx.notify();
     }
 
-    pub(super) fn extension_id(&self) -> &'static str {
-        self.extension().manifest.id.as_str()
+    pub(super) fn extension_id(&self) -> &str {
+        self.extension_id.as_ref()
     }
 
     fn session_dir(&self, view: &str, cx: &App) -> Option<PathBuf> {

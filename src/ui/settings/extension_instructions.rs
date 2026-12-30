@@ -15,8 +15,8 @@ use crate::ui::extensions::content::FormattedText;
 use crate::ui::motion::{self, Spinner};
 
 pub(super) struct Instructions {
-    extension: &'static str,
-    skill: &'static str,
+    extension: SharedString,
+    skill: String,
     request: uuid::Uuid,
     open: bool,
     /// Cancels a read on collapse, replacement, page navigation or view drop.
@@ -99,10 +99,10 @@ fn reveal_key(extension: &str, skill: &str) -> String {
 impl SettingsView {
     pub(super) fn extension_instructions_section(
         &self,
-        entry: &'static Installed,
+        entry: &std::sync::Arc<Installed>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let rows = entry.manifest.agent_instructions.iter().map(|instruction| {
+        let rows = entry.manifest.agent_instructions.iter().enumerate().map(|(index, instruction)| {
             let status = availability(
                 &instruction.skill,
                 self.addons(),
@@ -111,9 +111,10 @@ impl SettingsView {
             let selected = self
                 .extension_instructions
                 .as_ref()
-                .filter(|view| view.extension == entry.id() && view.skill == instruction.skill);
+                .filter(|view| view.extension.as_ref() == entry.id() && view.skill == instruction.skill);
             let open = selected.is_some_and(|view| view.open);
             let key = reveal_key(entry.id(), &instruction.skill);
+            let click_entry = std::sync::Arc::clone(entry);
             let action = settings_action(
                 hashed_id("extension-instructions-read", &key),
                 if open {
@@ -124,8 +125,10 @@ impl SettingsView {
                 cx,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                let entry = &click_entry;
+                let instruction = &entry.manifest.agent_instructions[index];
                 if this.extension_instructions.as_ref().is_some_and(|view| {
-                    view.extension == entry.id() && view.skill == instruction.skill && view.open
+                    view.extension.as_ref() == entry.id() && view.skill == instruction.skill && view.open
                 }) {
                     if let Some(view) = &mut this.extension_instructions {
                         view.open = false;
@@ -198,14 +201,14 @@ impl SettingsView {
 
     fn read_extension_instructions(
         &mut self,
-        entry: &'static Installed,
-        instruction: &'static AgentInstruction,
+        entry: &Installed,
+        instruction: &AgentInstruction,
         cx: &mut Context<Self>,
     ) {
         let request = uuid::Uuid::new_v4();
         self.extension_instructions = Some(Instructions {
-            extension: entry.id(),
-            skill: &instruction.skill,
+            extension: entry.manifest.id.clone().into(),
+            skill: instruction.skill.clone(),
             request,
             open: true,
             _task: None,
@@ -213,17 +216,20 @@ impl SettingsView {
         });
         let key = reveal_key(entry.id(), &instruction.skill);
         motion::toggled(super::reveal_key(&key), true, cx);
+        let extension = entry.manifest.id.clone();
+        let dir = entry.dir.clone();
+        let path = instruction.path.clone();
         let task = cx.spawn(async move |this, cx| {
             let result =
                 cx.background_executor()
                     .spawn(async move {
-                        crate::catalog::schema::read_skill(&entry.dir, &instruction.path)
+                        crate::catalog::schema::read_skill(&dir, &path)
                     })
                     .await;
             this.update(cx, |this, cx| {
                 // A collapse followed by reopening the same skill is a new read.
                 // Never let the old answer replace it or resurrect an old page.
-                if this.page != PageId::Extension(entry.id().to_owned())
+                if this.page != PageId::Extension(extension.to_string())
                     || !this
                         .extension_instructions
                         .as_ref()
@@ -259,7 +265,7 @@ impl SettingsView {
         if self.extension_instructions.as_ref().is_some_and(|view| {
             !view.open
                 && !motion::moving(
-                    &super::reveal_key(&reveal_key(view.extension, view.skill)),
+                    &super::reveal_key(&reveal_key(view.extension.as_ref(), &view.skill)),
                     false,
                     cx,
                 )

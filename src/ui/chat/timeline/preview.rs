@@ -1,6 +1,7 @@
 //! Fetch only an open card's off-screen turn. Its state belongs to the
 //! hover card, not to the transcript: hovering cannot cancel a scroll seek.
 use super::*;
+use std::sync::{Arc, Weak};
 use proteus_contracts::app_protocol::{AppTranscriptCursor, AppTranscriptPage, HISTORY_PAGE_ROWS};
 
 #[derive(Default, Clone)]
@@ -125,6 +126,30 @@ fn archived(
     Some(result)
 }
 
+// A disappeared hover does not need a fallback or another history page.
+// Check at request boundaries without keeping the keyed state alive.
+fn archived_while_owned(
+    owner: &Weak<()>,
+    row: usize,
+    end: usize,
+    revision: &str,
+    mut read: impl FnMut(&AppTranscriptCursor, usize) -> Option<AppTranscriptPage>,
+) -> Option<Preview> {
+    archived(row, end, revision, |at, limit| {
+        if owner.strong_count() == 0 {
+            return None;
+        }
+        let page = read(at, limit);
+        (owner.strong_count() != 0).then_some(page).flatten()
+    })
+}
+
+#[derive(Default)]
+struct PreviewLoad {
+    owner: Arc<()>,
+    value: Option<Option<Preview>>,
+}
+
 fn prefer_resident(
     displayed: &[Entry],
     live_entries: Option<&[Entry]>,
@@ -203,27 +228,28 @@ pub(super) fn card(
             let mut hash = DefaultHasher::new();
             (api.connection_id(), &session, &revision, row, end).hash(&mut hash);
             let key = ElementId::NamedInteger("turn-preview-load".into(), hash.finish());
-            let state =
-                window.use_keyed_state(key, cx, |_, cx: &mut Context<Option<Option<Preview>>>| {
-                    cx.spawn(async move |this, cx| {
-                        let preview = cx
-                            .background_executor()
-                            .spawn(async move {
-                                archived(row, end, &revision, |at, limit| {
-                                    api.history_page_with_limit(&session, at, limit).ok()
-                                })
+            let state = window.use_keyed_state(key, cx, |_, cx: &mut Context<PreviewLoad>| {
+                let load = PreviewLoad::default();
+                let owner = Arc::downgrade(&load.owner);
+                cx.spawn(async move |this, cx| {
+                    let preview = cx
+                        .background_executor()
+                        .spawn(async move {
+                            archived_while_owned(&owner, row, end, &revision, |at, limit| {
+                                api.history_page_with_limit(&session, at, limit).ok()
                             })
-                            .await;
-                        this.update(cx, |slot, cx| {
-                            *slot = Some(preview);
-                            cx.notify();
                         })
-                        .ok();
+                        .await;
+                    this.update(cx, |slot, cx| {
+                        slot.value = Some(preview);
+                        cx.notify();
                     })
-                    .detach();
-                    None
-                });
-            match state.read(cx) {
+                    .ok();
+                })
+                .detach();
+                load
+            });
+            match &state.read(cx).value {
                 Some(Some(preview)) => content = Some(preview.clone()),
                 None => loading = true,
                 _ => {}
@@ -273,6 +299,59 @@ fn long_archived_turn_checks_both_ends_and_does_not_cross_a_user_boundary() {
                 .collect(),
         })
     };
+    // A live owner sees identical page requests and previews, including
+    // the single-row fallback if the initial request fails.
+    for fallback in [false, true] {
+        let mut original_calls = Vec::new();
+        let original = archived(3, 300, "source", |at, n| {
+            original_calls.push((at.before, n));
+            if fallback && original_calls.len() == 1 {
+                None
+            } else {
+                fetch(at, n)
+            }
+        })
+        .unwrap();
+        let load = PreviewLoad::default();
+        let owner = Arc::downgrade(&load.owner);
+        let mut owned_calls = Vec::new();
+        let owned = archived_while_owned(&owner, 3, 300, "source", |at, n| {
+            owned_calls.push((at.before, n));
+            if fallback && owned_calls.len() == 1 {
+                None
+            } else {
+                fetch(at, n)
+            }
+        })
+        .unwrap();
+        assert_eq!(owned_calls, original_calls);
+        assert_eq!(
+            (owned.id, owned.prompt, owned.reply),
+            (original.id, original.prompt, original.reply)
+        );
+        assert_eq!(owned_calls.len(), if fallback { 3 } else { 2 });
+        drop(load);
+    }
+
+    // Closing the card during the first response suppresses both the
+    // long-turn final page and the retry after a failed first response.
+    for failed in [false, true] {
+        let mut load = Some(PreviewLoad::default());
+        let owner = Arc::downgrade(&load.as_ref().unwrap().owner);
+        let mut reads = 0;
+        let preview = archived_while_owned(&owner, 3, 300, "source", |at, n| {
+            reads += 1;
+            drop(load.take());
+            if failed { None } else { fetch(at, n) }
+        });
+        assert!(preview.is_none());
+        assert_eq!(reads, 1);
+        assert!(
+            archived_while_owned(&owner, 3, 300, "source", |_, _| panic!("closed hover read"))
+                .is_none()
+        );
+    }
+
     let p = archived(3, 300, "source", fetch).unwrap();
     assert_eq!(p.prompt, "row 3");
     assert_eq!(p.reply.as_deref(), Some("row 299"));
@@ -400,7 +479,9 @@ fn a_partial_archive_preview_uses_the_complete_already_loaded_live_turn() {
 #[::core::prelude::v1::test]
 fn short_archived_preview_accepts_the_requested_suffix_of_a_legacy_page() {
     let mut reads = Vec::new();
-    let preview = archived(90, 91, "saved", |cursor, limit| {
+    let load = PreviewLoad::default();
+    let owner = Arc::downgrade(&load.owner);
+    let preview = archived_while_owned(&owner, 90, 91, "saved", |cursor, limit| {
         reads.push((cursor.before, limit));
         let start = cursor.before - HISTORY_PAGE_ROWS;
         Some(AppTranscriptPage {

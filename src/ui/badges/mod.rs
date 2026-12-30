@@ -19,30 +19,30 @@ pub(super) use arrange::BadgeArrangement;
 /// The last reconciled placement for this window, shared by all strips
 /// (including the composer, whose view can render separately).
 #[derive(Default, PartialEq, Eq)]
-pub(super) struct BadgeStrips([Vec<&'static str>; BadgePlace::SHOWN.len()]);
+pub(super) struct BadgeStrips([Vec<SharedString>; BadgePlace::SHOWN.len()]);
 
 impl BadgeStrips {
-    fn add(&mut self, place: BadgePlace, id: &'static str) {
+    fn add(&mut self, place: BadgePlace, id: SharedString) {
         if let Some(index) = BadgePlace::SHOWN.iter().position(|&slot| slot == place) {
             self.0[index].push(id);
         }
     }
 
-    fn ids(&self, place: BadgePlace) -> &[&'static str] {
+    fn ids(&self, place: BadgePlace) -> &[SharedString] {
         BadgePlace::SHOWN
             .iter()
             .position(|&slot| slot == place)
             .map_or(&[], |index| self.0[index].as_slice())
     }
 
-    fn siblings(
-        &self,
+    fn siblings<'a>(
+        &'a self,
         place: BadgePlace,
-        source: Option<&'static str>,
-    ) -> impl Iterator<Item = &'static str> + '_ {
+        source: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a str> + 'a {
         self.ids(place)
             .iter()
-            .copied()
+            .map(|id| id.as_ref())
             .filter(move |id| Some(*id) != source)
     }
 
@@ -74,15 +74,15 @@ impl Workspace {
 
     fn sync_visible_badges(
         &mut self,
-        visible: Vec<(BadgePlace, &'static str)>,
+        visible: Vec<(BadgePlace, SharedString)>,
         cx: &mut Context<Self>,
-        mut build: impl FnMut(&'static str, &mut Context<Self>) -> AnyView,
+        mut build: impl FnMut(SharedString, &mut Context<Self>) -> AnyView,
     ) {
         self.badges
             .retain(|id, _| visible.iter().any(|(_, visible_id)| visible_id == id));
         let mut strips = BadgeStrips::default();
         for (place, id) in visible {
-            self.badges.entry(id).or_insert_with(|| build(id, cx));
+            self.badges.entry(id.clone()).or_insert_with(|| build(id.clone(), cx));
             strips.add(place, id);
         }
         if self.badge_strips.as_ref() == &strips {
@@ -117,7 +117,7 @@ impl Workspace {
         // While an icon is dragged every gap among the others is there; the
         // open one eases to the icon's length and holds the icon itself, so
         // the icons around it slide apart and its old place closes up.
-        let dragged = frame.dragging.and_then(|id| self.badges.get(id).cloned());
+        let dragged = frame.dragging.as_ref().and_then(|id| self.badges.get(id).cloned());
         let gap = |index: usize| {
             let open = frame.open_gap == Some(index);
             InsertionGap {
@@ -137,8 +137,8 @@ impl Workspace {
         };
         let mut row = Vec::new();
         let mut index = 0;
-        for id in ids.iter().copied() {
-            let source = Some(id) == frame.dragging;
+        for id in ids {
+            let source = Some(id) == frame.dragging.as_ref();
             if !source && frame.dragging.is_some() {
                 row.push(gap(index).into_any_element());
             }
@@ -147,8 +147,9 @@ impl Workspace {
                 div()
             } else {
                 let arrangement = self.badge_arrangement.clone();
+                let record_id = id.clone();
                 item_box(place)
-                    .on_prepaint(move |bounds, _, _| arrange::record(&arrangement, id, bounds))
+                    .on_prepaint(move |bounds, _, _| arrange::record(&arrangement, record_id.clone(), bounds))
                     .child(self.badges[id].clone())
             };
             row.push(
@@ -169,7 +170,7 @@ impl Workspace {
         }
         // Hit-test the strip that was painted. The drop itself uses the resulting badge ID.
         let hover_strips = self.badge_strips.clone();
-        let source = frame.dragging;
+        let source = frame.dragging.as_deref();
         let hover_arrangement = self.badge_arrangement.clone();
         let dragging = frame.dragging.is_some();
         let zone = dragging.then(|| drop_zone(place, frame.hovered, cx));
@@ -229,7 +230,7 @@ impl Workspace {
                         place,
                         hover_strips.ids(place),
                         generation,
-                        event.drag(cx).id,
+                        event.drag(cx).id.as_ref(),
                         event.bounds,
                         event.event.position,
                         window,
@@ -300,15 +301,16 @@ fn drop_catcher(
         .left(-x)
         .right(-x)
         .on_drop(move |dragged: &DraggedBadge, _, cx| {
-            let Some(before) = arrange::drop_before(&arrangement, place, generation, dragged.id)
+            let Some(before) = arrange::drop_before(&arrangement, place, generation, dragged.id.as_ref())
             else {
                 return;
             };
             let known = extensions::badge_ids();
+            let known: Vec<&str> = known.iter().map(|id| id.as_ref()).collect();
             prefs::update_visual(cx, |preferences| {
                 preferences
                     .extensions
-                    .move_badge(&known, dragged.id, place, before)
+                    .move_badge(&known, dragged.id.as_ref(), place, before.as_deref())
             });
         })
 }
@@ -337,7 +339,7 @@ mod tests {
         let make = |ids: &[&'static str]| {
             let mut strips = BadgeStrips::default();
             for id in ids {
-                strips.add(place, id);
+                strips.add(place, (*id).into());
             }
             Rc::new(strips)
         };
@@ -401,7 +403,7 @@ mod tests {
                 let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
                 workspace.update(cx, |workspace, cx| {
                     workspace.sync_visible_badges(
-                        vec![(place, "a"), (place, "b"), (place, "c")],
+                        vec![(place, "a".into()), (place, "b".into()), (place, "c".into())],
                         cx,
                         |id, cx| {
                             let bounds = if id == "c" {
@@ -491,7 +493,7 @@ mod tests {
                 );
 
                 workspace.sync_visible_badges(
-                    vec![(BadgePlace::HeaderStart, a), (BadgePlace::ComposerStart, b)],
+                    vec![(BadgePlace::HeaderStart, a.into()), (BadgePlace::ComposerStart, b.into())],
                     cx,
                     &mut build,
                 );
@@ -507,20 +509,20 @@ mod tests {
 
                 workspace.sync_visible_badges(
                     vec![
-                        (BadgePlace::ComposerStart, b),
-                        (BadgePlace::ComposerStart, a),
+                        (BadgePlace::ComposerStart, b.into()),
+                        (BadgePlace::ComposerStart, a.into()),
                     ],
                     cx,
                     &mut build,
                 );
                 let mut reordered = BadgeStrips::default();
-                reordered.add(BadgePlace::ComposerStart, a);
-                reordered.add(BadgePlace::ComposerStart, b);
+                reordered.add(BadgePlace::ComposerStart, a.into());
+                reordered.add(BadgePlace::ComposerStart, b.into());
                 assert!(workspace.badge_strips.composer_changed(&reordered));
                 workspace.sync_visible_badges(
                     vec![
-                        (BadgePlace::ComposerStart, a),
-                        (BadgePlace::ComposerStart, b),
+                        (BadgePlace::ComposerStart, a.into()),
+                        (BadgePlace::ComposerStart, b.into()),
                     ],
                     cx,
                     &mut build,
@@ -547,7 +549,7 @@ mod tests {
                 let end = BadgePlace::ComposerControlsEnd;
                 assert!(workspace.render_badge_strip(start, cx).is_none());
                 assert!(workspace.render_badge_strip(end, cx).is_none());
-                workspace.sync_visible_badges(vec![(start, a), (end, b)], cx, &mut build);
+                workspace.sync_visible_badges(vec![(start, a.into()), (end, b.into())], cx, &mut build);
                 assert_eq!(created, 2);
                 assert!(workspace.badge_strips.composer_changed(&reordered));
                 assert!(workspace.render_badge_strip(start, cx).is_some());

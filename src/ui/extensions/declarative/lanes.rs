@@ -15,6 +15,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 pub(super) type Lanes = Rows<LaneRows>;
 #[derive(Default)]
@@ -100,8 +101,8 @@ impl LaneRows {
             .border_color(cx.theme().border.opacity(0.6))
             .overflow_hidden()
     }
-    fn graph(&self, row: &Rc<Row>, cx: &App) -> Div {
-        let painted = Rc::clone(row);
+    fn graph(&self, row: &Arc<Row>, cx: &App) -> Div {
+        let painted = Arc::clone(row);
         let graph = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
@@ -157,10 +158,10 @@ impl Kind for LaneRows {
     fn clicked(count: usize) -> &'static str {
         if count > 1 { "open" } else { "select" }
     }
-    fn measure(&mut self, rows: &[Rc<Row>]) {
+    fn measure(&mut self, rows: &[Arc<Row>]) {
         self.lanes = rows.iter().map(|r| r.width()).max().unwrap_or(1);
     }
-    fn draw(&self, row: &Rc<Row>, index: usize, ring: bool, cx: &App) -> Stateful<Div> {
+    fn draw(&self, row: &Arc<Row>, index: usize, ring: bool, cx: &App) -> Stateful<Div> {
         h_flex()
             .id(("lanes-row", index))
             .relative()

@@ -7149,6 +7149,7 @@ dependencies = [
  "chrono",
  "flate2",
  "futures-lite",
+ "gif",
  "gpui-fast",
  "gpui-fast-wgpu",
  "gpui-kit",
@@ -7157,6 +7158,7 @@ dependencies = [
  "libc",
  "memchr",
  "naga",
+ "png",
  "proteus-client-common",
  "proteus-codex-client",
  "proteus-contracts",
@@ -7180,6 +7182,8 @@ dependencies = [
  "url",
  "uuid",
  "zip",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

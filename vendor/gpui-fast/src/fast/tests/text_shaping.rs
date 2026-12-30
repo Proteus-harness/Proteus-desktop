@@ -122,7 +122,7 @@ fn get(shapes: &mut RecentShapes, text: &str, runs: &[FontRun]) -> Option<LineLa
 
 fn insert(shapes: &mut RecentShapes, text: &str, runs: &[FontRun]) {
     let hash = RecentShapes::hash(text, px(14.), runs);
-    shapes.insert(hash, text, px(14.), runs, &line(text.len()));
+    shapes.insert(hash, text, px(14.), runs, &mut line(text.len()));
 }
 
 #[test]
@@ -160,19 +160,35 @@ fn recent_shapes_answer_only_the_line_they_were_shaped_from() {
     get(&mut isolated, "", &[]);
     insert(&mut isolated, "before", &[]);
     let big_text = "x".repeat(RECENT_GLYPHS_PER_GENERATION + 1);
-    let big = line(big_text.len());
+    let mut big = line(big_text.len());
     let hash = RecentShapes::hash(&big_text, px(14.), &[]);
-    isolated.insert(hash, &big_text, px(14.), &[], &big);
+    isolated.insert(hash, &big_text, px(14.), &[], &mut big);
     assert_eq!(big.runs[0].glyphs.len(), RECENT_GLYPHS_PER_GENERATION + 1);
     assert!(get(&mut isolated, &big_text, &[]).is_none());
     insert(&mut isolated, "after", &[]);
     assert!(get(&mut isolated, "before", &[]).is_some());
     assert!(get(&mut isolated, "after", &[]).is_some());
     let limit_text = &big_text[..RECENT_GLYPHS_PER_GENERATION];
-    let limit = line(limit_text.len());
+    let mut limit = line(limit_text.len());
     let hash = RecentShapes::hash(limit_text, px(14.), &[]);
-    isolated.insert(hash, limit_text, px(14.), &[], &limit);
+    isolated.insert(hash, limit_text, px(14.), &[], &mut limit);
     assert!(get(&mut isolated, limit_text, &[]).is_some());
+
+    // Large runs share only glyph storage; the cached layout cannot be
+    // mutated by the active layout's force-width or position edits.
+    let mut large = line(4096);
+    let large_text = "x".repeat(large.len);
+    let hash = RecentShapes::hash(&large_text, px(14.), &[]);
+    isolated.insert(hash, &large_text, px(14.), &[], &mut large);
+    let mut hit = get(&mut isolated, &large_text, &[]).unwrap();
+    assert_eq!(large.runs[0].glyphs.as_ptr(), hit.runs[0].glyphs.as_ptr());
+    hit.runs[0].glyphs.positions_mut().next().unwrap().x = px(100.);
+    assert_ne!(large.runs[0].glyphs.as_ptr(), hit.runs[0].glyphs.as_ptr());
+    assert_eq!(large.runs[0].glyphs[0].position.x, px(0.));
+    assert_eq!(
+        get(&mut isolated, &large_text, &[]).unwrap().runs[0].glyphs[0].position.x,
+        px(0.),
+    );
 
     // Part of the same test, as `fonts_changed` is felt by every cache.
     recent_shapes_keep_the_lines_used_lately();

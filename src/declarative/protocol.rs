@@ -726,7 +726,7 @@ mod tests {
             .collect();
         let installed: std::collections::BTreeSet<_> = packages
             .iter()
-            .map(|package| package.manifest.id.as_str())
+            .map(|package| package.manifest.id.as_ref())
             .collect();
         assert_eq!(installed, expected);
         let output = std::process::Command::new("python3")

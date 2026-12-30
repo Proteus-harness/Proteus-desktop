@@ -94,7 +94,7 @@ pub(super) fn approval(request: &AppApprovalRequest) -> Option<Prompt> {
 }
 
 pub(super) fn input(request: &UserInputRequest) -> Option<Prompt> {
-    if !(1..=32).contains(&request.questions.len()) || request.questions.iter().any(|q| q.is_secret)
+    if !(1..=32).contains(&request.questions.len()) || !input_raw_fits(request)
     {
         return None;
     }
@@ -121,7 +121,36 @@ pub(super) fn input(request: &UserInputRequest) -> Option<Prompt> {
             })
             .collect(),
     };
-    (crate::json_size::compact(&prompt).ok()? <= PROMPT_LIMIT).then_some(prompt)
+    crate::json_size::bounded(&prompt, PROMPT_LIMIT, "mobile input exceeds prompt limit").ok()?;
+    Some(prompt)
+}
+
+// The serialized mobile strings cannot occupy fewer bytes than their UTF-8
+// input, and each option has at least one structural byte. Check that lower
+// bound with the privacy gate before allocating the owned projection.
+#[inline]
+fn input_raw_fits(request: &UserInputRequest) -> bool {
+    let mut size = request.request_id.len()
+        .saturating_add(request.title.as_deref().unwrap_or("Вопрос").len());
+    for q in &request.questions {
+        if q.is_secret {
+            return false;
+        }
+        size = size.saturating_add(q.id.len())
+            .saturating_add(q.header.len())
+            .saturating_add(q.question.len())
+            .saturating_add(q.options.len());
+        if size > PROMPT_LIMIT {
+            return false;
+        }
+        for item in &q.options {
+            size = size.saturating_add(item.label.len()).saturating_add(item.description.len());
+            if size > PROMPT_LIMIT {
+                return false;
+            }
+        }
+    }
+    size <= PROMPT_LIMIT
 }
 
 struct View {
@@ -2600,6 +2629,24 @@ mod tests {
         };
         assert!(approval(&request(true)).is_none());
         assert!(approval(&request(false)).is_some());
+    }
+
+    #[test]
+    fn mobile_input_preserves_exact_wire_budget_without_counting_desktop_only_fields() {
+        let mut input_request = question(false);
+        input_request.questions[0].options[0].preview = Some("desktop-only".repeat(PROMPT_LIMIT));
+        let initial = input(&input_request).unwrap();
+        let base = crate::json_size::compact(&initial).unwrap();
+        input_request.questions[0].options[0].description.push_str(&"x".repeat(PROMPT_LIMIT - base));
+        let admitted = input(&input_request).unwrap();
+        assert_eq!(crate::json_size::compact(&admitted).unwrap(), PROMPT_LIMIT);
+        input_request.questions[0].options[0].description.push('x');
+        assert!(input(&input_request).is_none());
+
+        input_request.questions[0].options[0].description = "\0".repeat(PROMPT_LIMIT / 2);
+        assert!(input(&input_request).is_none());
+        input_request.questions[0].options[0].description = "🦀".repeat(PROMPT_LIMIT);
+        assert!(input(&input_request).is_none());
     }
 
     #[test]

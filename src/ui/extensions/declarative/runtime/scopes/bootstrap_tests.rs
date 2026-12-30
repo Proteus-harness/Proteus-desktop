@@ -14,8 +14,8 @@ impl Scratch {
         Self(path)
     }
 
-    fn extension(&self) -> &'static Installed {
-        Box::leak(Box::new(Installed {
+    fn extension(&self) -> Arc<Installed> {
+        Arc::new(Installed {
             dir: self.0.clone(),
             revision: 0,
             manifest: serde_json::from_value(json!({
@@ -28,7 +28,7 @@ impl Scratch {
                     "import sys\nwith open('received.jsonl', 'w') as out:\n for line in sys.stdin:\n  out.write(line)\n  out.flush()"]
             }))
             .unwrap(),
-        }))
+        })
     }
 
     fn received(&self, count: usize) -> Vec<Value> {
@@ -73,7 +73,7 @@ fn actual_scope_bootstrap_seeds_each_context_after_context_and_snapshot() {
         let first = host_a.scope();
         let second = host_b.scope();
         assert_ne!(first, second);
-        let runtime = cx.new(|cx| Runtime::new(installed, host_a.clone(), window, cx));
+        let runtime = cx.new(|cx| Runtime::new(&installed, host_a.clone(), window, cx));
         let signals = runtime.update(cx, |runtime, cx| {
             runtime.ensure_scope(host_a, window.window_handle(), cx);
             runtime.announce_scope(&first, cx);
@@ -81,7 +81,7 @@ fn actual_scope_bootstrap_seeds_each_context_after_context_and_snapshot() {
                 !runtime.scopes[&first].announced,
                 "no process received that attempt"
             );
-            let (process, signals) = Process::spawn(installed).unwrap();
+            let (process, signals) = Process::spawn(&installed).unwrap();
             runtime.process = Some(process);
             runtime.announce_scope(&first, cx);
             assert!(runtime.scopes[&first].announced);
@@ -137,7 +137,7 @@ fn late_project_metadata_starts_the_extension_and_admits_its_first_render() {
         });
         let host = Host::new(workspace.downgrade(), "navigation-fixture")
             .for_space(crate::tabs::ChatKey::Proteus("/sessions/fixture".into()));
-        let runtime = cx.new(|cx| Runtime::new(installed, host.clone(), window, cx));
+        let runtime = cx.new(|cx| Runtime::new(&installed, host.clone(), window, cx));
         let view = cx.new(|cx| {
             DeclarativeView::with_content(
                 runtime.clone(),
@@ -194,7 +194,7 @@ fn new_package_only_narrows_the_core_access_of_a_reused_route() {
     let mut restricted = (*installed).clone();
     restricted.revision += 1;
     restricted.manifest.dependencies.core = false;
-    let restricted: &'static Installed = Box::leak(Box::new(restricted));
+    let restricted: Arc<Installed> = Arc::new(restricted);
     let mut cx = ::gpui::TestAppContext::single();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -204,7 +204,7 @@ fn new_package_only_narrows_the_core_access_of_a_reused_route() {
         let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
         let host = Host::new(workspace.downgrade(), installed.id());
         let context = host.scope();
-        let runtime = cx.new(|cx| Runtime::new(installed, host.clone(), window, cx));
+        let runtime = cx.new(|cx| Runtime::new(&installed, host.clone(), window, cx));
         runtime.update(cx, |runtime, cx| {
             runtime.ensure_scope(host.clone(), window.window_handle(), cx);
             let active = runtime.scopes.get_mut(&context).unwrap();
@@ -212,18 +212,18 @@ fn new_package_only_narrows_the_core_access_of_a_reused_route() {
             assert!(active._session_events.is_some());
             active.session = Some("/sessions/fixture".into());
 
-            runtime.bind_package(restricted);
+            runtime.bind_package(&restricted);
             assert!(runtime.host.runtime_scope().content_only);
             let active = &runtime.scopes[&context];
             assert!(active.host.runtime_scope().content_only);
             assert!(active._session_events.is_none());
             assert!(active.session.is_none());
 
-            runtime.bind_package(installed);
+            runtime.bind_package(&installed);
             assert!(runtime.host.runtime_scope().content_only);
             assert!(runtime.scopes[&context].host.runtime_scope().content_only);
         });
-        let fresh = cx.new(|cx| Runtime::new(restricted, host, window, cx));
+        let fresh = cx.new(|cx| Runtime::new(&restricted, host, window, cx));
         assert!(fresh.read(cx).host.runtime_scope().content_only);
     });
 }

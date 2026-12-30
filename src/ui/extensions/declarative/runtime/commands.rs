@@ -185,6 +185,7 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     #[::core::prelude::v1::test]
     fn queued_and_inflight_settings_follow_the_attached_view_during_rehost() {
         use super::{Host, Runtime, SessionSetting};
@@ -202,14 +203,14 @@ mod tests {
             let source = cx.new(|cx| Workspace::test_empty(window, cx));
             let destination = cx.new(|cx| Workspace::test_empty(window, cx));
             let host = Host::new(source.downgrade(), "fixture");
-            let installed = Box::leak(Box::new(manifest::Installed {
+            let installed = Arc::new(manifest::Installed {
                 dir: "/synthetic".into(),
                 manifest: manifest::parse(&serde_json::json!({
                     "protocol":1,"id":"fixture","title":"Fixture","command":["unused"],"surfaces":{"page":{}}
                 }).to_string()).unwrap(),
                 revision: 1,
-            }));
-            let runtime = cx.new(|cx| Runtime::new(installed, host.clone(), window, cx));
+            });
+            let runtime = cx.new(|cx| Runtime::new(&installed, host.clone(), window, cx));
             runtime.update(cx, |runtime, _| runtime.retire_package()); // No worker process.
             let views = [0, 1].map(|_| cx.new(|cx| {
                 DeclarativeView::new(runtime.clone(), host.clone(), SurfaceKind::Page, None, window, cx)
@@ -291,9 +292,9 @@ mod tests {
             let manifest = crate::declarative::manifest::parse(&serde_json::json!({
                 "protocol":1,"id":"fixture","title":"Fixture","command":["unused"],"surfaces":{"page":{}}
             }).to_string()).unwrap();
-            let installed = Box::leak(Box::new(crate::declarative::manifest::Installed { dir:"/synthetic".into(), manifest, revision:1 }));
+            let installed = Arc::new(crate::declarative::manifest::Installed { dir:"/synthetic".into(), manifest, revision:1 });
             let host = crate::ui::extensions::host::Host::new(gpui_kit::WeakEntity::new_invalid(), "fixture");
-            let runtime = cx.new(|cx| super::Runtime::new(installed, host, window, cx));
+            let runtime = cx.new(|cx| super::Runtime::new(&installed, host, window, cx));
             runtime.update(cx, |runtime, cx| {
                 runtime.setting_running = true; // An HTTP completion is deliberately withheld.
                 for index in 0..1000 {

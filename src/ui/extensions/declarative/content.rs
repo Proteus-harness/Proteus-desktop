@@ -24,64 +24,78 @@ use crate::ui::kit::Hint as _;
 
 use crate::declarative::manifest::{ContentSurface, Installed};
 
-fn contributors(
-    ordered: impl IntoIterator<Item = &'static Installed>,
+fn contributors<'a>(
+    ordered: impl IntoIterator<Item = &'a Installed>,
     mut enabled: impl FnMut(&str) -> bool,
-) -> impl Iterator<Item = (&'static str, &'static ContentSurface)> {
+) -> impl Iterator<Item = (&'a Arc<str>, &'a ContentSurface)> {
     ordered.into_iter().filter_map(move |extension| {
-        let id = extension.id();
+        let id = &extension.manifest.id;
         enabled(id).then_some((id, extension.manifest.surfaces.content.as_ref()?))
     })
 }
 
 /// Enabled contributors in the user's extension order; the first claimant
 /// wins a duplicate language registration deterministically.
-fn language_entries(
-    contributors: impl Iterator<Item = (&'static str, &'static ContentSurface)>,
-) -> impl Iterator<Item = (&'static str, &'static str)> {
+fn language_entries<'a>(
+    contributors: impl Iterator<Item = (&'a Arc<str>, &'a ContentSurface)>,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
     contributors.flat_map(|(id, content)| {
-        content
-            .languages
-            .iter()
-            .map(move |language| (language.as_str(), id))
+        content.languages.iter().map(move |language| (language.as_ref(), id.as_ref()))
     })
 }
 
-fn active_contributors(
-    cx: &App,
-) -> impl Iterator<Item = (&'static str, &'static ContentSurface)> + '_ {
-    contributors(crate::ui::extensions::ordered(cx), |id| {
-        crate::ui::extensions::is_enabled(id, cx)
+fn owned_language_entries<'a>(
+    contributors: impl Iterator<Item = (&'a Arc<str>, &'a ContentSurface)>,
+) -> impl Iterator<Item = LanguageBinding> {
+    contributors.flat_map(|(id, content)| {
+        content.languages.iter().map(move |language| (SharedString::from(language), SharedString::from(id)))
     })
 }
 
-pub(in crate::ui) type LanguageBinding = (&'static str, &'static str);
+fn active_contributors(cx: &App) -> Vec<Arc<Installed>> {
+    let mut ordered = crate::ui::extensions::ordered(cx);
+    ordered.retain(|entry| {
+        crate::ui::extensions::is_enabled(entry.id(), cx)
+            && entry.manifest.surfaces.content.is_some()
+    });
+    ordered
+}
+
+fn content_entries(
+    entries: &[Arc<Installed>],
+) -> impl Iterator<Item = (&Arc<str>, &ContentSurface)> {
+    entries.iter().filter_map(|entry| {
+        Some((&entry.manifest.id, entry.manifest.surfaces.content.as_ref()?))
+    })
+}
+
+pub(in crate::ui) type LanguageBinding = (SharedString, SharedString);
 
 pub(in crate::ui) fn languages(cx: &App) -> Vec<LanguageBinding> {
-    language_entries(active_contributors(cx)).collect()
+    owned_language_entries(content_entries(&active_contributors(cx))).collect()
 }
 
 fn first_document_renderer<'a>(
     kind: &str,
-    contributors: impl Iterator<Item = (&'static str, &'a ContentSurface)>,
-) -> Option<&'static str> {
+    contributors: impl Iterator<Item = (&'a Arc<str>, &'a ContentSurface)>,
+) -> Option<SharedString> {
     let mut fallback = None;
     for (id, content) in contributors {
         if content.formats.iter().any(|format| format == kind) {
-            return Some(id);
+            return Some(SharedString::from(id));
         }
-        if fallback.is_none() && content.languages.iter().any(|language| language == kind) {
+        if fallback.is_none() && content.languages.iter().any(|language| language.as_ref() == kind) {
             fallback = Some(id);
         }
     }
-    fallback
+    fallback.map(SharedString::from)
 }
 
 /// One accepted tree selects every nested renderer and its language context
 /// from the same enabled, ordered packages. Plain text never opens the catalog.
 #[derive(Default)]
 pub(super) struct Routes {
-    contributors: OnceCell<Vec<(&'static str, &'static ContentSurface)>>,
+    contributors: OnceCell<Vec<Arc<Installed>>>,
     languages: OnceCell<Vec<LanguageBinding>>,
     blocks: OnceCell<Arc<serde_json::Value>>,
     inlines: OnceCell<Arc<serde_json::Value>>,
@@ -97,28 +111,25 @@ pub(super) enum Placement {
 // A readiness fixture can declare its inert renderer in its own App without
 // modifying the process-wide installation catalog used by other tests.
 #[cfg(test)]
-struct TestContributors(Vec<(&'static str, &'static ContentSurface)>);
+struct TestContributors(Vec<Arc<Installed>>);
 
 #[cfg(test)]
 impl Global for TestContributors {}
 
 impl Routes {
-    fn entries(&self, cx: &App) -> impl Iterator<Item = (&'static str, &'static ContentSurface)> {
-        self.contributors
-            .get_or_init(|| {
-                #[cfg(test)]
-                if let Some(fixture) = cx.try_global::<TestContributors>() {
-                    return fixture.0.clone();
-                }
-                active_contributors(cx).collect()
-            })
-            .iter()
-            .copied()
+    fn entries<'a>(&'a self, cx: &App) -> impl Iterator<Item = (&'a Arc<str>, &'a ContentSurface)> {
+        content_entries(self.contributors.get_or_init(|| {
+            #[cfg(test)]
+            if let Some(fixture) = cx.try_global::<TestContributors>() {
+                return fixture.0.clone();
+            }
+            active_contributors(cx)
+        }))
     }
 
     fn bindings(&self, cx: &App) -> &[LanguageBinding] {
         self.languages
-            .get_or_init(|| language_entries(self.entries(cx)).collect())
+            .get_or_init(|| owned_language_entries(self.entries(cx)).collect())
     }
 
     pub(super) fn renderer(
@@ -126,15 +137,15 @@ impl Routes {
         language: &str,
         placement: Placement,
         cx: &App,
-    ) -> Option<&'static str> {
+    ) -> Option<SharedString> {
         if matches!(placement, Placement::Document) {
             // Even a late format outranks every language in a document.
             return first_document_renderer(language, self.entries(cx));
         }
         self.bindings(cx)
             .iter()
-            .find(|(name, _)| *name == language)
-            .map(|(_, id)| *id)
+            .find(|(name, _)| name.as_ref() == language)
+            .map(|(_, id)| id.clone())
     }
 
     pub(super) fn context(
@@ -168,27 +179,27 @@ impl Routes {
 pub(in crate::ui) fn body_routes<const N: usize>(
     formats: [&str; N],
     cx: &App,
-) -> ([Option<&'static str>; N], Vec<LanguageBinding>) {
-    select_body_routes(formats, active_contributors(cx))
+) -> ([Option<SharedString>; N], Vec<LanguageBinding>) {
+    select_body_routes(formats, content_entries(&active_contributors(cx)))
 }
 
-fn select_body_routes<const N: usize>(
+fn select_body_routes<'a, const N: usize>(
     formats: [&str; N],
-    contributors: impl Iterator<Item = (&'static str, &'static ContentSurface)>,
-) -> ([Option<&'static str>; N], Vec<LanguageBinding>) {
-    let mut renderers = [None; N];
+    contributors: impl Iterator<Item = (&'a Arc<str>, &'a ContentSurface)>,
+) -> ([Option<SharedString>; N], Vec<LanguageBinding>) {
+    let mut renderers = std::array::from_fn(|_| None);
     let mut languages = Vec::new();
     for (id, content) in contributors {
         for (format, renderer) in formats.iter().zip(&mut renderers) {
             if renderer.is_none() && content.formats.iter().any(|claimed| claimed == *format) {
-                *renderer = Some(id);
+                *renderer = Some(SharedString::from(id));
             }
         }
         languages.extend(
             content
                 .languages
                 .iter()
-                .map(|language| (language.as_str(), id)),
+                .map(|language| (SharedString::from(language), SharedString::from(id))),
         );
     }
     (renderers, languages)
@@ -223,7 +234,7 @@ fn populate_context<'a>(value: &'a serde_json::Value, cx: &App) -> Cow<'a, serde
     // temporary language table for each streamed chunk.
     let ordered = crate::ui::extensions::ordered(cx);
     project_context(value, || {
-        language_entries(contributors(ordered.iter().copied(), |id| {
+        language_entries(contributors(ordered.iter().map(Arc::as_ref), |id| {
             crate::ui::extensions::is_enabled(id, cx)
         }))
     })
@@ -239,9 +250,9 @@ pub(super) fn inline_context(languages: &[LanguageBinding]) -> Arc<serde_json::V
 /// same. Source equality is checked before a new payload needs to own it.
 fn context_with_languages<'a>(
     value: &'a serde_json::Value,
-    languages: &[(&str, &str)],
+    languages: &[(impl AsRef<str>, impl AsRef<str>)],
 ) -> Cow<'a, serde_json::Value> {
-    project_context(value, || languages.iter().copied())
+    project_context(value, || languages.iter().map(|(language, id)| (language.as_ref(), id.as_ref())))
 }
 
 fn matching_names<'route>(
@@ -454,7 +465,7 @@ struct PendingBodySource {
 pub(in crate::ui) struct ContentView {
     rendered: Entity<DeclarativeView>,
     content: Arc<Content>,
-    extension: &'static str,
+    extension: SharedString,
     lifetime: crate::ui::extensions::host::Lifetime,
     show_source: bool,
     body: bool,
@@ -500,7 +511,7 @@ impl ContentView {
         cx: &mut Context<Self>,
     ) -> Self {
         let content = Arc::new(content);
-        let extension = host.extension();
+        let extension = host.extension_key();
         let lifetime = host.runtime_scope().lifetime;
         let layout_ready = crate::ui::layout_readiness::Token::default();
         let rendered = cx.new(|cx| {
@@ -534,7 +545,7 @@ impl ContentView {
     }
 
     pub(super) fn matches_renderer(&self, language: &str, renderer: Option<&str>) -> bool {
-        renderer == Some(self.extension) && self.content.language == language
+        renderer == Some(self.extension.as_ref()) && self.content.language == language
     }
 
     pub(super) fn set_layout_parent(&self, parent: Option<&crate::ui::layout_readiness::Token>) {
@@ -639,7 +650,7 @@ impl ContentView {
     ) -> Option<gpui_kit::base::text::InlineElement> {
         let enabled = self
             .lifetime
-            .allowed(crate::ui::extensions::is_enabled(self.extension, cx));
+            .allowed(crate::ui::extensions::is_enabled(self.extension.as_ref(), cx));
         self.layout_ready
             .set_ready(!enabled || !self.rendered.read(cx).layout_pending(cx));
         crate::ui::layout_readiness::track(&self.layout_ready);
@@ -708,7 +719,7 @@ impl ContentView {
                 && !self.show_source
                 && self
                     .lifetime
-                    .allowed(crate::ui::extensions::is_enabled(self.extension, cx))
+                    .allowed(crate::ui::extensions::is_enabled(self.extension.as_ref(), cx))
                 && view.ready(cx);
             let append = view.set_content(content, markdown_body, cx);
             if formatted && append {
@@ -769,7 +780,7 @@ impl Render for ContentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self
             .lifetime
-            .allowed(crate::ui::extensions::is_enabled(self.extension, cx));
+            .allowed(crate::ui::extensions::is_enabled(self.extension.as_ref(), cx));
         if enabled && !self.show_source {
             self.rendered
                 .update(cx, |view, cx| view.prepare(window, cx));

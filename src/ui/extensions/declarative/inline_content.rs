@@ -74,7 +74,7 @@ impl Slots {
                 && slot
                     .view
                     .read_observed(cx)
-                    .matches_renderer(&specification.language, renderer)
+                    .matches_renderer(&specification.language, renderer.as_deref())
             {
                 slot.view.update(cx, |view, cx| {
                     view.set_layout_parent(parent);

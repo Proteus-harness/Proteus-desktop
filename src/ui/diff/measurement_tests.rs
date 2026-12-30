@@ -421,3 +421,137 @@ fn retained_file_disclosure_follows_its_path_not_the_old_visible_index() {
         assert!(view.folded.is_empty());
     });
 }
+
+/// A changed middle cannot shrink a maximum still witnessed by an unchanged
+/// prefix/suffix row. Compare the real background shaper against a fresh
+/// full foreground measurement, including tab and newline marker handling.
+#[::core::prelude::v1::test]
+fn a_single_file_document_measures_only_changed_rows_with_a_surviving_width_witness() {
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::init(cx);
+        prefs::init_in_memory(cx);
+    });
+    let cx = app.add_empty_window();
+    cx.update(|window, cx| prefs::initialize_visual_window(window, cx));
+    let patch = |rows: &[String], no_newline: bool| {
+        let mut raw = format!(
+            "diff --git a/demo.rs b/demo.rs\n--- /dev/null\n+++ b/demo.rs\n@@ -0,0 +1,{} @@\n",
+            rows.len()
+        );
+        for row in rows {
+            raw.push('+');
+            raw.push_str(row);
+            raw.push('\n');
+        }
+        if no_newline {
+            raw.push_str("\\ No newline at end of file\n");
+        }
+        Arc::new(raw)
+    };
+    let mut rows: Vec<_> = (0..1024).map(|i| format!("sample line {i:04}")).collect();
+    // Ensure the widest row has no comparable-width competitors.
+    rows[900] = "w".repeat(300);
+    let font = Font::default();
+    let size = px(12.);
+    let view = cx.update(|window, cx| {
+        cx.new(|cx| {
+            let mut view = DiffView::new(patch(&rows, false), Vec::new(), cx);
+            assert!(!view.measure_widths(font.clone(), size, window, cx));
+            view
+        })
+    });
+    let settle = |cx: &mut ::gpui::VisualTestContext, size: Pixels| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let expected = view.files[0]
+                    .lines
+                    .iter()
+                    .map(|line| {
+                        let mut text = syntax::expand_tabs(&line.text);
+                        if line.no_newline {
+                            text.to_mut().push_str("  Нет перевода строки");
+                        }
+                        let text: SharedString = text.into();
+                        let run = TextRun {
+                            len: text.len(),
+                            font: font.clone(),
+                            color: cx.theme().foreground.into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        window
+                            .text_system()
+                            .shape_line(text, size, &[run], None)
+                            .width()
+                    })
+                    .fold(px(0.), |a, b| a.max(b));
+                assert_eq!(view.measured.get(0), expected);
+                assert!(!view.measure_widths(font.clone(), size, window, cx));
+            });
+        });
+    };
+    settle(cx, size);
+    rows[512] = "новая\tстрока".into();
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_document_patch(&patch(&rows, false), &[], cx);
+            assert_eq!(view.measured.partial_rows(), Some(512..513));
+            assert!(!view.measure_widths(font.clone(), size, window, cx));
+        });
+    });
+    settle(cx, size);
+
+    // An insertion shifts the winning suffix row. The inserted row may grow
+    // the width and becomes the next witness.
+    rows.insert(10, "w".repeat(600));
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_document_patch(&patch(&rows, false), &[], cx);
+            assert_eq!(view.measured.partial_rows(), Some(10..11));
+            assert!(!view.measure_widths(font.clone(), size, window, cx));
+        });
+    });
+    settle(cx, size);
+
+    // The winning row disappears: complete remeasurement is required.
+    rows.remove(10);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_document_patch(&patch(&rows, false), &[], cx);
+            assert_eq!(view.measured.partial_rows(), None);
+            assert!(!view.measure_widths(font.clone(), size, window, cx));
+        });
+    });
+    settle(cx, size);
+
+    // A changed no-newline marker belongs to the changed middle even when
+    // the final displayed source text is otherwise byte-identical.
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_document_patch(&patch(&rows, true), &[], cx);
+            assert_eq!(view.measured.partial_rows(), Some(1023..1024));
+            assert!(!view.measure_widths(font.clone(), size, window, cx));
+            // A second edit arrives before the partial task finishes.
+            rows[100] = "changed during measurement".into();
+            view.set_document_patch(&patch(&rows, true), &[], cx);
+            assert_eq!(view.measured.partial_rows(), None);
+            assert!(!view.measure_widths(font.clone(), size, window, cx));
+        });
+    });
+    settle(cx, size);
+
+    rows[20] = "changed during font update".into();
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_document_patch(&patch(&rows, true), &[], cx);
+            assert_eq!(view.measured.partial_rows(), Some(20..21));
+            assert!(!view.measure_widths(font.clone(), px(14.), window, cx));
+            assert_eq!(view.measured.partial_rows(), None);
+        });
+    });
+    settle(cx, px(14.));
+}

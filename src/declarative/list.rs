@@ -6,6 +6,7 @@ use super::control::MenuItem;
 use super::icons::known_icon;
 use anyhow::Result;
 use serde::Deserialize;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -40,7 +41,7 @@ pub struct Row {
     pub menu: Vec<MenuItem>,
 }
 
-pub fn check(rows: &[Row]) -> Result<()> {
+pub fn check(rows: &[Arc<Row>]) -> Result<()> {
     for row in rows {
         known_icon(row.mark.as_deref())?;
         super::control::check_items(&row.menu)?;

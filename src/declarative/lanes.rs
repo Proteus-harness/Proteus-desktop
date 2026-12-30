@@ -5,6 +5,7 @@ use super::control::MenuItem;
 use super::tone::Tone;
 use anyhow::{Result, bail};
 use serde::Deserialize;
+use std::sync::Arc;
 
 /// Lanes a row may use.
 pub const LANES: usize = 64;
@@ -93,7 +94,7 @@ impl Row {
     }
 }
 
-pub fn check(columns: &[Column], rows: &[Row]) -> Result<()> {
+pub fn check(columns: &[Column], rows: &[Arc<Row>]) -> Result<()> {
     if columns.is_empty()
         || columns
             .iter()

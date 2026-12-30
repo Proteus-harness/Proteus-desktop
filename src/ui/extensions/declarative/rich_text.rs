@@ -198,7 +198,7 @@ impl DeclarativeView {
         let renderer = routes.renderer(language, placement, cx);
         let retained = self.fields.contents.get(id);
         if let Some(Content::Rendered { view, .. }) = retained
-            && view.read_observed(cx).matches_renderer(language, renderer)
+            && view.read_observed(cx).matches_renderer(language, renderer.as_deref())
         {
             view.update(cx, |view, cx| {
                 view.set_layout_parent(layout_parent);

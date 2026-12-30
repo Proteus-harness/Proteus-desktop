@@ -22,23 +22,23 @@ const ZONE_ALONG: Pixels = px(3.);
 const ZONE_ACROSS: Pixels = px(2.);
 
 /// Where the dragged icon would land.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 enum Target {
     /// Away from every row the icon holds its own place.
     #[default]
     Home,
-    At(BadgePlace, Option<&'static str>),
+    At(BadgePlace, Option<SharedString>),
 }
 
 #[derive(Default)]
 struct Arrange {
-    dragging: Option<&'static str>,
+    dragging: Option<SharedString>,
     /// Bumped whenever a drag starts or ends, so the rows are drawn afresh
     /// instead of gliding between the dragged and the settled layout.
     generation: u64,
     target: Target,
     /// Last drawn bounds of every icon, for hit testing and the gap width.
-    bounds: HashMap<&'static str, Bounds<Pixels>>,
+    bounds: HashMap<SharedString, Bounds<Pixels>>,
 }
 
 /// Window-local strip state. Callbacks of that window share the same handle;
@@ -55,7 +55,7 @@ impl BadgeArrangement {
 /// How one row is drawn this frame.
 pub(super) struct Frame {
     /// The icon being dragged, if any icon is and it fits this row.
-    pub dragging: Option<&'static str>,
+    pub dragging: Option<SharedString>,
     /// Gap among the other icons of this row that stays open.
     pub open_gap: Option<usize>,
     /// The dragged icon would land in this row.
@@ -68,7 +68,7 @@ pub(super) struct Frame {
 pub(super) fn frame(
     arrangement: &BadgeArrangement,
     place: BadgePlace,
-    ids: &[&'static str],
+    ids: &[SharedString],
     cx: &App,
 ) -> Frame {
     let dragging = drag::current(cx)
@@ -76,30 +76,30 @@ pub(super) fn frame(
         .and_then(extensions::badge_id);
     arrangement.update(|state| {
         if state.dragging != dragging {
-            state.dragging = dragging;
+            state.dragging = dragging.clone();
             state.generation += 1;
             state.target = Target::Home;
         }
-        let dragging = dragging.filter(|id| fits(place, id));
-        let open_gap = match state.target {
+        let dragging = dragging.filter(|id| fits(place, id.as_ref()));
+        let open_gap = match state.target.clone() {
             Target::At(at, before) if at == place => {
-                let mut siblings = ids.iter().copied().filter(|id| Some(*id) != dragging);
+                let mut siblings = ids.iter().filter(|id| Some(*id) != dragging.as_ref());
                 match before {
                     None => Some(siblings.count()),
                     Some(before) => {
-                        let index = siblings.position(|id| id == before);
+                        let index = siblings.position(|id| id == &before);
                         index.or_else(|| {
                             state.target = Target::Home;
-                            dragging.and_then(|id| ids.iter().position(|known| *known == id))
+                            dragging.as_ref().and_then(|id| ids.iter().position(|known| known == id))
                         })
                     }
                 }
             }
             Target::At(..) => None,
-            Target::Home => dragging.and_then(|id| ids.iter().position(|known| *known == id)),
+            Target::Home => dragging.as_ref().and_then(|id| ids.iter().position(|known| known == id)),
         };
-        let hovered = matches!(state.target, Target::At(at, _) if at == place);
-        let gap_length = dragging.and_then(|id| state.bounds.get(id)).map_or(
+        let hovered = matches!(&state.target, Target::At(at, _) if *at == place);
+        let gap_length = dragging.as_ref().and_then(|id| state.bounds.get(id)).map_or(
             px(28. * prefs::scale(cx)),
             |bounds| {
                 if place.is_rail() {
@@ -120,7 +120,7 @@ pub(super) fn frame(
 }
 
 fn fits(place: BadgePlace, id: &str) -> bool {
-    extensions::find(id).is_some_and(|manifest| extensions::fits(place, manifest))
+    extensions::find(id).is_some_and(|manifest| extensions::fits(place, &manifest))
 }
 
 /// How far past a row, sideways and up or down, the pointer still counts as
@@ -142,15 +142,15 @@ pub(super) fn zone(place: BadgePlace) -> (Pixels, Pixels) {
     }
 }
 
-pub(super) fn record(arrangement: &BadgeArrangement, id: &'static str, bounds: Bounds<Pixels>) {
+pub(super) fn record(arrangement: &BadgeArrangement, id: SharedString, bounds: Bounds<Pixels>) {
     arrangement.0.borrow_mut().bounds.insert(id, bounds);
 }
 
 impl Arrange {
-    fn insertion_index(
+    fn insertion_index<'a>(
         &self,
         place: BadgePlace,
-        others: impl Iterator<Item = &'static str>,
+        others: impl Iterator<Item = &'a str>,
         position: Point<Pixels>,
     ) -> usize {
         let along = |point: Point<Pixels>| if place.is_rail() { point.y } else { point.x };
@@ -170,9 +170,9 @@ impl Arrange {
 pub(super) fn hover(
     arrangement: &BadgeArrangement,
     place: BadgePlace,
-    ids: &[&'static str],
+    ids: &[SharedString],
     generation: u64,
-    dragged: &'static str,
+    dragged: &str,
     row: Bounds<Pixels>,
     position: Point<Pixels>,
     window: &mut Window,
@@ -185,17 +185,17 @@ pub(super) fn hover(
         left: x,
     });
     arrangement.update(|state| {
-        if state.generation != generation || state.dragging != Some(dragged) {
+        if state.generation != generation || state.dragging.as_deref() != Some(dragged) {
             return;
         }
         let welcome = fits(place, dragged);
         let next = if welcome && reach.contains(&position) {
-            let mut others = ids.iter().copied().filter(|id| *id != dragged);
-            let index = state.insertion_index(place, others.clone(), position);
-            Target::At(place, others.nth(index))
+            let mut others = ids.iter().filter(|id| id.as_ref() != dragged);
+            let index = state.insertion_index(place, others.clone().map(|id| id.as_ref()), position);
+            Target::At(place, others.nth(index).cloned())
         } else {
-            match state.target {
-                Target::At(at, _) if at == place => Target::Home,
+            match &state.target {
+                Target::At(at, _) if *at == place => Target::Home,
                 _ => return,
             }
         };
@@ -212,13 +212,13 @@ pub(super) fn drop_before(
     place: BadgePlace,
     generation: u64,
     dragged: &str,
-) -> Option<Option<&'static str>> {
+) -> Option<Option<SharedString>> {
     let state = arrangement.0.borrow();
-    match state.target {
+    match &state.target {
         Target::At(at, before)
-            if at == place && state.generation == generation && state.dragging == Some(dragged) =>
+            if *at == place && state.generation == generation && state.dragging.as_deref() == Some(dragged) =>
         {
-            Some(before)
+            Some(before.clone())
         }
         _ => None,
     }
@@ -233,11 +233,11 @@ mod tests {
         let owner = BadgeArrangement::default();
         let place = BadgePlace::HeaderStart;
         owner.update(|state| {
-            state.dragging = Some("a");
+            state.dragging = Some("a".into());
             state.generation = 2;
-            state.target = Target::At(place, Some("c"));
+            state.target = Target::At(place, Some("c".into()));
         });
-        assert_eq!(drop_before(&owner, place, 2, "a"), Some(Some("c")));
+        assert_eq!(drop_before(&owner, place, 2, "a"), Some(Some("c".into())));
         assert_eq!(drop_before(&owner, place, 1, "a"), None);
         assert_eq!(drop_before(&owner, place, 2, "b"), None);
         assert_eq!(drop_before(&owner, BadgePlace::HeaderEnd, 2, "a"), None);
@@ -253,12 +253,12 @@ mod tests {
         for (owner, left) in [(&a_strip, 20.), (&b, 200.)] {
             record(
                 owner,
-                "b",
+                "b".into(),
                 Bounds::new(point(px(left), px(0.)), size(px(20.), px(20.))),
             );
             record(
                 owner,
-                "c",
+                "c".into(),
                 Bounds::new(point(px(left + 40.), px(0.)), size(px(20.), px(20.))),
             );
         }

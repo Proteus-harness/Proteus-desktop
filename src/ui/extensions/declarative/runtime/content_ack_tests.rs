@@ -55,10 +55,10 @@ fn incoming(value: Value) -> Signal {
 #[::core::prelude::v1::test]
 fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render() {
     let scratch = Scratch::new();
-    let installed = Box::leak(Box::new(Installed { dir: scratch.0.clone(), revision: 0,
+    let installed = Arc::new(Installed { dir: scratch.0.clone(), revision: 0,
         manifest: serde_json::from_value(json!({"protocol":PROTOCOL, "id":"render-ack-fixture",
             "title":"Render acknowledgement fixture", "surfaces":{"content":{"languages":["markdown"]}},
-            "command":["python3", "-u", "-c", "import sys\nwith open('received.jsonl', 'w') as out:\n for line in sys.stdin:\n  out.write(line)\n  out.flush()"]})).unwrap() }));
+            "command":["python3", "-u", "-c", "import sys\nwith open('received.jsonl', 'w') as out:\n for line in sys.stdin:\n  out.write(line)\n  out.flush()"]})).unwrap() });
     let mut cx = ::gpui::TestAppContext::single();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -68,9 +68,9 @@ fn actual_runtime_waits_for_barrier_and_only_exact_done_admits_the_next_render()
     let (runtime, signals, _workspace) = window.update(|window, cx| {
         let workspace = cx.new(|cx| crate::ui::Workspace::test_empty(window, cx));
         let host = Host::new(workspace.downgrade(), "render-ack-fixture");
-        let runtime = cx.new(|cx| Runtime::new(installed, host.clone(), window, cx));
+        let runtime = cx.new(|cx| Runtime::new(&installed, host.clone(), window, cx));
         let signals = runtime.update(cx, |runtime, cx| {
-            let (process, signals) = Process::spawn(installed).unwrap();
+            let (process, signals) = Process::spawn(&installed).unwrap();
             runtime.process = Some(process);
             runtime.views.insert(
                 "content:one".into(),
@@ -271,7 +271,7 @@ with open('received.jsonl', 'w') as out:
             while not os.path.exists('resume'):
                 time.sleep(0.002)
 "#;
-    let installed: &'static Installed = Box::leak(Box::new(Installed {
+    let installed: Arc<Installed> = Arc::new(Installed {
         dir: scratch.0.clone(),
         revision: 0,
         manifest: serde_json::from_value(json!({
@@ -280,7 +280,7 @@ with open('received.jsonl', 'w') as out:
             "command": ["python3", "-u", "-c", script]
         }))
         .unwrap(),
-    }));
+    });
     let mut cx = ::gpui::TestAppContext::single();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -290,8 +290,8 @@ with open('received.jsonl', 'w') as out:
     let (runtime, _workspace, _signals, handle) = window.update(|window, cx| {
         let workspace = cx.new(|cx| crate::ui::Workspace::test_empty(window, cx));
         let host = Host::new(workspace.downgrade(), installed.id());
-        let runtime = cx.new(|cx| Runtime::new(installed, host, window, cx));
-        let (process, signals) = Process::spawn(installed).unwrap();
+        let runtime = cx.new(|cx| Runtime::new(&installed, host, window, cx));
+        let (process, signals) = Process::spawn(&installed).unwrap();
         runtime.update(cx, |runtime, _| runtime.process = Some(process));
         (runtime, workspace, signals, window.window_handle())
     });
@@ -384,7 +384,7 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
     let fixture = |name: &str, revision: u64, features: &[&str]| {
         let dir = scratch.0.join(name);
         std::fs::create_dir(&dir).unwrap();
-        let installed: &'static Installed = Box::leak(Box::new(Installed {
+        let installed: Arc<Installed> = Arc::new(Installed {
             dir: dir.clone(),
             revision,
             manifest: serde_json::from_value(json!({
@@ -394,7 +394,7 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
                     "import sys\nwith open('received.jsonl', 'w') as out:\n for line in sys.stdin:\n  out.write(line)\n  out.flush()"]
             }))
             .unwrap(),
-        }));
+        });
         (installed, Scratch(dir))
     };
     let (legacy, legacy_log) = fixture("legacy", 1, &[]);
@@ -409,7 +409,7 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
     let (runtime, _workspace) = window.update(|window, cx| {
         let workspace = cx.new(|cx| crate::ui::Workspace::test_empty(window, cx));
         let host = Host::new(workspace.downgrade(), legacy.id());
-        let runtime = cx.new(|cx| Runtime::new(legacy, host.clone(), window, cx));
+        let runtime = cx.new(|cx| Runtime::new(&legacy, host.clone(), window, cx));
         runtime.update(cx, |runtime, _| {
             for (id, surface) in [
                 ("panel", SurfaceKind::Panel),
@@ -437,7 +437,7 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
         (runtime, workspace)
     });
     let legacy_signals = runtime.update(&mut cx, |runtime, cx| {
-        let (process, signals) = Process::spawn(legacy).unwrap();
+        let (process, signals) = Process::spawn(&legacy).unwrap();
         runtime.process = Some(process);
         runtime.set_panel_hidden("panel", true, cx);
         runtime.set_panel_hidden("document", true, cx);
@@ -449,8 +449,8 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
     let opt_in_signals = runtime.update(&mut cx, |runtime, cx| {
         // Model the manifest/process replacement from reload, keeping both views.
         runtime.stop(Reset::Restart, cx);
-        runtime.bind_package(opt_in);
-        let (process, signals) = Process::spawn(opt_in).unwrap();
+        runtime.bind_package(&opt_in);
+        let (process, signals) = Process::spawn(&opt_in).unwrap();
         runtime.process = Some(process);
         runtime.render("panel", cx);
         runtime.render("document", cx);
@@ -466,8 +466,8 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
 
     let downgraded_signals = runtime.update(&mut cx, |runtime, cx| {
         runtime.stop(Reset::Restart, cx);
-        runtime.bind_package(downgraded);
-        let (process, signals) = Process::spawn(downgraded).unwrap();
+        runtime.bind_package(&downgraded);
+        let (process, signals) = Process::spawn(&downgraded).unwrap();
         runtime.process = Some(process);
         runtime.render("panel", cx);
         signals
@@ -478,10 +478,10 @@ fn panel_visibility_survives_package_replacement_but_is_opt_in_on_wire() {
 
 #[::core::prelude::v1::test]
 fn published_package_keeps_old_surfaces_and_dispatches_new_surfaces_separately() {
-    use super::super::{refresh_runtimes, rehost_runtime, runtime_for, runtime_of};
+    use super::super::{refresh_runtimes, rehost_runtime, retain_runtime_process, runtime_for, runtime_of};
 
     let scratch = Scratch::new();
-    let a: &'static Installed = Box::leak(Box::new(Installed {
+    let a: Arc<Installed> = Arc::new(Installed {
         dir: scratch.0.clone(),
         revision: 1,
         manifest: serde_json::from_value(json!({
@@ -491,23 +491,25 @@ fn published_package_keeps_old_surfaces_and_dispatches_new_surfaces_separately()
                 "import sys\nwith open('received.jsonl', 'w') as out:\n for line in sys.stdin:\n  out.write(line)\n  out.flush()"]
         }))
         .unwrap(),
-    }));
-    let mut successor = a.clone();
+    });
+    let mut successor = (*a).clone();
     successor.revision = 2;
     successor.manifest.title = "Version B".into();
-    let b: &'static Installed = Box::leak(Box::new(successor));
+    let b: Arc<Installed> = Arc::new(successor);
+    let previous = Arc::downgrade(&a);
     let mut cx = ::gpui::TestAppContext::single();
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::ui::prefs::init_in_memory(cx);
     });
     let window = cx.add_empty_window();
-    let (_workspace, host, old, signals) = window.update(|window, cx| {
+    let (workspace, host, old, signals) = window.update(|window, cx| {
         let workspace = cx.new(|cx| crate::ui::Workspace::test_empty(window, cx));
         let host = Host::new(workspace.downgrade(), a.id());
-        let old = runtime_for(&host, a, window, cx);
+        let old = runtime_for(&host, &a, window, cx);
+        retain_runtime_process(&old, &host, cx);
         let signals = old.update(cx, |runtime, _| {
-            let (process, signals) = Process::spawn(a).unwrap();
+            let (process, signals) = Process::spawn(&a).unwrap();
             runtime.process = Some(process);
             runtime.views.insert(
                 "old-panel".into(),
@@ -532,21 +534,34 @@ fn published_package_keeps_old_surfaces_and_dispatches_new_surfaces_separately()
     });
 
     window.update(|window, cx| {
-        refresh_runtimes(|id| (id == b.id()).then_some(b), cx);
+        refresh_runtimes(|id| (id == b.id()).then(|| b.clone()), cx);
         assert!(runtime_of(&host, cx).is_none());
-        assert_eq!(old.read(cx).title(), "Version A");
+        assert_eq!(old.read(cx).title().as_ref(), "Version A");
         assert!(old.read(cx).process.is_some());
-        let new = runtime_for(&host, b, window, cx);
+        assert_eq!(workspace.read(cx).extension_processes[a.id()].entity_id(), old.entity_id());
+        let new = runtime_for(&host, &b, window, cx);
         assert_ne!(new.entity_id(), old.entity_id());
-        assert_eq!(new.read(cx).title(), "Version B");
-        rehost_runtime(&old, &host, Some(b), cx);
+        assert_eq!(new.read(cx).title().as_ref(), "Version B");
+        rehost_runtime(&old, &host, Some(&b), cx);
         assert_eq!(runtime_of(&host, cx).unwrap().entity_id(), new.entity_id());
         old.update(cx, |runtime, cx| runtime.render("old-panel", cx));
     });
     assert_eq!(scratch.received(1)[0]["view"], "old-panel");
+    drop(a);
+    assert!(previous.upgrade().is_some());
+    let old_weak = old.downgrade();
     old.update(&mut cx, |runtime, cx| {
         runtime.detach("old-panel", cx);
         assert!(runtime.process.is_none());
     });
+    // Entity values are released at the end of an app effect cycle. Dropping
+    // the handle alone only makes its weak handle non-upgradable.
+    cx.update(|_| drop(old));
     drop(signals);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(!workspace.read(cx).extension_processes.contains_key("active-package-fixture"));
+        assert!(old_weak.upgrade().is_none());
+        assert!(previous.upgrade().is_none());
+    });
 }

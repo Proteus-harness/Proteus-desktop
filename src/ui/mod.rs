@@ -157,7 +157,7 @@ impl Render for Workspace {
                 if this.settings.is_none()
                     && let Some(name) = panels::first_extension_panel(cx)
                 {
-                    this.toggle_panel(name, window, cx);
+                    this.toggle_panel(name.as_ref(), window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSessions, window, cx| {
@@ -307,7 +307,7 @@ impl Render for Workspace {
             }
         };
         if previous_panel != self.rendered_panel {
-            for (panel, hidden) in [(previous_panel, true), (self.rendered_panel, false)] {
+            for (panel, hidden) in [(previous_panel.as_ref(), true), (self.rendered_panel.as_ref(), false)] {
                 if let Some(view) = panel.and_then(|name| self.panels.get(name)) {
                     extensions::set_panel_hidden(view, hidden, cx);
                 }

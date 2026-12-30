@@ -234,28 +234,44 @@ impl Workspace {
     }
 
     pub(super) fn fill_child_titles(&mut self, previous: Option<(&str, &ChildLabels)>) {
-        for index in 0..self.sessions.len() {
-            let row = &self.sessions[index];
-            let Some(parent) = &row.parent else { continue };
-            let tab = parent.tab_id();
-            if previous.is_some_and(|(changed, _)| changed != tab) {
-                continue;
-            }
-            let Some(label) = self.chats.get(&tab).and_then(|open| open.children.get(row)) else {
-                continue;
-            };
-            // Replace our own role fallback when a late task caption arrives,
-            // not a real catalog preview. Manual names stay in SessionMarks.
-            let preview = row.preview.as_deref().unwrap_or_default();
-            if !label.title.is_empty()
-                && preview != label.title
-                && (caption(preview).is_none()
-                    || previous
-                        .and_then(|(_, old)| old.get(row))
-                        .is_some_and(|old| preview == old.title && (label.named || !old.named)))
-            {
-                self.sessions.make_mut()[index].preview = Some(label.title.clone());
-            }
+        let chats = &self.chats;
+        if let Some((tab, previous)) = previous {
+            let Some(open) = chats.get(tab) else { return };
+            fill_child_titles_in(&mut self.sessions, Some(previous), |parent, row| {
+                parent
+                    .with_tab_id_parts(|prefix, payload| tab.strip_prefix(prefix) == Some(payload))
+                    .then(|| open.children.get(row))
+                    .flatten()
+            });
+        } else {
+            fill_child_titles_in(&mut self.sessions, None, |parent, row| {
+                let tab = parent.tab_id();
+                chats.get(&tab).and_then(|open| open.children.get(row))
+            });
+        }
+    }
+}
+
+fn fill_child_titles_in<'a>(
+    sessions: &mut crate::conversations::CatalogRows,
+    previous: Option<&ChildLabels>,
+    label_for: impl Fn(&ChatKey, &ConversationSummary) -> Option<&'a Label>,
+) {
+    for index in 0..sessions.len() {
+        let row = &sessions[index];
+        let Some(parent) = &row.parent else { continue };
+        let Some(label) = label_for(parent, row) else { continue };
+        // Replace our own role fallback when a late task caption arrives,
+        // not a real catalog preview. Manual names stay in SessionMarks.
+        let preview = row.preview.as_deref().unwrap_or_default();
+        if !label.title.is_empty()
+            && preview != label.title
+            && (caption(preview).is_none()
+                || previous
+                    .and_then(|old| old.get(row))
+                    .is_some_and(|old| preview == old.title && (label.named || !old.named)))
+        {
+            sessions.make_mut()[index].preview = Some(label.title.clone());
         }
     }
 }

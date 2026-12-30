@@ -118,24 +118,10 @@ impl TextMeasureInputs {
         }
     }
 
-    /// Whether `self` is shaped as `other` is: the same text, sizes, fonts and
-    /// wrapping, and decoration changing in the same places, since shaping
-    /// splits font runs wherever it changes. What it is painted with may
-    /// differ; see [`Self::decorated_as`].
-    fn shapes_as(&self, other: &Self) -> bool {
-        fn runs(runs: &[TextRun]) -> impl Iterator<Item = &TextRun> {
-            runs.iter().filter(|run| run.len > 0)
-        }
-        fn joins_previous<'a>(
-            runs: impl Iterator<Item = &'a TextRun>,
-        ) -> impl Iterator<Item = bool> {
-            let mut previous = None;
-            runs.map(move |run| {
-                previous
-                    .replace(decoration_of(run))
-                    .is_some_and(|previous| previous == decoration_of(run))
-            })
-        }
+    /// Whether shaping can be kept: the same text, sizes, fonts, wrapping
+    /// and decoration changing in the same places. The returned boolean says
+    /// whether the paint decorations themselves can be kept as well.
+    fn compare_as(&self, other: &Self) -> Option<bool> {
         let (style, other_style) = (&*self.text_style, &*other.text_style);
         if !(self.text == other.text
             && self.font_generation == other.font_generation
@@ -147,36 +133,59 @@ impl TextMeasureInputs {
             // Only truncation reads the style's own font.
             && (!self.truncates() || same_font(style, other_style)))
         {
-            return false;
+            return None;
         }
         if self.plain() && other.plain() {
             // One run each, as long as the text, unless there is no text.
-            return self.text.is_empty() || same_font(style, other_style);
+            return (self.text.is_empty() || same_font(style, other_style))
+                .then(|| {
+                    self.text.is_empty() || style_decoration(style) == style_decoration(other_style)
+                });
         }
         let (self_runs, other_runs) = (self.runs(), other.runs());
-        runs(&self_runs).count() == runs(&other_runs).count()
-            && runs(&self_runs)
-                .zip(runs(&other_runs))
-                .all(|(run, other)| run.len == other.len && run.font == other.font)
-            && joins_previous(runs(&self_runs)).eq(joins_previous(runs(&other_runs)))
+        compare_styled_runs(&self_runs, &other_runs)
     }
 
-    /// Whether `self` is painted with what `other` is.
-    fn decorated_as(&self, other: &Self) -> bool {
-        if self.plain() && other.plain() {
-            return self.text.is_empty()
-                || style_decoration(&self.text_style) == style_decoration(&other.text_style);
-        }
-        let (self_runs, other_runs) = (self.runs(), other.runs());
-        self_runs
-            .iter()
-            .filter(|run| run.len > 0)
-            .map(decoration_of)
-            .eq(other_runs
-                .iter()
-                .filter(|run| run.len > 0)
-                .map(decoration_of))
+}
+
+/// Check the nonempty run lengths and fonts first. For matching runs,
+/// compare paint decorations and their shaping joins together: while
+/// both decoration sequences are identical, their join boundaries agree.
+fn compare_styled_runs(runs: &[TextRun], other: &[TextRun]) -> Option<bool> {
+    fn nonempty(runs: &[TextRun]) -> impl Iterator<Item = &TextRun> {
+        runs.iter().filter(|run| run.len > 0)
     }
+
+    // A count or font mismatch is common when editing. Keep the cheap
+    // preflight instead of examining every decoration before rejecting it.
+    if nonempty(runs).count() != nonempty(other).count()
+        || !nonempty(runs)
+            .zip(nonempty(other))
+            .all(|(run, other)| run.len == other.len && run.font == other.font)
+    {
+        return None;
+    }
+
+    let mut previous = None;
+    let mut other_previous = None;
+    let mut decorated = true;
+    for (run, other_run) in nonempty(runs).zip(nonempty(other)) {
+        let decoration = decoration_of(run);
+        let other_decoration = decoration_of(other_run);
+        decorated = decorated && decoration == other_decoration;
+        // As long as the paired decorations compare equal, both pairs
+        // must join or split in the same places. Once they differ, check
+        // the joins explicitly just as shaping did.
+        if !decorated
+            && previous.is_some_and(|previous| previous == decoration)
+                != other_previous.is_some_and(|previous| previous == other_decoration)
+        {
+            return None;
+        }
+        previous = Some(decoration);
+        other_previous = Some(other_decoration);
+    }
+    Some(decorated)
 }
 
 /// Requests the layout of a text element, whose measurement it keeps in
@@ -361,10 +370,10 @@ fn adopt_measurement(inputs: &TextMeasureInputs, previous: &dyn Any) -> Adopted 
     let Some(previous) = previous.downcast_ref::<TextMeasureInputs>() else {
         return Adopted::No;
     };
-    if !previous.shapes_as(inputs) {
+    let Some(decorated) = previous.compare_as(inputs) else {
         return Adopted::No;
-    }
-    let recolored = !previous.decorated_as(inputs);
+    };
+    let recolored = !decorated;
     if recolored && inputs.truncates() {
         return Adopted::No;
     }
@@ -584,7 +593,7 @@ fn measure_text(
 ///
 /// `runs` must split the lines as the runs they were shaped with did: the same
 /// lengths, the same fonts, and decoration changing in the same places; see
-/// [`TextMeasureInputs::shapes_as`].
+/// [`TextMeasureInputs::compare_as`].
 pub(crate) fn update_decoration_runs(lines: &mut [WrappedLine], runs: &[TextRun]) {
     // Keep the unread length separately; painting only needs to borrow
     // the decorations, not clone each run's font and its shared data.
@@ -842,10 +851,10 @@ impl LineShaping {
         if let Some(layout) = self.recent.lock().get(hash, text, font_size, runs) {
             return layout;
         }
-        let layout = self.shape_line_uncached(platform_text_system, text, font_size, runs);
+        let mut layout = self.shape_line_uncached(platform_text_system, text, font_size, runs);
         self.recent
             .lock()
-            .insert(hash, text, font_size, runs, &layout);
+            .insert(hash, text, font_size, runs, &mut layout);
         layout
     }
 
@@ -978,7 +987,7 @@ impl RecentShapes {
         text: &str,
         font_size: Pixels,
         runs: &[FontRun],
-        layout: &LineLayout,
+        layout: &mut LineLayout,
     ) {
         if self.fonts_generation != FONTS_GENERATION.load(Ordering::Relaxed) {
             return;
@@ -988,6 +997,9 @@ impl RecentShapes {
         let glyphs = glyph_cost(layout);
         if glyphs > RECENT_GLYPHS_PER_GENERATION {
             return;
+        }
+        for run in &mut layout.runs {
+            run.glyphs.share_for_recent_shape();
         }
         self.push(
             hash,
@@ -1296,9 +1308,68 @@ fn cached_font_id(
 
 #[cfg(test)]
 mod tests {
-    use super::{TextMeasureInputs, measure_text};
-    use crate::{AppContext as _, AvailableSpace, Size, TestAppContext, TextLayout, px};
+    use super::{TextMeasureInputs, compare_styled_runs, decoration_of, measure_text};
+    use crate::{
+        AppContext as _, AvailableSpace, Size, TestAppContext, TextLayout, TextRun, UnderlineStyle, px,
+    };
     use std::cell::RefCell;
+
+    #[test]
+    fn combined_run_comparison_matches_independent_shaping_and_paint_checks() {
+        fn original(runs: &[TextRun], other: &[TextRun]) -> Option<bool> {
+            fn nonempty(runs: &[TextRun]) -> impl Iterator<Item = &TextRun> {
+                runs.iter().filter(|run| run.len > 0)
+            }
+            fn joins<'a>(runs: impl Iterator<Item = &'a TextRun>) -> impl Iterator<Item = bool> {
+                let mut previous = None;
+                runs.map(move |run| {
+                    previous
+                        .replace(decoration_of(run))
+                        .is_some_and(|previous| previous == decoration_of(run))
+                })
+            }
+            (nonempty(runs).count() == nonempty(other).count()
+                && nonempty(runs)
+                    .zip(nonempty(other))
+                    .all(|(run, other)| run.len == other.len && run.font == other.font)
+                && joins(nonempty(runs)).eq(joins(nonempty(other))))
+            .then(|| nonempty(runs).map(decoration_of).eq(nonempty(other).map(decoration_of)))
+        }
+        let mut state = 17u64;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 32) as usize
+        };
+        for case in 0..512 {
+            let runs = (0..case % 79)
+                .map(|_| TextRun {
+                    len: next() % 5,
+                    color: crate::hsla((next() % 3) as f32 / 3., 0.4, 0.5, 1.),
+                    underline: (next() % 5 == 0).then_some(UnderlineStyle {
+                        thickness: if next() % 7 == 0 { px(f32::NAN) } else { px(1.) },
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>();
+            let mut other = runs.clone();
+            match case % 5 {
+                1 => {
+                    for run in &mut other {
+                        run.color.h += 0.1;
+                    }
+                }
+                2 if !other.is_empty() => {
+                    let index = case % other.len();
+                    other[index].len += 1;
+                }
+                3 => other.push(TextRun::default()),
+                4 if !other.is_empty() => other[0].font = crate::font("different"),
+                _ => {}
+            }
+            assert_eq!(compare_styled_runs(&runs, &other), original(&runs, &other));
+        }
+    }
 
     /// Taffy can measure a retained leaf under other constraints after it has
     /// been laid out: at width zero, say, when a node above it is sized to its

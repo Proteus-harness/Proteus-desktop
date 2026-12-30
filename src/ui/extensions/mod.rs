@@ -12,6 +12,7 @@ mod host;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;
 use std::path::Path;
+use std::sync::Arc;
 
 pub(super) use badge::DraggedBadge;
 pub(in crate::ui) use declarative::content;
@@ -23,7 +24,7 @@ pub(super) use declarative::{
 pub(super) use host::{Host, HostEvent, OpenDocument};
 
 use super::prefs;
-use crate::declarative::manifest::{DocumentSurface, Installed};
+use crate::declarative::manifest::Installed;
 use crate::preferences::BadgePlace;
 
 /// Content-size estimates can outlive their native renderer views. Keep their
@@ -60,11 +61,11 @@ pub(in crate::ui) fn render_generation(cx: &App) -> u64 {
 }
 
 /// Reuses the registry's source revision. No filesystem scan or process launch.
-pub(in crate::ui) fn scalar_layout_fingerprint(cx: &App) -> Vec<(&'static str, u64)> {
+pub(in crate::ui) fn scalar_layout_fingerprint(cx: &App) -> Vec<(Arc<str>, u64)> {
     ordered(cx)
         .into_iter()
         .filter(|entry| is_enabled(entry.id(), cx))
-        .map(|entry| (entry.id(), entry.revision))
+        .map(|entry| (entry.manifest.id.clone(), entry.revision))
         .collect()
 }
 
@@ -200,33 +201,33 @@ pub(super) fn is_enabled(id: &str, cx: &App) -> bool {
 }
 
 /// Every extension in the user's order.
-pub(super) fn ordered(cx: &App) -> Vec<&'static Installed> {
+pub(super) fn ordered(cx: &App) -> Vec<Arc<Installed>> {
     let saved = &prefs::visual(cx).extensions.order;
     declarative::with_catalog(|catalog| {
-        crate::order::saved_then_rest(saved, catalog.iter().copied(), Installed::id, Some)
+        crate::order::saved_then_rest(saved, catalog.iter(), |entry| entry.id(), |entry| Some(Arc::clone(entry)))
     })
 }
 
 /// Ids of every extension, in catalog order.
-pub(super) fn ids() -> Vec<&'static str> {
-    catalog().iter().map(|entry| entry.id()).collect()
+pub(super) fn ids() -> Vec<SharedString> {
+    declarative::with_catalog(|catalog| catalog.iter().map(|entry| SharedString::from(&entry.manifest.id)).collect())
 }
 
-fn badge_ids_in(catalog: &[&'static Installed]) -> impl Iterator<Item = &'static str> {
+fn badge_ids_in(catalog: &[Arc<Installed>]) -> impl Iterator<Item = &Arc<str>> {
     catalog
         .iter()
         .filter(|entry| entry.manifest.surfaces.badge.is_some())
-        .map(|entry| entry.id())
+        .map(|entry| &entry.manifest.id)
 }
 
 /// Ids of extensions with an icon, in catalog order.
-pub(super) fn badge_ids() -> Vec<&'static str> {
-    declarative::with_catalog(|catalog| badge_ids_in(catalog).collect())
+pub(super) fn badge_ids() -> Vec<SharedString> {
+    declarative::with_catalog(|catalog| badge_ids_in(catalog).map(SharedString::from).collect())
 }
 
 /// Resolve a single dragged badge without copying either catalog.
-pub(super) fn badge_id(id: &str) -> Option<&'static str> {
-    declarative::with_catalog(|catalog| badge_ids_in(catalog).find(|known| *known == id))
+pub(super) fn badge_id(id: &str) -> Option<SharedString> {
+    declarative::with_catalog(|catalog| badge_ids_in(catalog).find(|known| known.as_ref() == id).map(SharedString::from))
 }
 
 pub(super) fn badge_place(entry: &Installed, cx: &App) -> BadgePlace {
@@ -253,15 +254,14 @@ pub(super) fn fits(place: BadgePlace, entry: &Installed) -> bool {
 }
 
 /// Enabled, non-hidden badge placements in saved order, from one catalog snapshot.
-pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static str)> {
+pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, SharedString)> {
     let extensions = &prefs::visual(cx).extensions;
     declarative::with_catalog(|catalog| {
         let badges = catalog
             .iter()
-            .copied()
             .filter(|entry| entry.manifest.surfaces.badge.is_some());
         let unique_sorted = catalog.windows(2).all(|pair| pair[0].id() < pair[1].id());
-        crate::order::saved_then_rest(&extensions.badge_order, badges, Installed::id, |entry| {
+        crate::order::saved_then_rest(&extensions.badge_order, badges, |entry| entry.id(), |entry| {
             // Keep first-ID lookup in an ambiguous snapshot: a later badge
             // declaration can qualify the ID, but cannot replace its owner.
             let entry = if unique_sorted {
@@ -269,7 +269,6 @@ pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static str)> {
             } else {
                 catalog
                     .iter()
-                    .copied()
                     .find(|candidate| candidate.id() == entry.id())
                     .unwrap_or(entry)
             };
@@ -278,35 +277,37 @@ pub(super) fn visible_badges(cx: &App) -> Vec<(BadgePlace, &'static str)> {
                 return None;
             }
             let place = badge_place(entry, cx);
-            (place != BadgePlace::Hidden).then_some((place, id))
+            (place != BadgePlace::Hidden).then(|| (place, SharedString::from(&entry.manifest.id)))
         })
     })
 }
 
 /// Enabled extensions with a panel, in catalog order.
-pub(super) fn visible_panels(cx: &App) -> impl Iterator<Item = &'static Installed> + '_ {
+pub(super) fn visible_panels(cx: &App) -> impl Iterator<Item = Arc<Installed>> + '_ {
     catalog()
         .into_iter()
         .filter(move |entry| entry.manifest.surfaces.panel.is_some() && is_enabled(entry.id(), cx))
 }
 
 /// Panel surface of an enabled extension.
-pub(super) fn panel(id: &str, cx: &App) -> Option<&'static Installed> {
+pub(super) fn panel(id: &str, cx: &App) -> Option<Arc<Installed>> {
     find(id).filter(|entry| entry.manifest.surfaces.panel.is_some() && is_enabled(entry.id(), cx))
 }
 
 /// One resolved presentation of an extension-owned document address.
 pub(super) struct Document<'a> {
-    pub entry: &'static Installed,
-    surface: &'static DocumentSurface,
+    pub entry: Arc<Installed>,
     pub argument: &'a str,
 }
 
 impl Document<'_> {
     pub(super) fn title(&self) -> SharedString {
-        self.surface
-            .label
-            .as_deref()
+        self.entry
+            .manifest
+            .surfaces
+            .document
+            .as_ref()
+            .and_then(|surface| surface.label.as_deref())
             .unwrap_or("{argument}")
             .replace("{argument}", self.argument)
             .replace(
@@ -321,12 +322,8 @@ impl Document<'_> {
 pub(super) fn document<'a>(tab: &'a str, cx: &App) -> Option<Document<'a>> {
     let (extension, argument) = crate::tabs::split_document(tab)?;
     let entry = find(extension).filter(|entry| is_enabled(entry.id(), cx))?;
-    let surface = entry.manifest.surfaces.document.as_ref()?;
-    Some(Document {
-        entry,
-        surface,
-        argument,
-    })
+    entry.manifest.surfaces.document.as_ref()?;
+    Some(Document { entry, argument })
 }
 
 #[cfg(test)]

@@ -24,10 +24,10 @@ impl Workspace {
         let progress = motion::blend("sidebar".into(), open, duration, window, cx);
         let panel = match shown {
             Some(panel) => {
-                self.sidebar_last = Some(panel.name);
+                self.sidebar_last = Some(panel.name.clone());
                 panel
             }
-            None if progress > 0. => super::info(self.sidebar_last?, cx)?,
+            None if progress > 0. => super::info(self.sidebar_last.as_ref()?.as_ref(), cx)?,
             None => {
                 self.sidebar_last = None;
                 return None;

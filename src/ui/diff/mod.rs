@@ -495,7 +495,8 @@ impl DiffView {
             |index| self.measured.has_width(index),
             |index| same_style && self.syntax[index].ready.get().is_some(),
         );
-        self.measured.reuse(&width_remap);
+        self.measured
+            .reuse_changes(&width_remap, &self.files, &files, self.list.is_some());
         self.patch = input.into_source(&files);
         self.files = files;
         self.remeasure_disclosures.files_replaced();

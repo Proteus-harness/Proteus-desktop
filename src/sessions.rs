@@ -59,9 +59,18 @@ impl SessionMark {
 }
 
 /// Marks by canonical driver-neutral conversation id.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub struct SessionMarks(BTreeMap<String, SessionMark>);
+pub struct SessionMarks(Arc<BTreeMap<String, SessionMark>>);
+
+impl Default for SessionMarks {
+    fn default() -> Self {
+        // Empty preference projections are frequent; don't allocate a map for each.
+        static EMPTY: std::sync::LazyLock<Arc<BTreeMap<String, SessionMark>>> =
+            std::sync::LazyLock::new(Default::default);
+        Self(Arc::clone(&EMPTY))
+    }
+}
 
 // Read the previous preference format once, then persist canonical driver keys.
 // Runtime lookup has a single namespace and never guesses a Codex id as a path.
@@ -76,7 +85,11 @@ impl<'de> Deserialize<'de> for SessionMarks {
                 .entry(ChatKey::Proteus(path.into()).tab_id())
                 .or_insert(mark);
         }
-        Ok(Self(marks))
+        Ok(if marks.is_empty() {
+            Self::default()
+        } else {
+            Self(Arc::new(marks))
+        })
     }
 }
 
@@ -207,7 +220,23 @@ impl SessionMarks {
     }
 
     fn change(&mut self, dir: &ChatKey, change: impl FnOnce(&mut SessionMark)) {
-        match self.0.entry(key(dir)) {
+        let key = key(dir);
+        // Preference snapshots share the marks until an actual edit. A no-op
+        // on a shared map only inspects the one affected mark.
+        let Some(marks) = Arc::get_mut(&mut self.0) else {
+            let previous = self.0.get(&key);
+            let mut mark = previous.cloned().unwrap_or_default();
+            change(&mut mark);
+            if mark.is_empty() {
+                if previous.is_some() {
+                    Arc::make_mut(&mut self.0).remove(&key);
+                }
+            } else if previous != Some(&mark) {
+                Arc::make_mut(&mut self.0).insert(key, mark);
+            }
+            return;
+        };
+        match marks.entry(key) {
             Entry::Occupied(mut entry) => {
                 change(entry.get_mut());
                 if entry.get().is_empty() {
@@ -226,11 +255,14 @@ impl SessionMarks {
 
     /// Replay local edits without dropping labels or pins on unrelated chats.
     pub(crate) fn apply_changes(&mut self, before: &Self, after: &Self) {
-        self.0
-            .retain(|key, _| !before.0.contains_key(key) || after.0.contains_key(key));
-        for (key, mark) in &after.0 {
+        if Arc::ptr_eq(&before.0, &after.0) {
+            return;
+        }
+        let marks = Arc::make_mut(&mut self.0);
+        marks.retain(|key, _| !before.0.contains_key(key) || after.0.contains_key(key));
+        for (key, mark) in after.0.iter() {
             if before.0.get(key) != Some(mark) {
-                self.0.insert(key.clone(), mark.clone());
+                marks.insert(key.clone(), mark.clone());
             }
         }
     }
@@ -282,7 +314,10 @@ impl SessionMarks {
     }
 
     pub fn forget(&mut self, dir: &ChatKey) {
-        self.0.remove(&key(dir));
+        let key = key(dir);
+        if self.0.contains_key(&key) {
+            Arc::make_mut(&mut self.0).remove(&key);
+        }
     }
 
     /// Title the user gave a session, if any.
@@ -1905,6 +1940,40 @@ mod tests {
 #[cfg(test)]
 mod preference_upgrade {
     use super::*;
+
+    #[test]
+    fn preference_snapshots_share_marks_until_a_real_change() {
+        let key = ChatKey::Proteus("/sessions/snapshot".into());
+        let unrelated = ChatKey::Codex("other:opaque".into());
+        let mut original = SessionMarks::default();
+        let empty = original.clone();
+        original.set_bookmark(&key, 0, None);
+        assert!(Arc::ptr_eq(&original.0, &empty.0));
+        assert_eq!(serde_json::to_string(&original).unwrap(), "{}");
+
+        original.rename(&key, "Original");
+        original.set_pinned(&key, true);
+        let mut updated = original.clone();
+        assert!(Arc::ptr_eq(&original.0, &updated.0));
+        updated.rename(&key, "Original");
+        updated.forget(&unrelated);
+        assert!(Arc::ptr_eq(&original.0, &updated.0));
+        updated.rename(&key, "Updated");
+        assert!(!Arc::ptr_eq(&original.0, &updated.0));
+        assert_eq!(original.title(&key), Some("Original"));
+        assert_eq!(updated.title(&key), Some("Updated"));
+
+        let mut merged = original.clone();
+        merged.set_archived(&unrelated, true);
+        merged.apply_changes(&original, &updated);
+        assert_eq!(merged.title(&key), Some("Updated"));
+        assert!(merged.get(&unrelated).archived);
+        let retained = merged.clone();
+        merged.apply_changes(&updated, &updated);
+        assert!(Arc::ptr_eq(&merged.0, &retained.0));
+        let wire = serde_json::to_string(&merged).unwrap();
+        assert_eq!(serde_json::from_str::<SessionMarks>(&wire).unwrap(), merged);
+    }
 
     #[test]
     fn canonical_marks_win_and_empty_updates_do_not_leave_entries() {

@@ -163,7 +163,7 @@ pub enum Node {
     Lanes {
         id: String,
         columns: Vec<super::lanes::Column>,
-        rows: Vec<super::lanes::Row>,
+        rows: Arc<Vec<Arc<super::lanes::Row>>>,
         action: String,
     },
     Fill {
@@ -435,7 +435,7 @@ pub enum Node {
     /// a panel.
     List {
         id: String,
-        rows: Vec<super::list::Row>,
+        rows: Arc<Vec<Arc<super::list::Row>>>,
         action: String,
     },
     Button {

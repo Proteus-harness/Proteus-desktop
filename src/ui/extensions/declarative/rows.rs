@@ -9,6 +9,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A painted index is a fast hint; identity survives a row refresh.
 #[derive(Clone)]
@@ -57,9 +58,9 @@ pub(super) trait Kind: Default + 'static {
     /// Event of a click with this click count.
     fn clicked(count: usize) -> &'static str;
     /// Layout shared by all rows, recomputed when they change.
-    fn measure(&mut self, rows: &[Rc<Self::Row>]);
+    fn measure(&mut self, rows: &[Arc<Self::Row>]);
     /// One row without its click and menu; `ring` marks the cursor.
-    fn draw(&self, row: &Rc<Self::Row>, index: usize, ring: bool, cx: &App) -> Stateful<Div>;
+    fn draw(&self, row: &Arc<Self::Row>, index: usize, ring: bool, cx: &App) -> Stateful<Div>;
 
     fn frame(&self, frame: Stateful<Div>, _: &Context<Rows<Self>>) -> Stateful<Div>
     where
@@ -78,7 +79,7 @@ pub(super) trait Kind: Default + 'static {
 
 pub(super) struct Rows<K: Kind> {
     pub(super) kind: K,
-    rows: Vec<Rc<K::Row>>,
+    rows: Arc<Vec<Arc<K::Row>>>,
     cursor: usize,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -88,14 +89,14 @@ pub(super) struct Rows<K: Kind> {
 
 impl<K: Kind> Rows<K> {
     pub fn new(
-        rows: &[K::Row],
+        rows: Arc<Vec<Arc<K::Row>>>,
         view: WeakEntity<super::view::DeclarativeView>,
         cx: &mut Context<Self>,
         action: WidgetAction,
     ) -> Self {
         let mut list = Self {
             kind: K::default(),
-            rows: Vec::new(),
+            rows: Arc::default(),
             cursor: 0,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -106,31 +107,13 @@ impl<K: Kind> Rows<K> {
         list
     }
 
-    pub fn set_rows(&mut self, rows: &[K::Row], cx: &mut Context<Self>) {
-        let prefix = self
-            .rows
-            .iter()
-            .zip(rows)
-            .take_while(|(old, new)| old.as_ref() == *new)
-            .count();
-        if prefix == self.rows.len() && prefix == rows.len() {
+    pub fn set_rows(&mut self, rows: Arc<Vec<Arc<K::Row>>>, cx: &mut Context<Self>) {
+        let Some((cursor, moved)) =
+            adopt_rows(&mut self.rows, rows, self.cursor, K::id, K::selected)
+        else {
             return;
-        }
-        let (cursor, moved) = refreshed_cursor(&self.rows, rows, self.cursor, K::id, K::selected);
+        };
         self.cursor = cursor;
-        // Keep immutable snapshots for unchanged rows and any active paint/menu callback.
-        self.rows.truncate(rows.len());
-        if rows.len() <= self.rows.capacity() / 4 {
-            self.rows.shrink_to_fit();
-        }
-        let common = self.rows.len();
-        for (old, new) in self.rows[prefix..].iter_mut().zip(&rows[prefix..]) {
-            if old.as_ref() != new {
-                *old = Rc::new(new.clone());
-            }
-        }
-        self.rows
-            .extend(rows[common..].iter().cloned().map(Rc::new));
         self.kind.measure(&self.rows);
         if moved {
             self.scroll
@@ -264,6 +247,33 @@ pub(super) fn cursor_motion(key: &str, cursor: usize, len: usize) -> Option<(usi
     })
 }
 
+// Keep the accepted frame and native control on the same immutable row
+// allocation. Paint and menu callbacks hold individual rows, never the list.
+fn adopt_rows<R: PartialEq>(
+    current: &mut Arc<Vec<Arc<R>>>,
+    next: Arc<Vec<Arc<R>>>,
+    cursor: usize,
+    id: impl Fn(&R) -> &str,
+    selected: impl Fn(&R) -> bool,
+) -> Option<(usize, bool)> {
+    if Arc::ptr_eq(current, &next) {
+        return None;
+    }
+    let change = if current.as_slice() == next.as_slice() {
+        None
+    } else {
+        Some(refreshed_cursor::<Arc<R>>(
+            current.as_slice(),
+            next.as_slice(),
+            cursor,
+            |row| id(row),
+            |row| selected(row),
+        ))
+    };
+    *current = next;
+    change
+}
+
 /// The extension's selected row wins. Without one, retain the local cursor
 /// by identity before falling back to its clamped index. Only a change of
 /// the extension's selected ID asks the list to scroll.
@@ -285,4 +295,253 @@ pub(super) fn refreshed_cursor<R>(
         .unwrap_or(cursor)
         .min(new.len().saturating_sub(1));
     (index, moved)
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    struct Item {
+        id: String,
+        selected: bool,
+    }
+
+    fn items(ids: &[(&str, bool)]) -> Arc<Vec<Arc<Item>>> {
+        Arc::new(
+            ids.iter()
+                .map(|(id, selected)| {
+                    Arc::new(Item {
+                        id: (*id).into(),
+                        selected: *selected,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    #[::core::prelude::v1::test]
+    fn equal_new_frames_share_rows_without_resetting_local_cursor() {
+        let mut current = items(&[("a", false), ("b", false)]);
+        let old = Arc::downgrade(&current);
+        let callback = Arc::clone(&current[1]);
+        let next = items(&[("a", false), ("b", false)]);
+        assert!(!Arc::ptr_eq(&current, &next));
+        assert_eq!(
+            adopt_rows(
+                &mut current,
+                Arc::clone(&next),
+                1,
+                |row| &row.id,
+                |row| row.selected
+            ),
+            None
+        );
+        assert!(Arc::ptr_eq(&current, &next));
+        assert!(old.upgrade().is_none());
+        assert_eq!(callback.id, "b");
+        assert!(!Arc::ptr_eq(&callback, &current[1]));
+        assert_eq!(
+            adopt_rows(&mut current, next, 1, |row| &row.id, |row| row.selected),
+            None
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn changed_rows_keep_cursor_and_selection_rules() {
+        let mut current = items(&[("a", false), ("b", false)]);
+        let next = items(&[("b", false), ("a", false), ("c", false)]);
+        assert_eq!(
+            adopt_rows(&mut current, next, 1, |r| &r.id, |r| r.selected),
+            Some((0, false))
+        );
+        let next = items(&[("b", false), ("a", true), ("c", false)]);
+        assert_eq!(
+            adopt_rows(&mut current, next, 0, |r| &r.id, |r| r.selected),
+            Some((1, true))
+        );
+        let next = items(&[]);
+        assert_eq!(
+            adopt_rows(&mut current, next, 1, |r| &r.id, |r| r.selected),
+            Some((0, true))
+        );
+    }
+}
+
+#[cfg(test)]
+mod mounted_owner_tests {
+    use super::super::{lanes::Lanes, list::List};
+    use super::*;
+    use crate::declarative::widget::Node;
+    use serde_json::{Value, json};
+    use std::cell::RefCell;
+
+    fn list_frame(changed: bool) -> Arc<Vec<Arc<crate::declarative::list::Row>>> {
+        let rows = (0..100)
+            .map(|i| {
+                json!({
+                    "id": format!("commit-{i}"),
+                    "label": format!("Commit {i}"),
+                    "chips": ["tag", "branch", "head", "extra"],
+                    "meta": ["author", "date"],
+                    "menu": [{"label": if changed && i == 50 { "New" } else { "Old" },
+                              "action":"copy", "value":i}]
+                })
+            })
+            .collect::<Vec<_>>();
+        let node: Node = serde_json::from_value(json!({
+            "type":"list", "id":"history", "action":"history", "rows":rows
+        }))
+        .unwrap();
+        node.validate().unwrap();
+        let Node::List { rows, .. } = node else {
+            panic!("list")
+        };
+        rows
+    }
+
+    #[::core::prelude::v1::test]
+    fn mounted_list_adopts_equal_frame_and_retains_only_individual_menu_snapshot() {
+        let previous = list_frame(false);
+        let next = list_frame(false);
+        let old = Arc::downgrade(&previous);
+        let held = Arc::clone(&previous[50]);
+        let sent = Rc::new(RefCell::new(Vec::<(String, Value)>::new()));
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let cx = app.add_empty_window();
+        let list = cx.update(|_, cx| {
+            let sent = sent.clone();
+            cx.new(|cx| {
+                List::new(
+                    previous,
+                    WeakEntity::new_invalid(),
+                    cx,
+                    WidgetAction::new("history", move |action, value, _| {
+                        sent.borrow_mut().push((action, value));
+                    }),
+                )
+            })
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(480.), px(320.)), |_, _| {
+            list.clone().into_any_element()
+        });
+        cx.update(|_, cx| {
+            list.update(cx, |list, cx| {
+                list.cursor = 50;
+                list.scroll.scroll_to_item(50, ScrollStrategy::Top);
+                let top = list.scroll.logical_scroll_top_index();
+                assert_eq!(top, 50);
+                list.set_rows(Arc::clone(&next), cx);
+                assert!(Arc::ptr_eq(&list.rows, &next));
+                assert!(old.upgrade().is_none());
+                assert_eq!(list.cursor, 50);
+                assert_eq!(list.scroll.logical_scroll_top_index(), top);
+                list.act_at(50, "open", cx);
+            });
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(480.), px(320.)), |_, _| {
+            list.clone().into_any_element()
+        });
+        cx.update(|_, cx| {
+            list.update(cx, |list, cx| {
+                list.set_rows(list_frame(true), cx);
+                assert_eq!(list.rows[50].menu[0].label, "New");
+                assert_eq!(held.menu[0].label, "Old");
+                assert_eq!(held.menu[0].value, Some(json!(50)));
+                assert_eq!(list.cursor, 50);
+            });
+        });
+        assert_eq!(
+            *sent.borrow(),
+            vec![("history".into(), json!({"id":"commit-50","event":"open"}))]
+        );
+    }
+
+    fn lanes_frame(
+        selected: usize,
+        rotate: bool,
+    ) -> (
+        Vec<crate::declarative::lanes::Column>,
+        Arc<Vec<Arc<crate::declarative::lanes::Row>>>,
+    ) {
+        let rows = (0..100)
+            .map(|i| {
+                let i = if rotate { (i + 1) % 100 } else { i };
+                json!({
+                    "id":format!("commit-{i}"),
+                    "label":"Commit",
+                    "lane":i%3,
+                    "color":i%8,
+                    "cells":["","message"],
+                    "selected":i==selected,
+                    "menu":[{"label":"Copy","action":"copy","value":i}]
+                })
+            })
+            .collect::<Vec<_>>();
+        let node: Node = serde_json::from_value(json!({
+            "type":"lanes","id":"graph","action":"graph",
+            "columns":[{"label":"Graph","kind":"graph","weight":1},{"label":"Description","weight":1}],
+            "rows":rows
+        })).unwrap();
+        node.validate().unwrap();
+        let Node::Lanes { columns, rows, .. } = node else {
+            panic!("lanes")
+        };
+        (columns, rows)
+    }
+
+    #[::core::prelude::v1::test]
+    fn mounted_lanes_preserve_selected_identity_and_old_row_snapshot_across_reorder() {
+        let (columns, previous) = lanes_frame(50, false);
+        let old = Arc::downgrade(&previous);
+        let held = Arc::clone(&previous[50]);
+        let sent = Rc::new(RefCell::new(Vec::<(String, Value)>::new()));
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let (lanes, cx) = app.add_window_view(|_, cx| {
+            let sent = sent.clone();
+            let mut lanes = Lanes::new(
+                previous,
+                WeakEntity::new_invalid(),
+                cx,
+                WidgetAction::new("graph", move |action, value, _| {
+                    sent.borrow_mut().push((action, value))
+                }),
+            );
+            lanes.set_columns(&columns, cx);
+            lanes
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let (_, next) = lanes_frame(50, true);
+        cx.update(|_, cx| {
+            lanes.update(cx, |lanes, cx| {
+                assert_eq!(lanes.cursor, 50);
+                lanes.set_rows(Arc::clone(&next), cx);
+                assert!(Arc::ptr_eq(&lanes.rows, &next));
+                assert!(old.upgrade().is_none());
+                assert_eq!(lanes.cursor, 49);
+                assert_eq!(lanes.rows[49].id, held.id);
+                lanes.act_at(lanes.cursor, "preview", cx);
+                let (_, changed) = lanes_frame(90, true);
+                lanes.set_rows(changed, cx);
+                assert_eq!(lanes.cursor, 89);
+                assert_eq!(lanes.rows[89].id, "commit-90");
+                assert_eq!(held.menu[0].value, Some(json!(50)));
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            *sent.borrow(),
+            vec![("graph".into(), json!({"id":"commit-50","event":"preview"}))]
+        );
+    }
 }

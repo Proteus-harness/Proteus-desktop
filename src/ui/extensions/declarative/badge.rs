@@ -93,7 +93,7 @@ impl Render for DeclarativeBadge {
         }
         let view = self.view.read(cx);
         let presentation = view.presentation.as_ref();
-        let place = super::super::badge_place(extension, cx);
+        let place = super::super::badge_place(&extension, cx);
         let composer_selector = presentation.is_some_and(|presentation| {
             is_composer_selector(manifest.surfaces.popup.is_some(), place, &presentation.face)
         });
@@ -231,7 +231,7 @@ pub(super) fn preview_face(extension_id: &str, id: ElementId, face: &Face, cx: &
     if badge.narrow && !face.narrow() {
         return div().into_any_element();
     }
-    let place = match super::super::badge_place(entry, cx) {
+    let place = match super::super::badge_place(&entry, cx) {
         BadgePlace::Hidden => badge.place,
         place => place,
     };
@@ -240,7 +240,7 @@ pub(super) fn preview_face(extension_id: &str, id: ElementId, face: &Face, cx: &
         face,
         FaceStyle {
             id,
-            icon: super::super::icon(entry),
+            icon: super::super::icon(&entry),
             title: entry.manifest.title.as_str().into(),
             place,
             ring_number_inside: badge.ring_number_inside,

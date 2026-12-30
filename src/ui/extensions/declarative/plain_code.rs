@@ -3,7 +3,8 @@
 //! Prose fences share tool output's selectable, naturally wrapping body.
 //! The existing fence shell owns the only surface and full-source copy button.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::sync::{Arc, Weak};
 
 use super::{code_block, code_geometry::Width, fields::Code, view::DeclarativeView};
 use crate::ui::kit::Pressable as _;
@@ -23,6 +24,10 @@ pub(super) struct Plain {
     // The full endpoint always uses the same limits; count its hidden tail
     // once for this source, not on every open or animating redraw.
     remaining_lines: OnceCell<usize>,
+    // The width cache already owns the presented text while it is mounted.
+    // Keep only a weak pointer to its outer owner, not to the string's
+    // allocation, so an offscreen fence cannot retain another preview.
+    expanded_preview: RefCell<Weak<SharedString>>,
     open: bool,
 }
 
@@ -31,6 +36,7 @@ impl Plain {
         Self {
             source: SharedString::from(source),
             remaining_lines: OnceCell::new(),
+            expanded_preview: RefCell::new(Weak::new()),
             open: false,
         }
     }
@@ -39,6 +45,7 @@ impl Plain {
         if self.source.as_ref() != source {
             self.source = SharedString::from(source);
             self.remaining_lines.take();
+            *self.expanded_preview.get_mut() = Weak::new();
         }
     }
 
@@ -46,6 +53,31 @@ impl Plain {
         format::clip_block_counting(&self.source, FULL_LINES, FULL_BYTES, |tail| {
             *self.remaining_lines.get_or_init(|| tail.count())
         })
+    }
+
+    fn expanded_text(&self) -> Arc<SharedString> {
+        let mut cached = self.expanded_preview.borrow_mut();
+        if let Some(preview) = cached.upgrade() {
+            return preview;
+        }
+        let preview = Arc::new(self.full_preview().into());
+        *cached = Arc::downgrade(&preview);
+        preview
+    }
+
+    fn shown_text(
+        &self,
+        expanded: bool,
+        collapsed: impl FnOnce() -> SharedString,
+    ) -> (SharedString, Width) {
+        if expanded {
+            let preview = self.expanded_text();
+            (preview.as_ref().clone(), Width::SharedSource(preview))
+        } else {
+            *self.expanded_preview.borrow_mut() = Weak::new();
+            let preview = collapsed();
+            (preview.clone(), Width::Source(preview))
+        }
     }
 
     pub(super) fn render(
@@ -67,11 +99,7 @@ impl Plain {
         // At rest a collapsed fence does not build, shape, or copy its tail.
         // During closing only the bounded full endpoint stays mounted.
         let expanded = long && (self.open || motion::moving(&key, self.open, cx));
-        let shown: SharedString = if expanded {
-            self.full_preview().into()
-        } else {
-            preview_text()
-        };
+        let (shown, width) = self.shown_text(expanded, &preview_text);
         let body = |text: SharedString, progress| {
             // Reuse the tool body's typography without a second frame,
             // padding, editor, wheel handler, or private scroll container.
@@ -158,7 +186,7 @@ impl Plain {
             cx,
         )
         // Measuring a closed fence must also avoid shaping the hidden source.
-        .fit(Width::Source(shown))
+        .fit(width)
         .when_some(disclosure, |shell, disclosure| {
             shell.disclosure(disclosure, "Показать больше")
         })
@@ -206,6 +234,55 @@ mod tests {
         block.set_source("short\r\nblock\n");
         assert_eq!(block.full_preview(), "short\nblock");
         assert_eq!(block.remaining_lines.get(), None);
+    }
+
+    #[test]
+    fn expanded_preview_shares_normalized_text_without_retaining_offscreen_bytes() {
+        use super::Width;
+        use gpui_kit::SharedString;
+        use std::sync::Arc;
+
+        let source = ("row 🦀 ".repeat(32) + "\r\n").repeat(500);
+        let mut block = Plain::new(&source);
+        let expected = block.full_preview();
+        let (shown, width) = block.shown_text(true, || unreachable!());
+        let Width::SharedSource(owner) = width else {
+            panic!("expanded width must keep the presentation owner");
+        };
+        assert_eq!(shown.as_ref(), expected);
+        assert_eq!(block.source.as_ref(), source);
+        // The element and keyed width cache own the same presentation.
+        let (again, width) = block.shown_text(true, || unreachable!());
+        let Width::SharedSource(again_owner) = width else { unreachable!() };
+        assert!(Arc::ptr_eq(&owner, &again_owner));
+        assert_eq!(shown.as_ptr(), again.as_ptr());
+
+        block.set_source(&source);
+        assert!(Arc::ptr_eq(&owner, &block.expanded_text()));
+        let count = *block.remaining_lines.get().unwrap();
+        // A width state released offscreen drops the outer owner; the
+        // fence may remain open without retaining its normalized preview.
+        drop(owner);
+        drop(again_owner);
+        assert!(block.expanded_preview.borrow().upgrade().is_none());
+        let reopened = block.expanded_text();
+        assert_eq!(reopened.as_ref().as_ref(), expected);
+        assert_ne!(shown.as_ptr(), reopened.as_ptr());
+
+        let (collapsed, width) = block.shown_text(false, || SharedString::from("peek"));
+        assert_eq!(collapsed.as_ref(), "peek");
+        assert!(matches!(width, Width::Source(_)));
+        assert!(block.expanded_preview.borrow().upgrade().is_none());
+        assert_eq!(block.remaining_lines.get(), Some(&count));
+
+        let changed = "new row\n".repeat(600);
+        block.set_source(&changed);
+        assert!(block.expanded_preview.borrow().upgrade().is_none());
+        assert!(block.remaining_lines.get().is_none());
+        assert_eq!(block.source.as_ref(), changed);
+        let replacement = block.expanded_text();
+        assert_eq!(replacement.as_ref().as_ref(), block.full_preview());
+        assert_ne!(replacement.as_ref().as_ref(), shown.as_ref());
     }
 
     #[test]

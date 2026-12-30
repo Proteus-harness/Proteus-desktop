@@ -23,25 +23,25 @@ use crate::preferences::SESSIONS_PANEL;
 
 /// Identity and caption shared by panel navigation and the sidebar header.
 pub(super) struct PanelInfo {
-    pub name: &'static str,
-    pub title: &'static str,
+    pub name: SharedString,
+    pub title: SharedString,
 }
 
 /// The shortcut target and rail buttons use the same catalog snapshot.
 pub(super) fn rail_panels(
     cx: &App,
 ) -> (
-    Option<&'static str>,
+    Option<SharedString>,
     impl Iterator<Item = (PanelInfo, Lucide)> + '_,
 ) {
     let mut extensions = extensions::visible_panels(cx).peekable();
-    let first = extensions.peek().copied().map(|entry| entry.id());
+    let first = extensions.peek().map(|entry| entry.manifest.id.clone().into());
     let sessions = || (sessions_info(), Lucide::MessagesSquare);
     let panels = std::iter::once(sessions()).chain(extensions.filter_map(move |entry| {
         if entry.id() == SESSIONS_PANEL {
             Some(sessions())
         } else {
-            extension_info(entry).map(|panel| (panel, extensions::icon(entry)))
+            extension_info(&entry).map(|panel| (panel, extensions::icon(&entry)))
         }
     }));
     (first, panels)
@@ -52,28 +52,28 @@ pub(super) fn info(name: &str, cx: &App) -> Option<PanelInfo> {
     if name == SESSIONS_PANEL {
         return Some(sessions_info());
     }
-    extensions::panel(name, cx).and_then(extension_info)
+    extensions::panel(name, cx).and_then(|entry| extension_info(&entry))
 }
 
 fn sessions_info() -> PanelInfo {
     PanelInfo {
-        name: SESSIONS_PANEL,
-        title: "Сессии",
+        name: SESSIONS_PANEL.into(),
+        title: "Сессии".into(),
     }
 }
 
-fn extension_info(entry: &'static Installed) -> Option<PanelInfo> {
+fn extension_info(entry: &Installed) -> Option<PanelInfo> {
     Some(PanelInfo {
-        name: entry.id(),
-        title: &entry.manifest.surfaces.panel.as_ref()?.title,
+        name: entry.manifest.id.clone().into(),
+        title: entry.manifest.surfaces.panel.as_ref()?.title.clone().into(),
     })
 }
 
 /// The panel Ctrl+Shift+E goes to: the first extension panel.
-pub(super) fn first_extension_panel(cx: &App) -> Option<&'static str> {
+pub(super) fn first_extension_panel(cx: &App) -> Option<SharedString> {
     extensions::visible_panels(cx)
         .next()
-        .map(|entry| entry.id())
+        .map(|entry| entry.manifest.id.clone().into())
 }
 
 impl Workspace {
@@ -92,8 +92,8 @@ impl Workspace {
         if let Some(view) = self.panels.get(entry.id()) {
             return Some(view.clone());
         }
-        let view = extensions::build_panel(Host::new(cx.weak_entity(), entry.id()), window, cx);
-        self.panels.insert(entry.id(), view.clone());
+        let view = extensions::build_panel(Host::new(cx.weak_entity(), entry.manifest.id.clone()), window, cx);
+        self.panels.insert(entry.manifest.id.clone().into(), view.clone());
         Some(view)
     }
 
@@ -106,9 +106,9 @@ impl Workspace {
         let content = if panel.name == SESSIONS_PANEL {
             self.render_sessions(window, cx).into_any_element()
         } else {
-            match self.ensure_panel(panel.name, window, cx) {
+            match self.ensure_panel(panel.name.as_ref(), window, cx) {
                 Some(view) => {
-                    self.rendered_panel = Some(panel.name);
+                    self.rendered_panel = Some(panel.name.clone());
                     view.view.into_any_element()
                 }
                 None => div().p_4().text_sm().text_color(cx.theme().muted_foreground).child("Это расширение требует чат Proteus Core. Откройте такой чат, чтобы использовать эту панель.").into_any_element(),
@@ -168,9 +168,9 @@ impl Workspace {
             return;
         }
         prefs::update_visual(cx, |prefs| {
-            prefs.sidebar.panel = Some(panel.name.to_owned())
+            prefs.sidebar.panel = Some(panel.name.to_string())
         });
-        self.focus_panel(panel.name, window, cx);
+        self.focus_panel(panel.name.as_ref(), window, cx);
     }
 
     /// A click on the icon of a panel in the rail: shows the panel, or
@@ -210,7 +210,7 @@ impl Workspace {
     /// Brings an extension forward: its panel.
     pub(super) fn activate_extension(
         &mut self,
-        id: &'static str,
+        id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

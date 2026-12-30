@@ -595,7 +595,7 @@ impl Render for SettingsView {
             PageId::Extension(id) => super::extensions::find(id),
             _ => None,
         };
-        self.sync_extension_surfaces(extension, window, cx);
+        self.sync_extension_surfaces(extension.clone(), window, cx);
         self.prepare_editors(window, cx);
         if !self.scrolls.contains_key(&self.page) {
             self.scrolls
@@ -642,7 +642,7 @@ impl Render for SettingsView {
                     .h_full()
                     .bg(background)
                     .child(self.disclosures.render(|| {
-                        let page = self.render_frame(extension, window, cx);
+                        let page = self.render_frame(extension.as_ref(), window, cx);
                         let Some(error) = self.client_page_profile_error() else {
                             return page;
                         };

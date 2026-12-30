@@ -28,7 +28,11 @@ pub(in crate::ui) struct Preview {
 /// Read just the header on the attachment worker. A malformed header must
 /// not change the existing validation and send policy for draft images.
 pub(in crate::ui) fn aspect(bytes: &[u8]) -> Option<f32> {
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), image::guess_format(bytes).ok()?);
+    let format = image::guess_format(bytes).ok()?;
+    if format == ImageFormat::Jpeg && bytes.len() >= 256 * 1024 {
+        return jpeg_aspect(bytes);
+    }
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits());
     let mut decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
@@ -36,6 +40,33 @@ pub(in crate::ui) fn aspect(bytes: &[u8]) -> Option<f32> {
         return None;
     }
     let (width, height) = oriented_size(width, height, decoder.orientation().ok()?);
+    Some(width as f32 / height as f32)
+}
+
+// image 0.25.10's JPEG wrapper owns a copy of all encoded bytes and
+// reparses its headers for orientation. A borrowed header parse needs neither.
+// Use its exact zune options and dimension-admission policy; this metadata
+// hint must not become a new pixel validation or send rule.
+fn jpeg_aspect(bytes: &[u8]) -> Option<f32> {
+    use zune_core::{bytestream::ZCursor, options::DecoderOptions};
+    let options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder.decode_headers().ok()?;
+    let (width, height) = decoder.dimensions()?;
+    let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    let limits = limits();
+    limits.check_support(&image::LimitSupport::default()).ok()?;
+    limits.check_dimensions(width, height).ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let orientation = decoder.exif()
+        .and_then(|exif| Orientation::from_exif_chunk(exif))
+        .unwrap_or(Orientation::NoTransforms);
+    let (width, height) = oriented_size(width, height, orientation);
     Some(width as f32 / height as f32)
 }
 
@@ -126,6 +157,19 @@ fn oriented_thumbnail(
     edge: u32,
 ) -> image::RgbaImage {
     if let Some((reverse_x, reverse_y)) = quarter_turn(orientation) {
+        if let DynamicImage::ImageRgba8(source) = &mut image
+            && source.width() == source.height()
+            && source.width() >= 1024
+            && source.width() <= edge
+            && source.color_space() == image::metadata::Cicp::SRGB
+            // A fresh decoder owns a tightly packed raster. Keep the original
+            // crop/trailing-sample behavior for other buffers.
+            && source.as_raw().len() == source.width() as usize * source.height() as usize * 4
+            && source.as_raw().capacity() == source.as_raw().len()
+        {
+            square_turn_bgra(source, reverse_x, reverse_y);
+            return image.into_rgba8();
+        }
         match &image {
             DynamicImage::ImageRgb8(source) => {
                 let view = QuarterTurn {
@@ -160,6 +204,51 @@ fn oriented_thumbnail(
     }
     image.apply_orientation(orientation);
     thumbnail(image, edge)
+}
+
+// A same-size square quarter turn needs neither a filter nor a second
+// raster. Transpose tiles in place and exchange the red/blue channels while
+// touching each pixel, then rotate the transposed rows/columns as required.
+#[inline(never)]
+fn square_turn_bgra(source: &mut image::RgbaImage, reverse_x: bool, reverse_y: bool) {
+    let n = source.width() as usize;
+    let (pixels, _) = source.as_chunks_mut::<4>();
+    const TILE: usize = 32;
+    for top in (0..n).step_by(TILE) {
+        for left in (top..n).step_by(TILE) {
+            let bottom = (top + TILE).min(n);
+            let right = (left + TILE).min(n);
+            for y in top..bottom {
+                for x in left.max(y + 1)..right {
+                    let a = y * n + x;
+                    let b = x * n + y;
+                    let [r, g, blue, alpha] = pixels[a];
+                    let [r2, g2, blue2, alpha2] = pixels[b];
+                    pixels[a] = [blue2, g2, r2, alpha2];
+                    pixels[b] = [blue, g, r, alpha];
+                }
+            }
+        }
+    }
+    for i in 0..n {
+        pixels[i * n + i].swap(0, 2);
+    }
+    match (reverse_x, reverse_y) {
+        (true, true) => pixels.reverse(),
+        (false, true) => {
+            for row in pixels.chunks_exact_mut(n) {
+                row.reverse();
+            }
+        }
+        (true, false) => {
+            for y in 0..n / 2 {
+                let opposite = n - 1 - y;
+                let (head, tail) = pixels.split_at_mut(opposite * n);
+                head[y * n..(y + 1) * n].swap_with_slice(&mut tail[..n]);
+            }
+        }
+        (false, false) => {}
+    }
 }
 
 // Same-size rotation has no filtering. Write oriented BGRA in one pass.
@@ -226,6 +315,31 @@ fn dynamic_bgra(image: DynamicImage) -> image::RgbaImage {
         }
         other => bgra(other.into_rgba8()),
     }
+}
+
+fn reuse_rgb_dimensions(width: u32, height: u32, edge: u32) -> bool {
+    width.max(height) <= edge
+        && u64::from(width) * u64::from(height) >= (8 * 1024 * 1024u64).div_ceil(3)
+}
+
+// The identity RGB viewer already owns all RGB samples. Grow that
+// allocation and expand from the end so no unread sample is overwritten.
+fn expand_owned_rgb_bgra(rgb: image::RgbImage) -> image::RgbaImage {
+    let (width, height) = rgb.dimensions();
+    let mut bytes = rgb.into_raw();
+    let pixels = width as usize * height as usize;
+    let len = pixels * 4;
+    bytes.truncate(pixels * 3);
+    bytes.reserve_exact(len - bytes.len());
+    bytes.resize(len, 0);
+    for i in (0..pixels).rev() {
+        let src = i * 3;
+        let dst = i * 4;
+        let [r, g, b] = [bytes[src], bytes[src + 1], bytes[src + 2]];
+        bytes[dst..dst + 4].copy_from_slice(&[b, g, r, 255]);
+    }
+    image::RgbaImage::from_raw(width, height, bytes)
+        .expect("one BGRA pixel per source coordinate")
 }
 
 fn bgra(mut rgba: image::RgbaImage) -> image::RgbaImage {
@@ -300,18 +414,41 @@ fn decode(bytes: Cow<'_, [u8]>, edge: u32) -> Result<Preview> {
         bail!("неизвестный формат изображения");
     }
     let frames = match format {
-        ImageFormat::Gif => animation(
-            image::codecs::gif::GifDecoder::new(Cursor::new(&bytes))?,
-            edge,
-            "GIF",
-        )?,
+        ImageFormat::Png => {
+            if let Some(preview) = row_resize::stream_png(&bytes, edge)? {
+                vec![Frame::new(preview)]
+            } else {
+                let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+                reader.limits(limits());
+                still(reader.into_decoder()?, edge, format)?
+            }
+        }
+        ImageFormat::Gif => {
+            if let Some(frames) = row_resize::stream_gif(&bytes, edge)? {
+                frames
+            } else {
+                animation(
+                    image::codecs::gif::GifDecoder::new(Cursor::new(&bytes))?,
+                    edge,
+                    "GIF",
+                )?
+            }
+        }
         ImageFormat::WebP => {
             let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(&bytes))?;
             if decoder.has_animation() {
                 decoder.set_background_color(image::Rgba([0, 0, 0, 0]))?;
                 animation(decoder, edge, "WebP")?
             } else {
-                still(decoder, edge, format)?
+                let (width, height) = decoder.dimensions();
+                if reuse_rgb_dimensions(width, height, edge)
+                    && u64::from(width) * u64::from(height)
+                        >= (16 * 1024 * 1024u64).div_ceil(3)
+                {
+                    still_impl::<true>(decoder, edge, format)?
+                } else {
+                    still(decoder, edge, format)?
+                }
             }
         }
         ImageFormat::Jpeg if matches!(bytes, Cow::Owned(_)) && bytes.len() >= 64 * 1024 => {
@@ -319,7 +456,13 @@ fn decode(bytes: Cow<'_, [u8]>, edge: u32) -> Result<Preview> {
             let mut reader =
                 ImageReader::with_format(OwnedJpeg(Cursor::new(bytes.into_owned())), format);
             reader.limits(limits());
-            still(reader.into_decoder()?, edge, format)?
+            let decoder = reader.into_decoder()?;
+            let (width, height) = decoder.dimensions();
+            if reuse_rgb_dimensions(width, height, edge) {
+                still_impl::<true>(decoder, edge, format)?
+            } else {
+                still(decoder, edge, format)?
+            }
         }
         _ => {
             // Drafts lend the bytes they need for send/view. Owned inputs can
@@ -348,22 +491,68 @@ fn animation_edge(current: u32, count: u64) -> u32 {
     (current / 2).max(1).min(allowed)
 }
 
-fn still(mut decoder: impl ImageDecoder, edge: u32, format: ImageFormat) -> Result<Vec<Frame>> {
+fn still(decoder: impl ImageDecoder, edge: u32, format: ImageFormat) -> Result<Vec<Frame>> {
+    still_impl::<false>(decoder, edge, format)
+}
+
+fn still_impl<const REUSE_RGB: bool>(
+    mut decoder: impl ImageDecoder,
+    edge: u32,
+    format: ImageFormat,
+) -> Result<Vec<Frame>> {
     let (width, height) = decoder.dimensions();
     check_dimensions(width, height, decoder.total_bytes())?;
     decoder.set_limits(limits())?;
     let orientation = decoder.orientation()?;
     let image = DynamicImage::from_decoder(decoder)?;
+    let image = if REUSE_RGB {
+        match image {
+            DynamicImage::ImageRgb8(rgb)
+                if matches!(format, ImageFormat::Jpeg | ImageFormat::WebP)
+                    && orientation == Orientation::NoTransforms
+                    && reuse_rgb_dimensions(width, height, edge)
+                    && rgb.color_space() == image::metadata::Cicp::SRGB =>
+            {
+                return Ok(vec![Frame::new(expand_owned_rgb_bgra(rgb))]);
+            }
+            other => other,
+        }
+    } else {
+        image
+    };
     if matches!(format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
         && let Some(preview) = row_resize::try_downfit(&image, edge, orientation)
     {
         return Ok(vec![Frame::new(preview)]);
+    }
+    if format == ImageFormat::Png
+        && orientation == Orientation::NoTransforms
+        && let Some(preview) = row_resize::try_downfit_native(&image, edge)
+    {
+        drop(image);
+        return Ok(vec![Frame::new(dynamic_bgra(preview))]);
     }
     Ok(vec![Frame::new(oriented_thumbnail(
         image,
         orientation,
         edge,
     ))])
+}
+
+fn resize_previous_frames(frames: &mut [Frame], w: u32, h: u32, row_resize: bool) {
+    for previous in frames {
+        let delay = previous.delay();
+        // Already BGRA: resize channel-agnostically without swapping.
+        let old = std::mem::replace(previous, Frame::new(image::RgbaImage::new(0, 0)));
+        let buffer = old.into_buffer();
+        let resized = row_resize
+            .then(|| row_resize::try_reshrink_bgra(&buffer, w, h))
+            .flatten()
+            .unwrap_or_else(|| {
+                image::imageops::resize(&buffer, w, h, image::imageops::FilterType::Triangle)
+            });
+        *previous = Frame::from_parts(resized, 0, 0, delay);
+    }
 }
 
 fn animation<'a>(
@@ -378,6 +567,12 @@ fn animation<'a>(
     let mut frames: Vec<Frame> = Vec::new();
     let (width, height) = oriented_size(width, height, orientation);
     let mut actual_edge = edge.min(width.max(height));
+    // Large WebP canvases above 4096 retain the established decoder/resize
+    // path: their CPU results are mixed even when scratch memory falls.
+    let row_resize = format == "GIF"
+        || (format == "WebP"
+            && width.max(height) <= 4096
+            && u64::from(width) * u64::from(height) * 16 >= row_resize::BIG_SCRATCH);
     // Iterate, never collect full-size frames. The decoder's disposal canvas
     // remains bounded by source dimensions; each returned full frame is moved
     // into resizing and freed before the following frame is requested.
@@ -391,23 +586,11 @@ fn animation<'a>(
         if next_edge < actual_edge {
             actual_edge = next_edge;
             let (w, h) = fit(width, height, actual_edge);
-            for previous in &mut frames {
-                let delay = previous.delay();
-                // Already BGRA: resize channel-agnostically without swapping.
-                let old = std::mem::replace(previous, Frame::new(image::RgbaImage::new(0, 0)));
-                let buffer = old.into_buffer();
-                let resized = (format == "GIF")
-                    .then(|| row_resize::try_reshrink_bgra(&buffer, w, h))
-                    .flatten()
-                    .unwrap_or_else(|| {
-                        image::imageops::resize(&buffer, w, h, image::imageops::FilterType::Triangle)
-                    });
-                *previous = Frame::from_parts(resized, 0, 0, delay);
-            }
+            resize_previous_frames(&mut frames, w, h, row_resize);
         }
         let delay = frame.delay();
         let image = DynamicImage::ImageRgba8(frame.into_buffer());
-        let image = (format == "GIF" && orientation == Orientation::NoTransforms)
+        let image = (row_resize && orientation == Orientation::NoTransforms)
             .then(|| row_resize::try_downfit(&image, actual_edge, orientation))
             .flatten()
             .unwrap_or_else(|| oriented_thumbnail(image, orientation, actual_edge));

@@ -40,7 +40,7 @@ mod view;
 mod widget_action;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use gpui_kit::assets::IconName as Lucide;
@@ -55,7 +55,7 @@ use view::DeclarativeView;
 
 struct Loaded {
     // Retain installations for existing surfaces across a rescan.
-    entries: Vec<&'static Installed>,
+    entries: Vec<Arc<Installed>>,
     problems: Vec<Problem>,
 }
 
@@ -105,12 +105,11 @@ fn scan(reason: Scan) -> Arc<Loaded> {
 }
 
 fn reuse_installations(
-    previous: &[&'static Installed],
+    previous: &[Arc<Installed>],
     found: Vec<Installed>,
-) -> Vec<&'static Installed> {
+) -> Vec<Arc<Installed>> {
     let previous: HashMap<_, _> = previous
         .iter()
-        .copied()
         .map(|entry| (entry.dir.as_path(), entry))
         .collect();
     found
@@ -119,31 +118,32 @@ fn reuse_installations(
             previous
                 .get(extension.dir.as_path())
                 .copied()
-                .filter(|entry| **entry == extension)
-                .unwrap_or_else(|| Box::leak(Box::new(extension)))
+                .filter(|entry| entry.as_ref() == &extension)
+                .cloned()
+                .unwrap_or_else(|| Arc::new(extension))
         })
         .collect()
 }
 
-pub(super) fn with_catalog<T>(read: impl FnOnce(&[&'static Installed]) -> T) -> T {
+pub(super) fn with_catalog<T>(read: impl FnOnce(&[Arc<Installed>]) -> T) -> T {
     with_loaded(|loaded| read(&loaded.entries))
 }
 
 /// Shipped packages reserve their ids; user installations add their own ids.
-pub(in crate::ui) fn catalog() -> Vec<&'static Installed> {
+pub(in crate::ui) fn catalog() -> Vec<Arc<Installed>> {
     with_catalog(<[_]>::to_vec)
 }
 
-pub(in crate::ui) fn find(id: &str) -> Option<&'static Installed> {
+pub(in crate::ui) fn find(id: &str) -> Option<Arc<Installed>> {
     with_loaded(|loaded| find_in(loaded, id))
 }
 
-fn find_in(loaded: &Loaded, id: &str) -> Option<&'static Installed> {
+fn find_in(loaded: &Loaded, id: &str) -> Option<Arc<Installed>> {
     loaded
         .entries
         .iter()
-        .copied()
         .find(|entry| entry.id() == id)
+        .cloned()
 }
 
 /// Folders that look like extensions but did not load.
@@ -152,15 +152,16 @@ pub(in crate::ui) fn problems() -> Vec<Problem> {
 }
 
 /// Folder of an extension installed by the user; built-in ones have none.
-pub(in crate::ui) fn folder(id: &str) -> Option<&'static Path> {
-    folder_of(find(id)?)
+pub(in crate::ui) fn folder(id: &str) -> Option<PathBuf> {
+    let entry = find(id)?;
+    folder_of(&entry).map(Path::to_path_buf)
 }
 
-pub(in crate::ui) fn folder_of(entry: &'static Installed) -> Option<&'static Path> {
+pub(in crate::ui) fn folder_of(entry: &Installed) -> Option<&Path> {
     (manifest::root().as_deref() == entry.dir.parent()).then_some(entry.dir.as_path())
 }
 
-pub(super) fn installed(id: &str) -> Option<&'static Installed> {
+pub(super) fn installed(id: &str) -> Option<Arc<Installed>> {
     find_in(LOADED.read().unwrap().as_ref()?, id)
 }
 
@@ -191,7 +192,8 @@ impl RuntimeOwner {
 /// may already be updating an attached surface.
 struct LiveRuntime {
     entity: WeakEntity<Runtime>,
-    package: std::rc::Weak<std::cell::Cell<runtime::PackageBinding>>,
+    package: std::rc::Weak<std::cell::RefCell<runtime::PackageBinding>>,
+    retained: Vec<super::host::RetainedProcessOwner>,
 }
 
 impl LiveRuntime {
@@ -199,18 +201,19 @@ impl LiveRuntime {
         Self {
             entity: runtime.downgrade(),
             package: runtime.read(cx).weak_package(),
+            retained: Vec::new(),
         }
     }
 
     fn accepts(&self, expected: &Installed) -> bool {
         self.package
             .upgrade()
-            .is_some_and(|package| package.get().accepts(expected))
+            .is_some_and(|package| package.borrow().accepts(expected))
     }
 
     fn recipient(&self, extension: Option<&str>) -> Option<Entity<Runtime>> {
         if let Some(id) = extension
-            && id != self.package.upgrade()?.get().installed().id()
+            && id != self.package.upgrade()?.borrow().installed().id()
         {
             return None;
         }
@@ -221,7 +224,7 @@ impl LiveRuntime {
 #[derive(Default)]
 struct Runtimes {
     // Rehosting moves the destination default, not every existing surface.
-    defaults: HashMap<(RuntimeOwner, &'static str), EntityId>,
+    defaults: HashMap<(RuntimeOwner, SharedString), EntityId>,
     // Each process is registered once, even with multiple or no defaults.
     // A displaced or retired process can still serve its existing surfaces.
     live: HashMap<EntityId, LiveRuntime>,
@@ -247,7 +250,7 @@ fn registered_runtime<'a>(host: &Host, cx: &'a App) -> Option<&'a LiveRuntime> {
     let runtimes = cx.try_global::<Runtimes>()?;
     let id = runtimes
         .defaults
-        .get(&(RuntimeOwner::of(host), host.extension()))?;
+        .get(&(RuntimeOwner::of(host), host.extension_key()))?;
     runtimes.live.get(id)
 }
 
@@ -264,14 +267,52 @@ fn runtime_for_package(host: &Host, expected: &Installed, cx: &App) -> Option<En
     entry.entity.upgrade()
 }
 
+/// Register the exact slot only after the workspace actually took ownership.
+/// Rehosted runtimes can occupy slots in more than one workspace.
+fn retain_runtime_process(runtime: &Entity<Runtime>, host: &Host, cx: &mut App) {
+    let Some(owner) = host.retain_process(runtime.clone().into(), cx) else {
+        return;
+    };
+    let Some(entry) = cx.global_mut::<Runtimes>().live.get_mut(&runtime.entity_id()) else {
+        // All production callers register the runtime before retaining it.
+        // If that invariant ever changes, don't leave an untracked owner.
+        owner.release(runtime.entity_id(), cx);
+        return;
+    };
+    entry.retained.retain(|known| known.is_alive() && !known.same_slot(&owner));
+    entry.retained.push(owner);
+}
+
+/// Run after the retiring Runtime/Workspace updates have finished. A restart
+/// or newly attached view before this callback must preserve its ownership.
+fn release_retired_processes(runtime: WeakEntity<Runtime>, cx: &mut App) {
+    let Some(runtime) = runtime.upgrade() else {
+        return;
+    };
+    if !runtime.read(cx).retired_and_idle() {
+        return;
+    }
+    let id = runtime.entity_id();
+    if cx.try_global::<Runtimes>().is_none() {
+        return;
+    }
+    let Some(entry) = cx.global_mut::<Runtimes>().live.get_mut(&id) else {
+        return;
+    };
+    let owners = std::mem::take(&mut entry.retained);
+    for owner in owners {
+        owner.release(id, cx);
+    }
+}
+
 fn runtime(host: &Host, window: &Window, cx: &mut App) -> Option<Entity<Runtime>> {
     let extension = installed(host.extension())?;
-    Some(runtime_for(host, extension, window, cx))
+    Some(runtime_for(host, &extension, window, cx))
 }
 
 fn runtime_for(
     host: &Host,
-    extension: &'static Installed,
+    extension: &Arc<Installed>,
     window: &Window,
     cx: &mut App,
 ) -> Entity<Runtime> {
@@ -291,18 +332,18 @@ fn runtime_for(
         .retain(|_, id| runtimes.live.contains_key(id));
     runtimes.live.insert(id, entry);
     let package = match owner {
-        RuntimeOwner::SharedHost(_) => extension.id(),
-        RuntimeOwner::View(_) => host.extension(),
+        RuntimeOwner::SharedHost(_) => SharedString::from(&extension.manifest.id),
+        RuntimeOwner::View(_) => host.extension_key(),
     };
     runtimes.defaults.insert((owner, package), id);
     if let RuntimeOwner::SharedHost(_) = owner {
         let (owner, process) = (host.clone(), runtime.clone());
         cx.defer(move |cx| {
             if installed(owner.extension())
-                .and_then(|package| runtime_for_package(&owner, package, cx))
+                .and_then(|package| runtime_for_package(&owner, &package, cx))
                 .is_some_and(|runtime| runtime.entity_id() == process.entity_id())
             {
-                owner.retain_process(process.into(), cx);
+                retain_runtime_process(&process, &owner, cx);
             }
         });
     }
@@ -321,16 +362,16 @@ fn rehost_runtime(
         return;
     }
     cx.global_mut::<Runtimes>().defaults.insert(
-        (RuntimeOwner::SharedHost(host.identity()), host.extension()),
+        (RuntimeOwner::SharedHost(host.identity()), host.extension_key()),
         runtime.entity_id(),
     );
-    host.retain_process(runtime.clone().into(), cx);
+    retain_runtime_process(runtime, host, cx);
 }
 
 /// Only embedded settings pages and previews use isolated runtimes.
 fn mount_view(
     host: Host,
-    extension: &'static Installed,
+    extension: Arc<Installed>,
     kind: SurfaceKind,
     argument: Option<String>,
     isolated: Option<Lifetime>,
@@ -341,7 +382,7 @@ fn mount_view(
         Some(lifetime) => host.isolated(lifetime),
         None => host,
     };
-    let runtime = runtime_for(&host, extension, window, cx);
+    let runtime = runtime_for(&host, &extension, window, cx);
     cx.new(|cx| {
         let mut view = DeclarativeView::new(runtime, host, kind, argument, window, cx);
         view.embedded = isolated.is_some();
@@ -392,7 +433,7 @@ pub(in crate::ui) fn build_document(
 /// User package generation checks still happen at process launch.
 pub(in crate::ui) fn build_settings_surface(
     host: Host,
-    extension: &'static Installed,
+    extension: Arc<Installed>,
     surface_kind: SettingsSurface,
     window: &mut Window,
     cx: &mut App,
@@ -413,11 +454,12 @@ pub(super) fn reload_runtimes(cx: &mut App) {
     refresh_runtimes(|id| find_in(loaded.as_deref()?, id), cx);
 }
 
-fn refresh_runtimes(current: impl Fn(&str) -> Option<&'static Installed>, cx: &mut App) {
+fn refresh_runtimes(current: impl Fn(&str) -> Option<Arc<Installed>>, cx: &mut App) {
     let mut retired = HashSet::new();
     for runtime in live_runtimes(None, cx) {
         let accepts_views = runtime.update(cx, |runtime, cx| {
-            runtime.package_changed(current(runtime.extension_id()), cx);
+            let next = current(runtime.extension_id());
+            runtime.package_changed(next, cx);
             runtime.accepts_views()
         });
         if !accepts_views {
@@ -428,5 +470,68 @@ fn refresh_runtimes(current: impl Fn(&str) -> Option<&'static Installed>, cx: &m
         cx.global_mut::<Runtimes>()
             .defaults
             .retain(|_, id| !retired.contains(id));
+    }
+}
+
+#[cfg(test)]
+mod installation_ownership_tests {
+    use super::*;
+
+    fn fixture(revision: u64) -> Installed {
+        let value = serde_json::json!({
+            "protocol": 1, "id": "ownership-fixture", "title": "Ownership fixture",
+            "command": ["never-start"], "surfaces": {"content":{"languages":["diagram"]}},
+            "_meta": {"org.example/stress": "x".repeat(64 * 1024)}
+        });
+        Installed {
+            dir: "/synthetic-ownership-fixture".into(),
+            revision,
+            manifest: manifest::parse(&value.to_string()).unwrap(),
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn unchanged_installation_keeps_identity_and_old_revision_lives_only_with_its_owner() {
+        let original = reuse_installations(&[], vec![fixture(1)]);
+        let unchanged = reuse_installations(&original, vec![fixture(1)]);
+        assert!(Arc::ptr_eq(&original[0], &unchanged[0]));
+        let active = unchanged[0].clone();
+        let previous = Arc::downgrade(&active);
+        let changed = reuse_installations(&unchanged, vec![fixture(2)]);
+        assert!(!Arc::ptr_eq(&active, &changed[0]));
+        drop(original);
+        drop(unchanged);
+        assert_eq!(active.revision, 1);
+        assert_eq!(previous.upgrade().unwrap().revision, 1);
+        assert_eq!(changed[0].revision, 2);
+        drop(active);
+        assert!(previous.upgrade().is_none());
+
+        let last = Arc::downgrade(&changed[0]);
+        let removed = reuse_installations(&changed, vec![]);
+        assert!(removed.is_empty());
+        drop(changed);
+        assert!(last.upgrade().is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn repeated_legal_large_manifest_revisions_release_each_previous_generation() {
+        let mut catalog = reuse_installations(&[], vec![fixture(0)]);
+        let mut expired = Vec::new();
+        for revision in 1..100 {
+            let active = catalog[0].clone();
+            let previous = Arc::downgrade(&active);
+            let next = reuse_installations(&catalog, vec![fixture(revision)]);
+            assert!(!Arc::ptr_eq(&active, &next[0]));
+            catalog = next;
+            assert_eq!(previous.upgrade().unwrap().revision, revision - 1);
+            drop(active);
+            assert!(previous.upgrade().is_none());
+            expired.push(previous);
+        }
+        let current = Arc::downgrade(&catalog[0]);
+        drop(catalog);
+        assert!(current.upgrade().is_none());
+        assert!(expired.into_iter().all(|entry| entry.upgrade().is_none()));
     }
 }

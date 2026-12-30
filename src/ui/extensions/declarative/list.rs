@@ -11,7 +11,7 @@ use crate::ui::tip::{Tip as _, TooltipAnchor};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Chips shown before the «+k» one, Zed's `MAX_HISTORY_TAG_CHIPS`.
 const CHIPS: usize = 3;
@@ -43,9 +43,9 @@ impl Kind for ListRows {
         if count > 1 { "open" } else { "preview" }
     }
 
-    fn measure(&mut self, _: &[Rc<Row>]) {}
+    fn measure(&mut self, _: &[Arc<Row>]) {}
 
-    fn draw(&self, row: &Rc<Row>, index: usize, ring: bool, cx: &App) -> Stateful<Div> {
+    fn draw(&self, row: &Arc<Row>, index: usize, ring: bool, cx: &App) -> Stateful<Div> {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let hidden = row.chips.len().saturating_sub(CHIPS);

@@ -37,7 +37,7 @@ enum Destination {
 #[derive(Clone)]
 pub(in crate::ui) struct Host {
     workspace: WeakEntity<Workspace>,
-    extension: &'static str,
+    extension: SharedString,
     destination: Destination,
     runtime_scope: RuntimeScope,
 }
@@ -56,6 +56,37 @@ pub(in crate::ui) enum HostEvent {
 
 impl EventEmitter<HostEvent> for Workspace {}
 
+/// One successfully installed workspace process-retention slot.
+/// This never keeps the workspace or the process itself alive.
+pub(super) struct RetainedProcessOwner {
+    workspace: WeakEntity<Workspace>,
+    key: SharedString,
+}
+
+impl RetainedProcessOwner {
+    pub(super) fn same_slot(&self, other: &Self) -> bool {
+        self.workspace.entity_id() == other.workspace.entity_id() && self.key == other.key
+    }
+
+    pub(super) fn is_alive(&self) -> bool {
+        self.workspace.upgrade().is_some()
+    }
+
+    pub(super) fn release(self, retired: EntityId, cx: &mut App) {
+        let _ = self.workspace.update(cx, |workspace, _| {
+            // A newer/default runtime may have replaced this slot since the
+            // original registration. Never remove its process.
+            if workspace
+                .extension_processes
+                .get(&self.key)
+                .is_some_and(|process| process.entity_id() == retired)
+            {
+                workspace.extension_processes.remove(&self.key);
+            }
+        });
+    }
+}
+
 impl Host {
     pub(in crate::ui) fn document_title(
         &self,
@@ -67,20 +98,27 @@ impl Host {
         if !self.runtime_scope.lifetime.session() {
             return;
         }
-        let id = crate::tabs::document(self.extension, argument);
+        let id = crate::tabs::document(self.extension(), argument);
         let _ = self.workspace.update(cx, |workspace, cx| {
             workspace.set_document_title_for_view(self.pinned_root(), &id, view, title, cx);
         });
     }
-    pub(in crate::ui) fn retain_process(&self, process: AnyEntity, cx: &mut App) {
+    pub(super) fn retain_process(
+        &self,
+        process: AnyEntity,
+        cx: &mut App,
+    ) -> Option<RetainedProcessOwner> {
         if !self.retains_process() {
-            return;
+            return None;
         }
-        let _ = self.workspace.update(cx, |workspace, _| {
-            workspace
-                .extension_processes
-                .insert(self.extension, process);
-        });
+        let key = self.extension_key();
+        self.workspace.update(cx, |workspace, _| {
+            workspace.extension_processes.insert(key.clone(), process);
+        }).ok()?;
+        Some(RetainedProcessOwner {
+            workspace: self.workspace.clone(),
+            key,
+        })
     }
     pub(in crate::ui) fn session_snapshot<'a>(
         &self,
@@ -219,14 +257,19 @@ impl Host {
             .or_else(|| self.inherited_root(&root).cloned())
     }
 
-    pub(in crate::ui) fn new(workspace: WeakEntity<Workspace>, extension: &'static str) -> Self {
+    pub(in crate::ui) fn new(
+        workspace: WeakEntity<Workspace>,
+        extension: impl Into<SharedString>,
+    ) -> Self {
+        let extension = extension.into();
+        let content_only = super::find(extension.as_ref())
+            .is_some_and(|entry| !entry.manifest.dependencies.core);
         Self {
             workspace,
             extension,
             destination: Destination::Panel,
             runtime_scope: RuntimeScope {
-                content_only: super::find(extension)
-                    .is_some_and(|entry| !entry.manifest.dependencies.core),
+                content_only,
                 ..RuntimeScope::default()
             },
         }
@@ -280,14 +323,20 @@ impl Host {
     }
 
     /// Id of the extension this host was handed to.
-    pub(in crate::ui) fn extension(&self) -> &'static str {
-        self.extension
+    pub(in crate::ui) fn extension(&self) -> &str {
+        self.extension.as_ref()
     }
 
-    pub(in crate::ui) fn with_extension(&self, extension: &'static str) -> Self {
+    /// Owned identity for deferred callbacks and composite map keys.
+    pub(in crate::ui) fn extension_key(&self) -> SharedString {
+        self.extension.clone()
+    }
+
+    pub(in crate::ui) fn with_extension(&self, extension: impl Into<SharedString>) -> Self {
+        let extension = extension.into();
         let mut runtime_scope = self.runtime_scope;
         runtime_scope.content_only |=
-            super::find(extension).is_some_and(|entry| !entry.manifest.dependencies.core);
+            super::find(extension.as_ref()).is_some_and(|entry| !entry.manifest.dependencies.core);
         Self {
             extension,
             runtime_scope,
@@ -442,7 +491,7 @@ impl Host {
         }
         let id = workspace.focused_tab(cx)?;
         let (owner, argument) = crate::tabs::split_document(&id)?;
-        (owner == self.extension).then(|| argument.to_string())
+        (owner == self.extension()).then(|| argument.to_string())
     }
 
     /// Calls `on_event` for every host event while `cx`'s entity lives.
@@ -471,7 +520,7 @@ impl Host {
     /// view. A preview tab is replaced by the next preview until it is kept.
     pub(in crate::ui) fn open_document(
         &self,
-        extension: &'static str,
+        extension: &str,
         argument: &str,
         open: OpenDocument,
         window: &mut Window,
@@ -492,7 +541,7 @@ impl Host {
     }
 
     /// Brings an extension forward: opens or shows its panel.
-    pub(in crate::ui) fn activate(&self, id: &'static str, window: &mut Window, cx: &mut App) {
+    pub(in crate::ui) fn activate(&self, id: &str, window: &mut Window, cx: &mut App) {
         if !self.runtime_scope.lifetime.session() {
             return;
         }

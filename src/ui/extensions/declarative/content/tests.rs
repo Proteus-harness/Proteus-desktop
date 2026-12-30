@@ -449,10 +449,10 @@ fn borrowed_context_preserves_legacy_population_and_update_semantics() {
 fn reply_bodies_share_only_live_matching_routes() {
     use std::sync::Arc;
     let mut cache = super::BodyContext::default();
-    let routes = [("a", "one"), ("a", "two"), ("b", "two")];
+    let routes = [("a", "one"), ("a", "two"), ("b", "two")].map(|(language,id)| (language.into(),id.into()));
     let first = cache.for_routes(&routes);
     assert!(Arc::ptr_eq(&first, &cache.for_routes(&routes)));
-    let reordered = cache.for_routes(&[("a", "two"), ("a", "one"), ("b", "two")]);
+    let reordered = cache.for_routes(&[("a", "two"), ("a", "one"), ("b", "two")].map(|(language,id)| (language.into(),id.into())));
     assert_eq!(first["contributors"]["a"], "one");
     assert_eq!(reordered["contributors"]["a"], "two");
     assert_eq!(reordered["languages"], json!(["a", "a", "b"]));
@@ -466,13 +466,13 @@ fn reply_bodies_share_only_live_matching_routes() {
 #[test]
 fn inline_siblings_share_one_snapshot_until_their_routes_change() {
     use std::sync::Arc;
-    let routes = super::inline_context(&[("math", "first"), ("latex", "second")]);
+    let routes = super::inline_context(&[("math", "first"), ("latex", "second")].map(|(language,id)| (language.into(),id.into())));
     let left = ContentView::child_payload("math", "a", routes.clone());
     let right = ContentView::child_payload("latex", "b", routes.clone());
     assert!(Arc::ptr_eq(&left.context, &right.context));
     let updated = super::updated_content(&left, "math", "a+b", &routes, Arc::clone).unwrap();
     assert!(Arc::ptr_eq(&updated.context, &right.context));
-    let changed = super::inline_context(&[("math", "first"), ("latex", "third")]);
+    let changed = super::inline_context(&[("math", "first"), ("latex", "third")].map(|(language,id)| (language.into(),id.into())));
     let rebound = super::updated_content(&updated, "math", "a+b", &changed, Arc::clone).unwrap();
     assert_eq!(rebound.source_revision, Some(2));
     assert!(Arc::ptr_eq(&rebound.context, &changed));
@@ -489,7 +489,7 @@ fn unstarted_content(
     use crate::declarative::manifest::Installed;
     use crate::ui::extensions::{Host, host::Lifetime};
 
-    let installed = Box::leak(Box::new(Installed {
+    let installed = Arc::new(Installed {
         dir: "/synthetic-readiness".into(),
         revision: 0,
         manifest: serde_json::from_value(json!({
@@ -497,11 +497,11 @@ fn unstarted_content(
             "command":["never-start"], "surfaces":{"content":{"languages":["fixture"]}}
         }))
         .unwrap(),
-    }));
+    });
     let host =
         Host::new(WeakEntity::new_invalid(), "readiness-fixture").isolated(Lifetime::Preview);
     let runtime =
-        cx.new(|cx| super::super::runtime::Runtime::new(installed, host.clone(), window, cx));
+        cx.new(|cx| super::super::runtime::Runtime::new(&installed, host.clone(), window, cx));
     // Attach the native surface without starting a renderer process. The
     // test supplies accepted protocol trees directly, not a fake parser.
     runtime.update(cx, |runtime, _| runtime.error = Some("hold startup".into()));
@@ -528,7 +528,7 @@ fn unstarted_content(
             }),
             rendered,
             content: source,
-            extension: "readiness-fixture",
+            extension: "readiness-fixture".into(),
             lifetime: Lifetime::Preview,
             show_source: false,
             body: false,
@@ -544,7 +544,7 @@ fn unstarted_content(
 fn native_inline_snapshot_reuses_payload_for_equal_source_and_routing() {
     use super::*;
 
-    let first = [("math", "first"), ("math", "second"), ("latex", "first")];
+    let first: [LanguageBinding; 3] = [("math", "first"), ("math", "second"), ("latex", "first")].map(|(language,id)| (language.into(),id.into()));
     let context = inline_context(&first);
     assert_eq!(
         *context,
@@ -552,7 +552,7 @@ fn native_inline_snapshot_reuses_payload_for_equal_source_and_routing() {
             "contributors":{"math":"first","latex":"first"}})
     );
     // Another language changes winner without remounting the math renderer.
-    let rerouted = [("math", "first"), ("math", "second"), ("latex", "second")];
+    let rerouted: [LanguageBinding; 3] = [("math", "first"), ("math", "second"), ("latex", "second")].map(|(language,id)| (language.into(),id.into()));
     let changed = inline_context(&rerouted);
     let mut app = ::gpui::TestAppContext::single();
     app.update(|cx| {
@@ -624,7 +624,7 @@ impl ContentView {
     }
 
     pub(in crate::ui) fn test_set_settled_body(&mut self, cx: &mut gpui_kit::Context<Self>) {
-        self.extension = "markdown-render";
+        self.extension = "markdown-render".into();
         self.body = true;
         self.body_layout = Some(std::rc::Rc::new(std::cell::Cell::new(Some(
             super::BodyLayout {
@@ -1044,8 +1044,10 @@ fn table_filter_keeps_its_query_after_the_surface_leaves_the_frame() {
 
 #[test]
 fn package_selection_and_content_are_from_the_same_revision() {
+    use gpui_kit::SharedString;
     use crate::declarative::manifest::Installed;
     use crate::preferences::ExtensionPreferences;
+    use std::sync::Arc;
 
     fn fixture(id: &str, revision: u64, language: &str, media_type: &str) -> Installed {
         Installed {
@@ -1070,41 +1072,41 @@ fn package_selection_and_content_are_from_the_same_revision() {
         ..Default::default()
     };
     let snapshot =
-        crate::order::saved_then_rest(&prefs.order, initial.iter().copied(), Installed::id, Some);
+        crate::order::saved_then_rest(&prefs.order, initial.iter(), |entry| entry.id(), |entry| Some(Arc::clone(entry)));
 
     let changed = fixture("b", 2, "chart", "text/x-chart");
     let replaced = super::super::reuse_installations(&initial, vec![a, changed]);
-    assert!(std::ptr::eq(initial[0], replaced[0]));
-    assert!(!std::ptr::eq(initial[1], replaced[1]));
+    assert!(Arc::ptr_eq(&initial[0], &replaced[0]));
+    assert!(!Arc::ptr_eq(&initial[1], &replaced[1]));
 
-    let select = |entries, enabled: fn(&str) -> bool| {
-        let languages = super::language_entries(super::contributors(entries, enabled));
+    let select = |entries: &[Arc<Installed>], enabled: fn(&str) -> bool| {
+        let languages = super::language_entries(super::contributors(entries.iter().map(Arc::as_ref), enabled));
         languages
             .filter(|(name, _)| *name == "diagram")
-            .map(|(_, id)| id)
+            .map(|(_, id)| id.to_owned())
             .next()
     };
-    assert_eq!(select(snapshot.clone(), |_| true), Some("b"));
-    assert_eq!(select(snapshot.clone(), |id| id != "b"), Some("a"));
+    assert_eq!(select(&snapshot, |_| true), Some("b".into()));
+    assert_eq!(select(&snapshot, |id| id != "b"), Some("a".into()));
     assert_eq!(
         super::select_body_routes(
             ["text/x-diagram", "text/x-chart"],
-            super::contributors(snapshot, |_| true)
+            super::contributors(snapshot.iter().map(Arc::as_ref), |_| true)
         ),
-        ([Some("b"), None], vec![("diagram", "b"), ("diagram", "a")]),
+        ([Some(SharedString::from("b")), None], vec![(SharedString::from("diagram"), SharedString::from("b")), (SharedString::from("diagram"), SharedString::from("a"))]),
     );
 
     let next =
-        crate::order::saved_then_rest(&prefs.order, replaced.into_iter(), Installed::id, Some);
-    assert_eq!(select(next.clone(), |_| true), Some("a"));
+        crate::order::saved_then_rest(&prefs.order, replaced.iter(), |entry| entry.id(), |entry| Some(Arc::clone(entry)));
+    assert_eq!(select(&next, |_| true), Some("a".into()));
     assert_eq!(
         super::select_body_routes(
             ["text/x-diagram", "text/x-chart"],
-            super::contributors(next, |_| true)
+            super::contributors(next.iter().map(Arc::as_ref), |_| true)
         ),
         (
-            [Some("a"), Some("b")],
-            vec![("chart", "b"), ("diagram", "a")]
+            [Some(SharedString::from("a")), Some(SharedString::from("b"))],
+            vec![(SharedString::from("chart"), SharedString::from("b")), (SharedString::from("diagram"), SharedString::from("a"))]
         ),
     );
 }
@@ -1112,33 +1114,35 @@ fn package_selection_and_content_are_from_the_same_revision() {
 #[test]
 fn document_renderer_preserves_global_format_priority_with_one_catalog_pass() {
     use super::{ContentSurface, first_document_renderer};
+    use gpui_kit::SharedString;
     use std::cell::Cell;
+    use std::sync::Arc;
 
     let surface = |languages: &[&str], formats: &[&str]| ContentSurface {
-        languages: languages.iter().map(|s| s.to_string()).collect(),
+        languages: languages.iter().map(|s| Arc::<str>::from(*s)).collect(),
         formats: formats.iter().map(|s| s.to_string()).collect(),
     };
     let catalog = [
-        ("first-language", surface(&["kind"], &[])),
-        ("second-language", surface(&["kind"], &[])),
-        ("first-format", surface(&[], &["kind"])),
-        ("second-format", surface(&[], &["kind"])),
+        (Arc::<str>::from("first-language"), surface(&["kind"], &[])),
+        (Arc::<str>::from("second-language"), surface(&["kind"], &[])),
+        (Arc::<str>::from("first-format"), surface(&[], &["kind"])),
+        (Arc::<str>::from("second-format"), surface(&[], &["kind"])),
     ];
     let visited = Cell::new(0);
     let entries = || {
         catalog
             .iter()
-            .map(|(id, entry)| (*id, entry))
+            .map(|(id, entry)| (id, entry))
             .inspect(|_| visited.set(visited.get() + 1))
     };
     assert_eq!(
         first_document_renderer("kind", entries()),
-        Some("first-format")
+        Some(SharedString::from("first-format"))
     );
     assert_eq!(visited.replace(0), 3);
     assert_eq!(
         first_document_renderer("kind", entries().take(2)),
-        Some("first-language")
+        Some(SharedString::from("first-language"))
     );
     assert_eq!(visited.replace(0), 2);
     assert_eq!(first_document_renderer("missing", entries()), None);
@@ -1174,12 +1178,18 @@ fn collapsed_disclosure_does_not_hold_layout_for_retained_pending_content() {
     outer_runtime.update(visual, |runtime, _| runtime.error = None);
     child_runtime.update(visual, |runtime, _| runtime.error = None);
     visual.update(|_, cx| {
-        let renderer = child.read(cx).extension;
-        let content = Box::leak(Box::new(ContentSurface {
-            languages: vec!["disclosure-inert-fixture-language".into()],
-            formats: vec![],
-        }));
-        cx.set_global(TestContributors(vec![(renderer, content)]));
+        assert_eq!(child.read(cx).extension.as_ref(), "readiness-fixture");
+        let renderer = "readiness-fixture";
+        let installed = Arc::new(Installed {
+            dir: "/synthetic-readiness-routes".into(),
+            revision: 0,
+            manifest: serde_json::from_value(json!({
+                "protocol": 1, "id": renderer, "title": "Readiness fixture",
+                "command": ["never-start"],
+                "surfaces": {"content": {"languages": ["disclosure-inert-fixture-language"]}}
+            })).unwrap(),
+        });
+        cx.set_global(TestContributors(vec![installed]));
     });
     let (surface, root, preview) = visual.update(|window, cx| {
         let surface = outer.update(cx, |outer, _| {
@@ -1525,4 +1535,32 @@ fn an_equal_count_does_not_hide_duplicate_names_or_an_extra_contributor() {
     assert!(matches!(corrected, Cow::Owned(_)));
     assert_eq!(corrected["contributors"], json!({"tex":"one","math":"two"}));
     assert_eq!(corrected["languages"], invalid["languages"]);
+}
+
+#[test]
+fn owned_route_labels_share_dynamic_manifest_bytes_and_preserve_wire_values() {
+    use super::*;
+    let id = "dynamic-renderer-identity-with-long-name".to_owned();
+    let language = "dynamic-renderer-language-with-long-name".to_owned();
+    let encoded = json!({
+        "protocol": 1, "id": id, "title": "Fixture", "command": ["never-start"],
+        "surfaces": {"content":{"languages": [language], "formats": ["text/x-fixture"]}}
+    }).to_string();
+    let manifest = crate::declarative::manifest::parse(&encoded).unwrap();
+    let content = manifest.surfaces.content.as_ref().unwrap();
+    let id_bytes = manifest.id.as_ptr();
+    let language_bytes = content.languages[0].as_ptr();
+
+    let ([renderer], routes) = select_body_routes(["text/x-fixture"], [(&manifest.id, content)].into_iter());
+    let renderer = renderer.unwrap();
+    assert_eq!(renderer.as_ptr(), id_bytes);
+    assert_eq!(routes[0].0.as_ptr(), language_bytes);
+    assert_eq!(routes[0].1.as_ptr(), id_bytes);
+
+    let borrowed = context_with_languages(&serde_json::Value::Null, &[(language.as_str(), id.as_str())]).into_owned();
+    drop(manifest);
+    assert_eq!(renderer.as_ref(), id.as_str());
+    assert_eq!(routes[0].0.as_ref(), language.as_str());
+    let owned = context_with_languages(&serde_json::Value::Null, &routes).into_owned();
+    assert_eq!(serde_json::to_vec(&owned).unwrap(), serde_json::to_vec(&borrowed).unwrap());
 }

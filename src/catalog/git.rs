@@ -5,6 +5,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     sync::{Arc, LazyLock, Mutex},
@@ -50,8 +51,8 @@ fn run(args: &[&str], dir: &Path, input: Option<&[u8]>) -> Result<Vec<u8>> {
     result
 }
 
-/// Commands with a known bounded payload may write to disk without retaining
-/// their complete output in the client process.
+/// Commands whose output can be consumed from disk need not retain
+/// their complete stdout in the client process.
 fn run_to_file(args: &[&str], dir: &Path, input: Option<&[u8]>, out: &Path) -> Result<()> {
     with_git(
         args,
@@ -406,23 +407,74 @@ fn list(repo: &str, commit: &str, paths: &[&str], trees: bool, dir: &Path) -> Re
     }
     args.extend(["--", commit]);
     args.extend(paths);
-    let output = run(&args, dir, None)?;
-    String::from_utf8(output)
-        .context("git вернул не UTF-8 путь")?
-        .split('\0')
-        .filter(|record| !record.is_empty())
-        .map(|record| {
-            let (meta, path) = record.split_once('\t').context("Неверный вывод git")?;
-            let mut meta = meta.split(' ');
-            let (mode, kind, oid) = (meta.next(), meta.next(), meta.next());
-            Ok(Item {
-                mode: mode.context("Неверный вывод git")?.to_owned(),
-                kind: kind.context("Неверный вывод git")?.to_owned(),
-                oid: oid.context("Неверный вывод git")?.to_owned(),
-                path: path.to_owned(),
-            })
-        })
-        .collect()
+    let out = dir.join(format!(".git-result-{}", uuid::Uuid::new_v4()));
+    let result = run_to_file(&args, dir, None, &out)
+        .and_then(|()| list_records(BufReader::new(std::fs::File::open(&out)?)));
+    let _ = std::fs::remove_file(out);
+    result
+}
+
+fn list_record(record: &str) -> Result<Item> {
+    let (meta, path) = record.split_once('\t').context("Неверный вывод git")?;
+    let mut meta = meta.split(' ');
+    let (mode, kind, oid) = (meta.next(), meta.next(), meta.next());
+    Ok(Item {
+        mode: mode.context("Неверный вывод git")?.to_owned(),
+        kind: kind.context("Неверный вывод git")?.to_owned(),
+        oid: oid.context("Неверный вывод git")?.to_owned(),
+        path: path.to_owned(),
+    })
+}
+
+/// Parse one NUL-delimited record at a time out of Git's captured stdout.
+/// The original reader validated UTF-8 over the entire stream before it
+/// reported a malformed record. Preserve that precedence, and continue
+/// reading even after a parse error so an I/O error still takes priority.
+fn list_records(mut input: impl BufRead) -> Result<Vec<Item>> {
+    let mut items = Vec::new();
+    let mut buffer = Vec::new();
+    let mut offset = 0;
+    let mut parse_error = None;
+    let mut utf8_error = None;
+    loop {
+        buffer.clear();
+        if input.read_until(0, &mut buffer)? == 0 {
+            break;
+        }
+        if utf8_error.is_none() {
+            match std::str::from_utf8(&buffer) {
+                Ok(record) if parse_error.is_none() => {
+                    let record = record.strip_suffix('\0').unwrap_or(record);
+                    if !record.is_empty() {
+                        match list_record(record) {
+                            Ok(item) => items.push(item),
+                            Err(error) => {
+                                parse_error = Some(error);
+                                items = Vec::new();
+                            }
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    // Utf8Error's index is relative to this record. Report
+                    // the same absolute byte index as the old full reader.
+                    let index = offset + error.valid_up_to();
+                    let cause = match error.error_len() {
+                        Some(len) => anyhow::anyhow!("invalid utf-8 sequence of {len} bytes from index {index}"),
+                        None => anyhow::anyhow!("incomplete utf-8 byte sequence from index {index}"),
+                    };
+                    utf8_error = Some(cause.context("git вернул не UTF-8 путь"));
+                    items = Vec::new();
+                }
+            }
+        }
+        offset += buffer.len();
+    }
+    match utf8_error.or(parse_error) {
+        Some(error) => Err(error),
+        None => Ok(items),
+    }
 }
 
 /// Writes `files` of the commit into `worktree`, fetching the missing ones
@@ -500,4 +552,59 @@ fn fetch_files(repo: &str, oids: &str, dir: &Path) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     Ok(Some(present))
+}
+
+
+#[cfg(test)]
+mod ls_tree_record_tests {
+    use super::*;
+
+    #[test]
+    fn list_records_preserves_paths_order_and_error_precedence() {
+        use std::io::Cursor;
+
+        let mut input = b"100644 blob abc\tfirst\0\0".to_vec();
+        input.extend_from_slice("040000 tree def\tпапка\tline\nend\0".as_bytes());
+        input.extend_from_slice(b"100644 blob xyz\tundelimited");
+        for capacity in [1, 3, 16, 8192] {
+            let items = list_records(BufReader::with_capacity(capacity, Cursor::new(&input))).unwrap();
+            let rows: Vec<_> = items.iter().map(|item|
+                (item.mode.as_str(), item.kind.as_str(), item.oid.as_str(), item.path.as_str())).collect();
+            assert_eq!(rows, [
+                ("100644", "blob", "abc", "first"),
+                ("040000", "tree", "def", "папка\tline\nend"),
+                ("100644", "blob", "xyz", "undelimited"),
+            ]);
+        }
+
+        let error = |input: &[u8]| list_records(Cursor::new(input)).err().unwrap();
+        assert_eq!(error(b"bad\0").to_string(), "Неверный вывод git");
+        let input = b"bad\0good blob id\tname\0bad\xff";
+        let want = String::from_utf8(input.to_vec()).context("git вернул не UTF-8 путь").unwrap_err();
+        assert_eq!(format!("{:#}", error(input)), format!("{want:#}"));
+        let input = b"100644 blob abc\tvalid\0bad\xf0\x9f";
+        let want = String::from_utf8(input.to_vec()).context("git вернул не UTF-8 путь").unwrap_err();
+        assert_eq!(format!("{:#}", error(input)), format!("{want:#}"));
+    }
+
+    #[test]
+    fn read_errors_still_take_precedence_over_record_errors() {
+        use std::io::{self, Read};
+
+        struct Broken<'a>(Option<&'a [u8]>);
+        impl Read for Broken<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                if let Some(bytes) = self.0.take() {
+                    out[..bytes.len()].copy_from_slice(bytes);
+                    Ok(bytes.len())
+                } else {
+                    Err(io::Error::other("broken output"))
+                }
+            }
+        }
+        for bytes in [b"bad\0".as_slice(), b"bad\xff\0", b"100644 blob abc\tvalid\0"] {
+            let error = list_records(BufReader::new(Broken(Some(bytes)))).err().unwrap();
+            assert_eq!(error.to_string(), "broken output");
+        }
+    }
 }

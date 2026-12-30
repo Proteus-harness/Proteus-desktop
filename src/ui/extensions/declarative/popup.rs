@@ -188,8 +188,10 @@ impl DeclarativeBadge {
                             cx.stop_propagation();
                         } else if event.keystroke.key == "escape" {
                             let action = super::installed(this.host.extension())
-                                .and_then(|extension| extension.manifest.surfaces.popup.as_ref())
-                                .and_then(|popup| popup.escape_action.clone());
+                                .and_then(|extension| {
+                                    extension.manifest.surfaces.popup.as_ref()
+                                        .and_then(|popup| popup.escape_action.clone())
+                                });
                             if let Some(action) = action
                                 && let Some(popup) = this.popup.current()
                             {
