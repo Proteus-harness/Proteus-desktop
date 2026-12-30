@@ -229,3 +229,116 @@ fn remote_stop_settles_its_error_without_clearing_a_different_failure() {
         }
     });
 }
+
+fn failed_snapshot(seq: u64, status: AppRunStatus, role: &str, text: &str) -> AppServerEvent {
+    let mut last = run("vpn", status);
+    last.error = Some("connection refused".into());
+    AppServerEvent::SessionSnapshot {
+        snapshot: Box::new(AppSessionSnapshot {
+            session_id: Uuid::from_u128(3),
+            stream_id: "synthetic-stream".into(),
+            seq,
+            root_thread_id: Some(Uuid::from_u128(1)),
+            history: None,
+            execution: AppExecutionState {
+                active: None,
+                last: Some(last),
+            },
+            transcript: vec![proteus_contracts::app_protocol::AppTranscriptMessage {
+                timestamp_ms: None,
+                message_id: None,
+                role: role.into(),
+                text: text.into(),
+                phase: None,
+                images: vec![],
+                subagent: None,
+                turn_metrics: None,
+                streaming: false,
+                tool: None,
+            }],
+        }),
+    }
+}
+
+#[::core::prelude::v1::test]
+fn transcript_failure_replaces_early_notice_and_suppresses_late_duplicate() {
+    let (mut app, chat) = test_chat();
+    let error = || AppServerEvent::Error {
+        message: "connection refused".into(),
+    };
+    chat.update(&mut app, |chat, cx| {
+        apply(
+            chat,
+            execution(Some(run("vpn", AppRunStatus::Running)), None),
+            cx,
+        );
+        apply(chat, error(), cx);
+        assert!(chat.notice.current(Kind::Error).is_none(), "no flash");
+        let mut failed = run("vpn", AppRunStatus::Error);
+        failed.error = Some("connection refused".into());
+        apply(chat, execution(None, Some(failed)), cx);
+        apply(
+            chat,
+            failed_snapshot(
+                1,
+                AppRunStatus::Error,
+                "system",
+                "AppServer error: connection refused",
+            ),
+            cx,
+        );
+        assert!(chat.notice.error.is_none());
+        assert_eq!(
+            chat.session
+                .transcript
+                .entries()
+                .last()
+                .unwrap()
+                .display_text(),
+            "AppServer error: connection refused"
+        );
+        apply(chat, error(), cx);
+        assert!(chat.notice.error.is_none());
+        chat.show_error("attachment failed", cx);
+        apply(chat, error(), cx);
+        assert_eq!(
+            chat.notice.current(Kind::Error).unwrap().text.as_str(),
+            "attachment failed"
+        );
+    });
+}
+
+#[::core::prelude::v1::test]
+fn only_the_corresponding_system_row_can_hide_a_stream_error() {
+    for (role, text, suppressed) in [
+        ("system", "AppServer timeout: connection refused", true),
+        ("system", "AppServer timeout: different failure", false),
+        ("assistant", "AppServer timeout: connection refused", false),
+        ("user", "AppServer timeout: connection refused", false),
+    ] {
+        let (mut app, chat) = test_chat();
+        chat.update(&mut app, |chat, cx| {
+            apply(
+                chat,
+                execution(Some(run("vpn", AppRunStatus::Running)), None),
+                cx,
+            );
+            apply(
+                chat,
+                failed_snapshot(1, AppRunStatus::Timeout, role, text),
+                cx,
+            );
+        });
+        app.run_until_parked();
+        app.background_executor
+            .advance_clock(Duration::from_secs(1));
+        app.run_until_parked();
+        chat.update(&mut app, |chat, _| {
+            assert_eq!(
+                chat.notice.current(Kind::Error).is_none(),
+                suppressed,
+                "{role}: {text}"
+            );
+        });
+    }
+}

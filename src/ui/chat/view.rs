@@ -65,6 +65,23 @@ impl Render for Chat {
                 (start, cx.new(|_| super::tool_row::ElapsedView::run(start)))
             });
         }
+        // The provider has its own transport retry budget. Only elapsed time
+        // is observable here. A chain already has its own root-run clock.
+        let wait = self.session.feedback.model_wait_started().filter(|_| {
+            activity_chain.is_none()
+                && self.session.external.is_none()
+                && activity
+                    .as_ref()
+                    .is_some_and(|a| a.animated && a.inline_key.is_none())
+        });
+        if self.model_elapsed.as_ref().map(|(start, _)| *start) != wait {
+            self.model_elapsed = wait.map(|start| {
+                (
+                    start,
+                    cx.new(|_| super::tool_row::ElapsedView::waiting(start)),
+                )
+            });
+        }
         let caption_changed = activity.as_ref().is_some_and(|activity| {
             self.thinking_caption.update(cx, |caption, cx| {
                 caption.set_caption(activity.text, activity.animated, cx)
@@ -397,6 +414,7 @@ impl Chat {
         h_flex()
             .min_w_0()
             .child(self.thinking_caption.clone())
+            .children(self.model_elapsed.as_ref().map(|(_, timer)| timer.clone()))
             .into_any_element()
     }
 

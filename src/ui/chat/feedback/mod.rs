@@ -46,7 +46,7 @@ enum Phase {
     Running,
     Preparing,
     Compacting,
-    Model,
+    Model(Instant),
     Thinking,
     Writing,
     Tools,
@@ -305,8 +305,13 @@ impl Feedback {
             | Event::HistoryCompactionCompleted { .. } => Phase::Preparing,
             Event::HistoryCompactionStarted { .. } => Phase::Compacting,
             // One pending caption across hooks, transport retries and the wait for output.
-            Event::ModelRequestPrepared { .. } => Phase::Model,
-            Event::ModelResponseReceived { .. } if before == Phase::Model => Phase::Running,
+            Event::ModelRequestPrepared { .. } => match before {
+                Phase::Model(_) => before,
+                _ => Phase::Model(Instant::now()),
+            },
+            Event::ModelResponseReceived { .. } if matches!(before, Phase::Model(_)) => {
+                Phase::Running
+            }
             Event::AssistantReasoningDelta { .. }
             | Event::AssistantReasoningTextDelta { .. }
             | Event::AssistantReasoningMessageCompleted { .. } => Phase::Thinking,
@@ -340,7 +345,14 @@ impl Feedback {
             Phase::Running => Some("Работаю…"),
             Phase::Preparing => Some("Готовлю контекст…"),
             Phase::Compacting => Some("Сжимаю историю…"),
-            Phase::Model => Some("Соединение…"),
+            Phase::Model(_) => Some("Ожидаю модель…"),
+            _ => None,
+        }
+    }
+
+    pub fn model_wait_started(&self) -> Option<Instant> {
+        match self.phase {
+            Phase::Model(start) => Some(start),
             _ => None,
         }
     }

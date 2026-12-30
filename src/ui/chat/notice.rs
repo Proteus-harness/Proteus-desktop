@@ -35,6 +35,8 @@ fn notice_duration(text: &str) -> Duration {
 pub(super) struct Notice {
     info: Option<Message>,
     error: Option<Message>,
+    // Stream failures can precede their durable row by a few frames.
+    error_grace: Option<Task<()>>,
     cancel: Option<CancelNotice>,
     /// Counts the notes, so each one fades in afresh.
     count: usize,
@@ -74,6 +76,7 @@ impl Notice {
     fn current(&self, kind: Kind) -> Option<&Message> {
         match kind {
             Kind::Info => self.info.as_ref(),
+            Kind::Error if self.error_grace.is_some() => None,
             Kind::Error => self.error.as_ref(),
             Kind::CancelPending => self.cancel.as_ref()?.message.as_ref(),
         }
@@ -123,9 +126,70 @@ impl Chat {
         {
             return;
         }
+        self.notice.error_grace = None;
         let message = self.notice.message(text);
         self.notice.error = Some(message);
         cx.notify();
+    }
+
+    /// Core projects a settled failure as a system row in the live tail. Never
+    /// search older turns or the text of a user, assistant or tool message.
+    fn failure_in_chat(&self, message: &str) -> bool {
+        if self.session.execution.active.is_some() {
+            return false;
+        }
+        let Some(row) = self.session.transcript.entries().last() else {
+            return false;
+        };
+        if row.role != crate::transcript::Role::System
+            || row.tool.is_some()
+            || row.subagent.is_some()
+        {
+            return false;
+        }
+        let Some((prefix, detail)) = row.text.split_once(": ") else {
+            return false;
+        };
+        matches!(prefix, "AppServer error" | "AppServer timeout")
+            && (detail.trim() == message.trim()
+                || matches!(
+                    (prefix, detail, message),
+                    (
+                        "AppServer error",
+                        "turn failed",
+                        "Выполнение завершилось с ошибкой"
+                    ) | (
+                        "AppServer timeout",
+                        "turn timed out",
+                        "Истекло время выполнения"
+                    )
+                ))
+    }
+
+    /// Stream, execution and replacement snapshot can arrive in either order.
+    /// Give the row a chance to arrive without flashing a second copy. Local
+    /// errors (failed send, attachment, etc.) still appear immediately.
+    pub(super) fn show_stream_error(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.failure_in_chat(&text)
+            || self
+                .notice
+                .error
+                .as_ref()
+                .is_some_and(|m| m.text.as_str() == text)
+        {
+            return;
+        }
+        self.show_error(text, cx);
+        self.notice.error_grace = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(450))
+                .await;
+            this.update(cx, |this, cx| {
+                this.notice.error_grace = None;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Start once per authoritative CancelRequested run, including a reconnect
@@ -134,18 +198,15 @@ impl Chat {
         // An asynchronous send publishes its error text before the typed
         // settlement. Retire only the matching cancellation, keeping other
         // failures (including a failed history refresh) actionable.
-        if self.session.execution.active.is_none()
-            && let Some(last) = self.session.execution.last.as_ref()
-            && last.status == AppRunStatus::Canceled
-            && let Some(detail) = last.error.as_deref()
-            && self
-                .notice
-                .error
-                .as_ref()
-                .is_some_and(|error| error.text.as_ref() == detail)
+        if let Some(error) = self.notice.error.as_ref()
+            && (self.failure_in_chat(&error.text)
+                || (self.session.execution.active.is_none()
+                    && self.session.execution.last.as_ref().is_some_and(|last| {
+                        last.status == AppRunStatus::Canceled
+                            && last.error.as_deref() == Some(error.text.as_str())
+                    })))
         {
-            self.notice.error = None;
-            cx.notify();
+            self.clear_error(cx);
         }
         let Some(run) = self.session.stopping_run() else {
             self.notice.cancel = None;
@@ -190,6 +251,7 @@ impl Chat {
     }
 
     pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
+        self.notice.error_grace = None;
         if self.notice.error.take().is_some() {
             cx.notify();
         }

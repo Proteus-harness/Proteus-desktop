@@ -279,7 +279,7 @@ impl Chat {
                     cx.emit(ChatEvent::RunSettled);
                 }
                 if let Some(error) = error {
-                    self.show_error(error, cx);
+                    self.show_stream_error(error, cx);
                 }
                 display_changes = Some((display, anchor));
                 change
@@ -297,7 +297,7 @@ impl Chat {
                     cx.emit(ChatEvent::RunSettled);
                 }
                 if let Some(error) = error {
-                    self.show_error(error, cx);
+                    self.show_stream_error(error, cx);
                 }
                 Change::None
             }
@@ -357,7 +357,7 @@ impl Chat {
                 };
                 session.transcript.stamp(change, envelope.timestamp_ms);
                 if let Some(message) = error {
-                    self.show_error(message, cx);
+                    self.show_stream_error(message, cx);
                 }
                 change
             }
@@ -442,7 +442,7 @@ impl Chat {
             AppServerEvent::Error { message } => {
                 session.generation.finish();
                 session.feedback.fail_activity();
-                self.show_error(message, cx);
+                self.show_stream_error(message, cx);
                 Change::None
             }
             AppServerEvent::ProfileReloadStatus { error: Some(error) } => {

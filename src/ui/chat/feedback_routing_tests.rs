@@ -72,10 +72,12 @@ fn first_turn_child_errors_and_tool_results_cannot_change_parent_thinking() {
     assert!(!session.runtime_feedback(&envelope(child, request())));
     assert!(session.runtime_feedback(&envelope(root, request())));
     assert!(session.thinking());
-    assert_eq!(session.activity().unwrap().text, "Соединение…");
+    assert_eq!(session.activity().unwrap().text, "Ожидаю модель…");
+    let start = session.feedback.model_wait_started().unwrap();
     // A retry must not change or restart the caption.
     assert!(!session.runtime_feedback(&envelope(root, request())));
-    assert_eq!(session.activity().unwrap().text, "Соединение…");
+    assert_eq!(session.feedback.model_wait_started(), Some(start));
+    assert_eq!(session.activity().unwrap().text, "Ожидаю модель…");
     assert!(session.runtime_feedback(&envelope(
         root,
         Event::ModelResponseReceived {
@@ -83,6 +85,7 @@ fn first_turn_child_errors_and_tool_results_cannot_change_parent_thinking() {
         },
     )));
     assert_eq!(session.activity().unwrap().text, "Работаю…");
+    assert_eq!(session.feedback.model_wait_started(), None);
     session.runtime_feedback(&envelope(
         root,
         Event::HistoryCompactionStarted {
@@ -188,7 +191,7 @@ fn activity_caption_stays_visible_through_text_parallel_tools_and_cancel() {
     session.feedback.runtime(&Event::ModelRequestPrepared {
         model: ModelRef::new("test", "test"),
     });
-    assert_eq!(session.activity().unwrap().text, "Соединение…");
+    assert_eq!(session.activity().unwrap().text, "Ожидаю модель…");
     session.feedback.runtime(&Event::AssistantReasoningDelta {
         text: "summary".into(),
     });

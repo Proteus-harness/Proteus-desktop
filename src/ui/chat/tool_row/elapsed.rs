@@ -65,6 +65,13 @@ impl ElapsedView {
             ..Self::new(None)
         }
     }
+    pub(in crate::ui::chat) fn waiting(started: Instant) -> Self {
+        Self {
+            observed: started,
+            ..Self::new(None)
+        }
+    }
+
     fn new(timestamp: Option<i64>) -> Self {
         Self {
             run: false,

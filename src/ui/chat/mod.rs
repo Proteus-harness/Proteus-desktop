@@ -247,6 +247,7 @@ pub(super) struct Chat {
     /// A separate view owns animation ticks so they never repaint the thread.
     thinking_caption: Entity<super::motion::Shimmer>,
     run_elapsed: Option<(std::time::Instant, Entity<tool_row::ElapsedView>)>,
+    model_elapsed: Option<(std::time::Instant, Entity<tool_row::ElapsedView>)>,
     attachments: Attachments,
     image_picker_open: bool,
     attachments_loading: bool,
@@ -561,6 +562,7 @@ impl Chat {
             transcript_entered_at: None,
             thinking_caption: cx.new(|_| super::motion::Shimmer::new("Думаю")),
             run_elapsed: None,
+            model_elapsed: None,
             attachments: Attachments::default(),
             image_picker_open: false,
             attachments_loading: false,
