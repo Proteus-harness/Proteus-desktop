@@ -164,28 +164,47 @@ fn newer_edge(start: usize, threshold: usize, mut row_visible: impl FnMut(usize)
     row_visible(last) && (start..last).all(row_visible)
 }
 
-fn measured_timeline_rows(
+/// Fractions clipped off the first and last measured rows. Keep these with
+/// the range so the ruler and its highlight use the same list layout.
+#[derive(Default)]
+pub(super) struct TimelineViewport {
+    pub rows: Range<usize>,
+    pub clipped_top: f32,
+    pub clipped_bottom: f32,
+}
+
+fn measured_timeline_viewport(
     rows: Range<usize>,
     viewport: Bounds<Pixels>,
     mut bounds_for_row: impl FnMut(usize) -> Option<Bounds<Pixels>>,
-) -> Range<usize> {
+) -> TimelineViewport {
+    let mut visible = TimelineViewport::default();
     if viewport.size.height <= EDGE * 2. {
-        return 0..0;
+        return visible;
     }
-    let mut visible = None::<Range<usize>>;
     for row in rows {
         let Some(bounds) = bounds_for_row(row) else {
             break;
         };
         // Native list bounds omit the padding its prepaint adds.
-        if bounds.top() + EDGE >= viewport.bottom() {
+        let top = bounds.top() + EDGE;
+        let bottom = bounds.bottom() + EDGE;
+        if top >= viewport.bottom() {
             break;
         }
-        if bounds.size.height > px(0.) && bounds.bottom() + EDGE > viewport.top() {
-            visible.get_or_insert(row..row).end = row + 1;
+        if bounds.size.height > px(0.) && bottom > viewport.top() {
+            if visible.rows.is_empty() {
+                visible.rows.start = row;
+                visible.clipped_top = (viewport.top() - top).max(px(0.)) / bounds.size.height;
+            }
+            visible.rows.end = row + 1;
+            if bottom >= viewport.bottom() {
+                visible.clipped_bottom = (bottom - viewport.bottom()) / bounds.size.height;
+                break;
+            }
         }
     }
-    visible.unwrap_or(0..0)
+    visible
 }
 
 impl ChatScroller {
@@ -538,10 +557,14 @@ impl ChatScroller {
     }
 
     pub(super) fn timeline_rows(&self) -> Range<usize> {
+        self.timeline_viewport().rows
+    }
+
+    pub(super) fn timeline_viewport(&self) -> TimelineViewport {
         let end = self.row_count();
         self.list
             .with_item_bounds(|start, viewport, bounds_for_row| {
-                measured_timeline_rows(start.min(end)..end, viewport, bounds_for_row)
+                measured_timeline_viewport(start.min(end)..end, viewport, bounds_for_row)
             })
     }
 
@@ -1403,7 +1426,7 @@ impl ChatScroller {
 }
 
 impl ChatScroller {
-    fn row_count(&self) -> usize {
+    pub(super) fn row_count(&self) -> usize {
         self.list.item_count().saturating_sub(1)
     }
 
@@ -1768,11 +1791,12 @@ impl RenderOnce for ChatList {
                                             state.list.with_item_bounds(
                                                 |start, viewport, bounds| {
                                                     let end = inserted.min(state.row_count());
-                                                    !measured_timeline_rows(
+                                                    !measured_timeline_viewport(
                                                         start..end,
                                                         viewport,
                                                         bounds,
                                                     )
+                                                    .rows
                                                     .is_empty()
                                                 },
                                             )

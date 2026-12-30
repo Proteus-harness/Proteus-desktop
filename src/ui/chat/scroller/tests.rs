@@ -27,16 +27,19 @@ fn timeline_counts_only_measured_rows_that_intersect_the_padded_viewport() {
     ];
     let measured = |row| rows.get(row).copied();
 
+    let visible = super::measured_timeline_viewport(0..6, viewport, measured);
+    assert_eq!(visible.rows, 1..4);
+    assert_eq!(visible.clipped_top, 0.25);
+    assert_eq!(visible.clipped_bottom, 0.);
+    let tall = super::measured_timeline_viewport(0..1, viewport, |_| Some(bounds(67., 100.)));
+    assert_eq!(tall.rows, 0..1);
+    assert_eq!((tall.clipped_top, tall.clipped_bottom), (0.25, 0.25));
     assert_eq!(
-        super::measured_timeline_rows(0..6, viewport, measured),
-        1..4
-    );
-    assert_eq!(
-        super::measured_timeline_rows(0..6, viewport, |_| None),
+        super::measured_timeline_viewport(0..6, viewport, |_| None).rows,
         0..0
     );
     assert_eq!(
-        super::measured_timeline_rows(0..6, bounds(100., 16.), measured),
+        super::measured_timeline_viewport(0..6, bounds(100., 16.), measured).rows,
         0..0
     );
 }

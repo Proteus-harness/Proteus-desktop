@@ -42,13 +42,14 @@ pub(super) struct Timeline {
     index: Option<SavedTurns>,
     built_for: Option<(u64, Option<HistoryRange>)>,
     height: Option<Pixels>,
-    active: RefCell<Range<usize>>,
+    viewport: RefCell<TurnViewport>,
     strokes: Strokes,
     #[cfg(test)]
     rendered_active: RefCell<Range<usize>>,
     hovered: Option<usize>,
     held_row: Option<usize>,
-    wheel_remainder: f32,
+    // Fraction of a tick already scrolled past the held window origin.
+    held_phase: f32,
     session: Option<ChatKey>,
     bookmark_request: u64,
     indexed: usize,
@@ -56,24 +57,42 @@ pub(super) struct Timeline {
 }
 
 /// The button tree owns interaction, focus and accessibility. Its exact mark
-/// bounds survive a retained frame. Scrolling within the same turn window
-/// only changes the colors drawn into these rectangles.
+/// bounds survive a retained frame. The buttons move with the ruler; only
+/// highlight changes can be painted without moving their hit targets.
 #[derive(Default)]
 struct Strokes {
     first: usize,
+    offset: Pixels,
     bounds: Rc<[Cell<Bounds<Pixels>>]>,
 }
 
-impl Strokes {
-    fn covers(&self, turns: usize, center: usize) -> bool {
-        self.bounds.is_empty()
-            || display_marks(turns, self.bounds.len(), center).start == self.first
+#[derive(Default)]
+struct TurnViewport {
+    active: Range<usize>,
+    progress: f64,
+}
+
+impl TurnViewport {
+    /// Slide the whole ruler from the first to the last window. Rounding only
+    /// the slot count would leave every tick stationary between turns.
+    fn placement(&self, total: usize, slots: usize, pitch: Pixels) -> (usize, Pixels) {
+        if slots == 0 || total <= slots {
+            return (0, px(0.));
+        }
+        let origin = self.progress * (total - slots) as f64;
+        let mut first = origin.round() as usize;
+        // Don't drop a partially visible prompt at either end of the chat.
+        if self.active.len() <= slots {
+            first = first.clamp(self.active.end.saturating_sub(slots), self.active.start);
+        }
+        let offset = (first as f64 - origin).clamp(-0.5, 0.5);
+        (first, (pitch * offset as f32).round())
     }
 }
 
 enum GutterUpdate {
     KeepMarkers,
-    ReplaceMarkers(Range<usize>),
+    ReplaceMarkers(TurnViewport),
     RefreshSource,
 }
 
@@ -135,13 +154,13 @@ impl Timeline {
             index: None,
             built_for: None,
             height: None,
-            active: RefCell::new(0..0),
+            viewport: RefCell::default(),
             strokes: Strokes::default(),
             #[cfg(test)]
             rendered_active: RefCell::new(0..0),
             hovered: None,
             held_row: None,
-            wheel_remainder: 0.,
+            held_phase: 0.,
             session: None,
             bookmark_request: 0,
             indexed: 0,
@@ -163,10 +182,10 @@ impl Timeline {
     pub(super) fn gutter(timeline: Entity<Self>) -> impl IntoElement {
         canvas(
             move |bounds, window, cx| {
-                match timeline.read(cx).gutter_update(cx) {
+                match timeline.read(cx).gutter_update(window, cx) {
                     GutterUpdate::KeepMarkers => {}
-                    GutterUpdate::ReplaceMarkers(active) => {
-                        timeline.update(cx, |state, _| *state.active.get_mut() = active);
+                    GutterUpdate::ReplaceMarkers(viewport) => {
+                        timeline.update(cx, |state, _| *state.viewport.get_mut() = viewport);
                     }
                     GutterUpdate::RefreshSource => timeline.update(cx, Self::sync_viewport),
                 }
@@ -192,27 +211,28 @@ impl Timeline {
         let active = self
             .hovered_turn()
             .map(|turn| turn..turn + 1)
-            .unwrap_or_else(|| self.active.borrow().clone());
+            .unwrap_or_else(|| self.viewport.borrow().active.clone());
         let theme = cx.theme();
         let bright = if theme.mode.is_dark() {
             white()
         } else {
             theme.foreground
         };
-        let muted = theme.muted_foreground.opacity(0.6);
-        // The ticks are identical in a long run. Locate this window of turns
-        // with a thin thumb, using the measured stroke centers at any zoom.
+        let muted = theme.muted_foreground.opacity(0.52);
+        // The thumb uses the stationary track, not the moving tick origin.
         let slots = &self.strokes.bounds;
         let total = self.marks().len();
         if slots.len() >= 2 && slots.len() < total {
             let first = slots[0].get();
-            let pitch = slots[1].get().center().y - first.center().y;
+            let pitch = prefs::scaled(MARK_HEIGHT).to_pixels(window.rem_size());
             let track = pitch * slots.len() as f32;
             let thumb = (track * (slots.len() as f32 / total as f32))
                 .max(pitch)
                 .min(track);
-            let fraction = self.strokes.first as f32 / (total - slots.len()) as f32;
-            let top = first.center().y - pitch * 0.5 + (track - thumb) * fraction;
+            let start = self.strokes.first as f32 - self.strokes.offset / pitch;
+            let fraction = (start / (total - slots.len()) as f32).clamp(0., 1.);
+            let top =
+                first.center().y - self.strokes.offset - pitch * 0.5 + (track - thumb) * fraction;
             window.paint_quad(fill(
                 Bounds::new(point(first.origin.x - px(3.), top), size(px(1.), thumb)),
                 muted,
@@ -231,9 +251,8 @@ impl Timeline {
         }
     }
 
-    /// Apply color-only changes at paint time. Different scroll windows must
-    /// still rebuild their buttons because jumps and labels use absolute rows.
-    fn gutter_update(&self, cx: &App) -> GutterUpdate {
+    /// Reuse the buttons until the ruler moves at least one painted pixel.
+    fn gutter_update(&self, window: &Window, cx: &App) -> GutterUpdate {
         let Some(chat) = self.chat.upgrade() else {
             return GutterUpdate::KeepMarkers;
         };
@@ -249,22 +268,16 @@ impl Timeline {
             return GutterUpdate::RefreshSource;
         }
         let marks = self.marks();
-        let Some(next) = active_in_viewport(marks, scroller, range) else {
-            return GutterUpdate::KeepMarkers;
-        };
-        let mut active = self.active.borrow_mut();
-        if *active != next {
-            let center = self
-                .held_row
-                .and_then(|row| marks.center_at(row))
-                .unwrap_or_else(|| active_center(&next));
-            if !self.strokes.covers(marks.len(), center) {
-                // The current source and viewport already supplied this
-                // range. Recenter the buttons without reading either again.
+        let next = turn_viewport(marks, scroller, range);
+        if self.held_row.is_none() && !self.strokes.bounds.is_empty() {
+            let pitch = prefs::scaled(MARK_HEIGHT).to_pixels(window.rem_size());
+            if next.placement(marks.len(), self.strokes.bounds.len(), pitch)
+                != (self.strokes.first, self.strokes.offset)
+            {
                 return GutterUpdate::ReplaceMarkers(next);
             }
-            *active = next;
         }
+        *self.viewport.borrow_mut() = next;
         GutterUpdate::KeepMarkers
     }
 
@@ -287,10 +300,10 @@ impl Timeline {
             self.session = Some(chat.session.key.clone());
             self.hovered = None;
             self.held_row = None;
-            self.wheel_remainder = 0.;
+            self.held_phase = 0.;
         }
         self.height = height;
-        *self.active.get_mut() = active_in_viewport(self.marks(), scroller, range).unwrap_or(0..0);
+        *self.viewport.get_mut() = turn_viewport(self.marks(), scroller, range);
     }
 
     fn index_source<'a>(&self, chat: &'a Chat) -> Option<(&'a Api, &'a str)> {
@@ -459,22 +472,40 @@ impl Timeline {
         }
     }
 
-    fn shift(&mut self, steps: isize, cx: &mut Context<Self>) {
+    fn shift(&mut self, delta: f32, cx: &mut Context<Self>) {
         let total = self.marks().len();
         let slots = self.strokes.bounds.len();
         if slots == 0 || slots >= total {
             return;
         }
         let held = self.held_row.and_then(|row| self.marks().center_at(row));
-        let (first, start) = scroll_mark_window(total, slots, self.strokes.first, held, steps);
+        let phase = self.held_phase + delta;
+        let (first, start) = scroll_mark_window(
+            total,
+            slots,
+            self.strokes.first,
+            held,
+            phase.round() as isize,
+        );
+        let mut next_phase = phase - (start as isize - first as isize) as f32;
+        if start == 0 {
+            next_phase = next_phase.max(0.);
+        }
+        if start == total - slots {
+            next_phase = next_phase.min(0.);
+        }
+        if first == start && self.held_phase == next_phase {
+            return;
+        }
+        self.held_phase = next_phase;
+        self.held_row = self.marks().held_row(start + slots / 2);
         if start != first {
-            self.held_row = self.marks().held_row(start + slots / 2);
             self.hovered = self.hovered_turn().map(|old| {
                 self.marks()
                     .at(start + old.saturating_sub(first).min(slots - 1))
             });
-            cx.notify();
         }
+        cx.notify();
     }
 
     fn hovered_turn(&self) -> Option<usize> {
@@ -501,22 +532,24 @@ impl Render for Timeline {
         let Some(session) = self.session.as_ref() else {
             return Empty.into_any_element();
         };
-        // Layout synchronizes the discrete turn range so a pixel scroll
-        // within those turns can retain the marker subtree.
         let room = prefs::unscaled(self.height.unwrap_or(window.viewport_size().height), window)
             - TOP_INSET * 2.;
         let marks = self.marks();
         let (capacity, arrows) = mark_layout(room, marks.len());
-        if capacity.min(marks.len()) == 0 {
+        let slots = capacity.min(marks.len());
+        if slots == 0 {
             return Empty.into_any_element();
         }
-        let center = self
-            .held_row
-            .and_then(|row| marks.center_at(row))
-            .unwrap_or_else(|| active_center(&self.active.borrow()));
+        let pitch = prefs::scaled(MARK_HEIGHT).to_pixels(window.rem_size());
+        let (first, offset) = match self.held_row.and_then(|row| marks.center_at(row)) {
+            Some(center) if slots < marks.len() => (
+                display_marks(marks.len(), slots, center).start,
+                (pitch * -self.held_phase).round(),
+            ),
+            _ => self.viewport.borrow().placement(marks.len(), slots, pitch),
+        };
         let hovered = self.hovered_turn();
-
-        let shown = display_marks(marks.len(), capacity, center);
+        let shown = first..first + slots;
         let before = shown.start;
         let after = marks.len() - shown.end;
         let step = shown.len().saturating_sub(1).max(1) as isize;
@@ -528,21 +561,57 @@ impl Render for Timeline {
             prefs::current(cx).sessions.bookmarks(session),
         );
         let strokes = Strokes {
-            first: shown.start,
+            first,
+            offset,
             bounds: shown
                 .clone()
                 .map(|_| Cell::new(Bounds::default()))
                 .collect(),
         };
+        let ticks = v_flex()
+            .w_full()
+            .flex_none()
+            .relative()
+            .top(offset)
+            .children(shown.zip(bookmarked).map(|(turn, bookmarked)| {
+                let row = marks.at(turn);
+                marker(
+                    &self.chat,
+                    row,
+                    turn,
+                    (turn + 1 < marks.len()).then(|| marks.at(turn + 1)),
+                    (strokes.bounds.clone(), turn - strokes.first),
+                    {
+                        let target =
+                            tick_width(turn).max(stroke_width(hovered.map(|h| h.abs_diff(turn))));
+                        if motion::moves(cx) && !cx.reduce_motion() {
+                            transition(
+                                ElementId::NamedInteger("turn-wave".into(), row as u64),
+                                target,
+                                Transition::new(motion::BASE),
+                                window,
+                                cx,
+                            )
+                        } else {
+                            target
+                        }
+                    },
+                    bookmarked,
+                    cx,
+                )
+            }));
         let body = v_flex()
             .id("chat-timeline")
             .size_full()
-            .on_hover(cx.listener(|this, entered: &bool, _, cx| {
+            .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                 let held = entered
-                    .then(|| this.marks().held_row(active_center(&this.active.borrow())))
+                    .then(|| {
+                        this.marks()
+                            .held_row(this.strokes.first + this.strokes.bounds.len() / 2)
+                    })
                     .flatten();
                 if this.held_row.is_some() != held.is_some() {
-                    this.wheel_remainder = 0.;
+                    this.held_phase = -this.strokes.offset / pitch;
                     this.held_row = held;
                     if !entered {
                         this.hovered = None;
@@ -565,39 +634,11 @@ impl Render for Timeline {
                     return;
                 }
                 cx.stop_propagation();
-                this.wheel_remainder -= prefs::unscaled(delta.y, window) / MARK_HEIGHT;
-                let steps = this.wheel_remainder.trunc() as isize;
-                this.wheel_remainder -= steps as f32;
-                this.shift(steps, cx);
+                this.shift(-prefs::unscaled(delta.y, window) / MARK_HEIGHT, cx);
             }))
             .justify_center()
             .when(arrows, |body| body.child(page_arrow(-step, before, cx)))
-            .children(shown.zip(bookmarked).map(|(turn, bookmarked)| {
-                let row = marks.at(turn);
-                marker(
-                    &self.chat,
-                    row,
-                    turn,
-                    (turn + 1 < marks.len()).then(|| marks.at(turn + 1)),
-                    (strokes.bounds.clone(), turn - strokes.first),
-                    {
-                        let target = stroke_width(hovered.map(|h| h.abs_diff(turn)));
-                        if motion::moves(cx) && !cx.reduce_motion() {
-                            transition(
-                                ElementId::NamedInteger("turn-wave".into(), row as u64),
-                                target,
-                                Transition::new(motion::BASE),
-                                window,
-                                cx,
-                            )
-                        } else {
-                            target
-                        }
-                    },
-                    bookmarked,
-                    cx,
-                )
-            }))
+            .child(div().w_full().flex_none().overflow_hidden().child(ticks))
             .when(arrows, |body| body.child(page_arrow(step, after, cx)))
             .into_any_element();
         self.strokes = strokes;
@@ -686,12 +727,44 @@ impl TurnRows<'_> {
     }
 }
 
-fn active_in_viewport(
+fn turn_viewport(
     marks: TurnRows<'_>,
     scroller: &ChatScroller,
     range: Option<HistoryRange>,
-) -> Option<Range<usize>> {
-    (marks.len() >= 2).then(|| visible_marks(marks, offset_rows(scroller.timeline_rows(), range)))
+) -> TurnViewport {
+    if marks.len() < 2 {
+        return TurnViewport::default();
+    }
+    let view = scroller.timeline_viewport();
+    let rows = offset_rows(view.rows, range);
+    let total_rows = range.map_or_else(|| scroller.row_count(), |range| range.total);
+    let active = visible_marks(marks, rows.clone());
+    if active.is_empty() {
+        return TurnViewport::default();
+    }
+    // A turn can contain several replies or tools. Interpolate the two
+    // measured edges in document coordinates, without reading offscreen rows.
+    let edge = |turn: usize, row: usize, fraction: f32| {
+        let start = marks.at(turn);
+        let end = if turn + 1 < marks.len() {
+            marks.at(turn + 1)
+        } else {
+            total_rows
+        };
+        let span = end.saturating_sub(start).max(1);
+        turn as f64
+            + ((row as f64 - start as f64 + f64::from(fraction)) / span as f64).clamp(0., 1.)
+    };
+    let before = edge(active.start, rows.start, view.clipped_top);
+    let after = marks.len() as f64 - edge(active.end - 1, rows.end, -view.clipped_bottom);
+    // Reserve space for the visible turns themselves. Unlike centering a
+    // fixed window, this moves even near the first and last page.
+    let progress = if before + after > 0. {
+        before / (before + after)
+    } else {
+        0.
+    };
+    TurnViewport { active, progress }
 }
 
 fn visible_marks(marks: TurnRows<'_>, rows: Range<usize>) -> Range<usize> {
@@ -704,10 +777,6 @@ fn visible_marks(marks: TurnRows<'_>, rows: Range<usize>) -> Range<usize> {
         .saturating_sub(1);
     let end = marks.partition_point(|&row| row < rows.end);
     first..end
-}
-
-fn active_center(active: &Range<usize>) -> usize {
-    active.start + active.len() / 2
 }
 
 fn scroll_mark_window(
@@ -758,8 +827,8 @@ fn page_arrow(step: isize, hidden: usize, cx: &Context<Timeline>) -> Div {
             .child(Icon::new(icon).xsmall())
             .on_click(cx.listener(move |timeline, _, _, cx| {
                 cx.stop_propagation();
-                timeline.wheel_remainder = 0.;
-                timeline.shift(step, cx);
+                timeline.held_phase = 0.;
+                timeline.shift(step as f32, cx);
             })),
     )
 }
@@ -784,13 +853,22 @@ fn marker_bookmarks(
     flags
 }
 
+// Anchor the rhythm to the absolute prompt number, never to a screen slot.
+fn tick_width(turn: usize) -> f32 {
+    match (turn + 1) % 10 {
+        0 => 12.,
+        5 => 9.,
+        _ => 5.,
+    }
+}
+
 fn stroke_width(distance: Option<usize>) -> f32 {
     match distance {
         Some(0) => 16.,
         Some(1) => 12.,
         Some(2) => 9.,
         Some(3) => 7.,
-        _ => 6.,
+        _ => 5.,
     }
 }
 
@@ -933,7 +1011,7 @@ mod tests {
     }
 
     use super::{
-        AppTranscriptTurns, TurnRows, active_center, display_marks, valid_index, visible_marks,
+        AppTranscriptTurns, TurnRows, TurnViewport, display_marks, valid_index, visible_marks,
     };
 
     #[test]
@@ -946,15 +1024,21 @@ mod tests {
     }
 
     #[test]
-    fn stroke_reuse_requires_the_same_rows_as_the_button_window() {
-        let strokes = super::Strokes {
-            first: 84,
-            bounds: (0..16).map(|_| Default::default()).collect(),
+    fn ruler_tracks_absolute_turns_instead_of_repeating_the_same_slots() {
+        use super::tick_width;
+        assert!(tick_width(9) > tick_width(4));
+        assert!(tick_width(4) > tick_width(3));
+        assert_eq!(tick_width(199), tick_width(9));
+        let pos = |origin: f64| {
+            TurnViewport {
+                active: 98..102,
+                progress: origin / 136.,
+            }
+            .placement(200, 64, super::px(8.))
         };
-        assert!(strokes.covers(100, 99));
-        assert!(strokes.covers(100, 92));
-        assert!(!strokes.covers(100, 91));
-        assert!(!strokes.covers(100, 70));
+        assert_eq!(pos(68.), (68, super::px(0.)));
+        assert_eq!(pos(68.375), (68, super::px(-3.)));
+        assert_eq!(pos(68.625), (69, super::px(3.)));
     }
 
     #[::core::prelude::v1::test]
@@ -1028,12 +1112,8 @@ mod tests {
                 let visible = state.scroller.read(cx).timeline_rows();
                 assert!(!visible.is_empty());
                 assert_eq!(*state.rendered_active.borrow(), visible);
-                let expected = display_marks(
-                    state.marks().len(),
-                    state.strokes.bounds.len(),
-                    active_center(&visible),
-                );
-                assert_eq!(state.strokes.first, expected.start);
+                let slots = state.strokes.first..state.strokes.first + state.strokes.bounds.len();
+                assert!(slots.start <= visible.start && slots.end >= visible.end);
                 assert!(
                     state
                         .strokes
@@ -1045,6 +1125,18 @@ mod tests {
             })
         };
         let initial = displayed(visual);
+        // Near the tail the old centered window kept the same 64 ticks
+        // stationary. Compare the real screen position of one shared prompt.
+        let tick_y = |visual: &mut ::gpui::VisualTestContext| {
+            visual.update(|_, cx| {
+                let state = timeline.read(cx);
+                state.strokes.bounds[169 - state.strokes.first]
+                    .get()
+                    .center()
+                    .y
+            })
+        };
+        let mut previous_y = tick_y(visual);
         for delta in [180., 180., -120.] {
             visual.update(|window, cx| {
                 window.dispatch_event(
@@ -1059,6 +1151,12 @@ mod tests {
             });
             tick(visual);
             assert_ne!(displayed(visual), initial);
+            let next_y = tick_y(visual);
+            assert!(
+                (next_y - previous_y) * delta > px(0.),
+                "{previous_y:?} -> {next_y:?} for {delta}"
+            );
+            previous_y = next_y;
         }
         // Move the entire button window twice while the gutter bounds stay
         // identical. Do not force a refresh: the retained child must notice
@@ -1091,7 +1189,7 @@ mod tests {
         visual.update(|_, cx| {
             let state = timeline.read(cx);
             assert_eq!(*state.rendered_active.borrow(), target..target + 1);
-            assert!(!state.active.borrow().contains(&target));
+            assert!(!state.viewport.borrow().active.contains(&target));
         });
         visual.simulate_mouse_move(point(px(500.), px(260.)), None, Default::default());
         tick(visual);
@@ -1100,22 +1198,31 @@ mod tests {
         tick(visual);
         let first = visual.update(|_, cx| timeline.read(cx).strokes.first);
         let before = visual.update(|_, cx| scroller.read(cx).timeline_rows());
-        visual.update(|window, cx| {
-            window.dispatch_event(
-                PlatformInput::Scroll(ScrollEvent {
-                    position: hit,
-                    delta: ScrollDelta::Pixels(point(px(0.), px(56.))),
-                    touch_phase: TouchPhase::Moved,
-                    ..Default::default()
-                }),
-                cx,
-            );
-        });
-        tick(visual);
-        visual.update(|_, cx| {
-            assert!(timeline.read(cx).strokes.first < first);
-            assert_eq!(scroller.read(cx).timeline_rows(), before);
-        });
+        for delta in [2., 54.] {
+            visual.update(|window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: hit,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+                        touch_phase: TouchPhase::Moved,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            });
+            tick(visual);
+            visual.update(|_, cx| {
+                let state = timeline.read(cx);
+                let slot = target - state.strokes.first;
+                let now = state.strokes.bounds[slot].get().center().y;
+                if delta == 2. {
+                    assert_eq!(now, hit.y + px(2.));
+                } else {
+                    assert!(state.strokes.first < first);
+                }
+                assert_eq!(scroller.read(cx).timeline_rows(), before);
+            });
+        }
         let (page_up, was) = visual.update(|window, cx| {
             let state = timeline.read(cx);
             let hit = state.strokes.bounds[0].get().center();
@@ -1344,7 +1451,7 @@ mod tests {
         for (rows, expected) in [(71..83, 5..7), (19..30, 1..3), (91..105, 7..8)] {
             let active = visible_marks(marks, rows);
             assert_eq!(active, expected);
-            let displayed: Vec<_> = display_marks(marks.len(), 12, active_center(&active))
+            let displayed: Vec<_> = display_marks(marks.len(), 12, active.start)
                 .map(|turn| marks.at(turn))
                 .collect();
             assert_eq!(displayed, index.user_rows);
@@ -1374,10 +1481,14 @@ mod tests {
 
     #[test]
     fn crowded_timeline_keeps_visible_turns_in_the_window() {
-        for active in [0..3, 17..20, 83..86, 97..100] {
-            let shown = display_marks(100, 16, active_center(&active));
-            assert_eq!(shown.len(), 16);
-            assert!(shown.start <= active.start && shown.end >= active.end);
+        for start in 0..=97 {
+            let active = start..start + 3;
+            let view = TurnViewport {
+                active: active.clone(),
+                progress: start as f64 / 97.,
+            };
+            let (first, _) = view.placement(100, 16, super::px(8.));
+            assert!(first <= active.start && first + 16 >= active.end);
         }
     }
 
