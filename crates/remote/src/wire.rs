@@ -52,6 +52,10 @@ pub struct State {
     pub chat: String,
     pub title: String,
     pub run_id: Option<String>,
+    /// Age, not a wall-clock timestamp or retry count. Absent on older hosts
+    /// and whenever the active root request is not waiting for the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_wait_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUsage>,
     /// Latest provider sample from the active root run, not a completed turn.

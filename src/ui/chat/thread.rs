@@ -721,22 +721,16 @@ pub(super) fn copyable_note(
     raw: impl ToString + 'static,
     cx: &Context<Chat>,
 ) -> AnyElement {
-    div()
+    crate::ui::surfaces::feedback::system_note(cx.theme().chat_secondary_foreground)
         .id(id)
         .debug_selector(|| "chat-note".into())
-        .self_start()
-        .max_w_full()
-        .text_xs()
-        .text_color(cx.theme().chat_secondary_foreground)
         .hover(|style| style.text_color(cx.theme().foreground))
-        .min_w_0()
-        .whitespace_normal()
         .cursor_pointer()
         .child(label)
         .on_click(cx.listener(move |chat, _, _, cx| {
             cx.stop_propagation();
             cx.write_to_clipboard(ClipboardItem::new_string(raw.to_string()));
-            chat.show_notice("Скопировано", cx);
+            chat.show_notice(crate::primitives::feedback::COPIED, cx);
         }))
         .into_any_element()
 }

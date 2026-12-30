@@ -345,7 +345,7 @@ impl Feedback {
             Phase::Running => Some("Работаю…"),
             Phase::Preparing => Some("Готовлю контекст…"),
             Phase::Compacting => Some("Сжимаю историю…"),
-            Phase::Model(_) => Some("Ожидаю модель…"),
+            Phase::Model(_) => Some(crate::primitives::feedback::MODEL_WAIT),
             _ => None,
         }
     }

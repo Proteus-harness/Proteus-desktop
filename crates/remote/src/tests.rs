@@ -192,6 +192,7 @@ impl Turn {
                 }],
             }),
             run_id: active.then(|| "turn".into()),
+            model_wait_ms: None,
             messages,
             requests,
             queue_controls: if self.queued {

@@ -6,8 +6,10 @@
 mod status;
 pub(super) use status::Problem;
 
+use crate::primitives::feedback::notice_duration;
+#[cfg(test)]
+use crate::primitives::feedback::{LONGEST, SHOWN};
 use crate::ui::kit::ButtonLabel as _;
-use crate::ui::kit::Frame as _;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::*;
@@ -18,22 +20,8 @@ use super::Chat;
 use crate::ui::kit::Hint as _;
 use crate::ui::{kit, motion, prefs, theme as colors};
 
-const SHOWN: Duration = Duration::from_secs(4);
-const PER_CHAR: Duration = Duration::from_millis(40);
-const LONGEST: Duration = Duration::from_secs(12);
 const CANCEL_WAIT: Duration = Duration::from_secs(10);
 const CANCEL_PENDING: &str = "Запрос остановки принят. Core ещё не подтвердил завершение хода.";
-
-fn notice_duration(text: &str) -> Duration {
-    const SATURATED_CHARS: usize =
-        (LONGEST.as_millis() - SHOWN.as_millis()).div_ceil(PER_CHAR.as_millis()) as usize;
-    // Each Unicode scalar takes at most four bytes. A long diagnostic is
-    // already at the deadline; do not walk its full payload on the UI thread.
-    if text.len() >= 4 * SATURATED_CHARS {
-        return LONGEST;
-    }
-    (SHOWN + PER_CHAR * text.chars().count() as u32).min(LONGEST)
-}
 
 #[derive(Default)]
 pub(super) struct Notice {
@@ -263,19 +251,9 @@ impl Chat {
         let sequence = message.sequence;
         let theme = cx.theme();
         let color = colors::glyph_color_on(IconTone::Muted, theme.popover, theme);
-        let note = h_flex()
+        let note = crate::ui::surfaces::feedback::toast(theme.popover, color, theme.radius)
             .id("info")
-            .min_w_0()
             .max_w(prefs::chat_width(cx))
-            .gap_1()
-            .pl_3()
-            .pr_1()
-            .py_0p5()
-            .frame(cx)
-            .border_color(theme.transparent)
-            .bg(theme.popover)
-            .text_xs()
-            .text_color(color)
             .child(div().flex_1().min_w_0().child(text.clone()))
             .child(
                 kit::Clipboard::new("notice-copy")

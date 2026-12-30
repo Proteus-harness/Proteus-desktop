@@ -7,7 +7,7 @@ use gpui_kit::*;
 use crate::transcript::Entry;
 use crate::ui::fade::faded;
 
-const SHOW_AFTER: Duration = Duration::from_secs(3);
+use crate::primitives::feedback::Clock;
 
 #[derive(IntoElement)]
 pub(in crate::ui::chat) struct CommandElapsed {
@@ -50,7 +50,7 @@ impl RenderOnce for CommandElapsed {
 }
 
 pub(in crate::ui::chat) struct ElapsedView {
-    run: bool,
+    clock: Clock,
     timestamp: Option<i64>,
     observed: Instant,
     initial_age: Duration,
@@ -60,7 +60,7 @@ pub(in crate::ui::chat) struct ElapsedView {
 impl ElapsedView {
     pub(in crate::ui::chat) fn run(started: Instant) -> Self {
         Self {
-            run: true,
+            clock: Clock::Run,
             observed: started,
             ..Self::new(None)
         }
@@ -74,7 +74,7 @@ impl ElapsedView {
 
     fn new(timestamp: Option<i64>) -> Self {
         Self {
-            run: false,
+            clock: Clock::Delayed,
             timestamp,
             observed: Instant::now(),
             initial_age: known_age(timestamp, chrono::Utc::now().timestamp_millis()),
@@ -90,11 +90,7 @@ impl ElapsedView {
         if self.refresh.is_some() {
             return;
         }
-        let next = if self.run {
-            Duration::from_secs(rendered.as_secs() + 1)
-        } else {
-            next_update(rendered)
-        };
+        let next = self.clock.next_update(rendered);
         let delay = next.saturating_sub(self.age());
         self.refresh = Some(cx.spawn_in(window, async move |view, cx| {
             cx.background_executor().timer(delay).await;
@@ -111,16 +107,15 @@ impl Render for ElapsedView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let age = self.age();
         let view = cx.weak_entity();
-        let show = self.run || age >= SHOW_AFTER;
-        div()
+        let text = self.clock.label(age);
+        let show = text.is_some();
+        crate::ui::surfaces::feedback::timer(cx.theme().chat_secondary_foreground)
             .relative()
             .min_w_0()
-            .when(show, |label| {
+            .when_some(text, |label, text| {
                 label
-                    .when(!self.run, |label| label.pl_2())
-                    .text_sm()
-                    .text_color(cx.theme().chat_secondary_foreground)
-                    .child(faded(format!("{} с", age.as_secs())))
+                    .when(self.clock == Clock::Delayed, |label| label.pl_2())
+                    .child(faded(text))
             })
             .on_prepaint(move |bounds, window, cx| {
                 // List measurement and clipped disclosure members do not
@@ -148,13 +143,10 @@ fn known_age(timestamp: Option<i64>, now_ms: i64) -> Duration {
         .unwrap_or_default()
 }
 
-fn next_update(age: Duration) -> Duration {
-    Duration::from_secs(age.as_secs() + 1).max(SHOW_AFTER)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{SHOW_AFTER, known_age, next_update};
+    use super::{Clock, known_age};
+    use crate::primitives::feedback::SHOW_AFTER;
     use std::time::Duration;
 
     #[test]
@@ -162,9 +154,12 @@ mod tests {
         assert_eq!(known_age(Some(1_000), 10_250), Duration::from_millis(9_250));
         assert_eq!(known_age(Some(11_000), 10_250), Duration::ZERO);
         assert_eq!(known_age(None, 10_250), Duration::ZERO);
-        assert_eq!(next_update(Duration::from_secs(1)), SHOW_AFTER);
         assert_eq!(
-            next_update(Duration::from_millis(9_250)),
+            Clock::Delayed.next_update(Duration::from_secs(1)),
+            SHOW_AFTER
+        );
+        assert_eq!(
+            Clock::Delayed.next_update(Duration::from_millis(9_250)),
             Duration::from_secs(10)
         );
     }

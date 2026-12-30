@@ -417,8 +417,7 @@ impl Render for ChatListView {
 
 impl Chat {
     pub(super) fn activity_caption(&self) -> AnyElement {
-        h_flex()
-            .min_w_0()
+        crate::ui::surfaces::feedback::activity()
             .child(self.thinking_caption.clone())
             .children(self.model_elapsed.as_ref().map(|(_, timer)| timer.clone()))
             .into_any_element()

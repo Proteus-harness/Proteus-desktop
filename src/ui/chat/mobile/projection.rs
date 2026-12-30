@@ -228,9 +228,11 @@ impl View {
                 {
                     self.live_usage = None;
                 }
+                session.feedback.execution(&execution);
                 session.execution = execution;
             }
             AppServerEvent::Runtime { envelope } => {
+                let before = session.feedback.model_wait_started();
                 session.runtime_feedback(&envelope);
                 if let Event::TokenUsageUpdated { usage } = &envelope.event
                     && session
@@ -260,7 +262,9 @@ impl View {
                     .transcript
                     .apply_runtime_owned(envelope.thread_id, envelope.event);
                 if change == Change::None {
-                    return Ok(false);
+                    // Phase-only edges need a snapshot too. The phone ticks
+                    // locally, so a retry must not publish another start.
+                    return Ok(before != session.feedback.model_wait_started());
                 }
             }
             AppServerEvent::UserMessageSubmitted { text, images } => {
@@ -331,6 +335,11 @@ impl View {
                     breakdown: c.breakdown.as_deref().cloned(),
                 }),
             live_usage: self.live_usage.clone(),
+            model_wait_ms: session
+                .feedback
+                .model_wait_started()
+                .filter(|_| session.feedback.active(&session.execution))
+                .map(|start| start.elapsed().as_millis() as u64),
             quota: self.quota.clone(),
             run_id: session
                 .execution
@@ -1510,6 +1519,69 @@ mod tests {
     }
 
     #[test]
+    fn phone_observes_root_wait_edges_without_synthetic_transcript_rows() {
+        use proteus_contracts::{
+            app_protocol::{AppExecutionState, AppRun, AppRunStatus},
+            domain::{EventContext, EventEnvelope, ModelRef},
+        };
+        let mut v = view();
+        let root = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let send = |event| BatchItem::Barrier(PumpItem::Event(Box::new(event)));
+        let running = |name: &str| AppExecutionState {
+            active: Some(AppRun {
+                run_id: name.into(),
+                options: Default::default(),
+                status: AppRunStatus::Running,
+                error: None,
+            }),
+            last: None,
+        };
+        let snapshot = AppSessionSnapshot {
+            session_id: id,
+            stream_id: "s".into(),
+            seq: 1,
+            root_thread_id: Some(root),
+            transcript: vec![],
+            history: None,
+            execution: running("one"),
+        };
+        v.apply(send(AppServerEvent::SessionSnapshot {
+            snapshot: Box::new(snapshot),
+        }))
+        .unwrap();
+        let runtime = |thread, event| {
+            send(AppServerEvent::Runtime {
+                envelope: Box::new(EventEnvelope::new(
+                    EventContext::new(id, thread, Some(Uuid::new_v4())),
+                    2,
+                    event,
+                )),
+            })
+        };
+        let wait = || Event::ModelRequestPrepared {
+            model: ModelRef::new("test", "test"),
+        };
+        assert_eq!(v.apply(runtime(Uuid::new_v4(), wait())), Ok(false));
+        assert!(v.state().model_wait_ms.is_none());
+        assert_eq!(v.apply(runtime(root, wait())), Ok(true));
+        assert!(v.state().model_wait_ms.is_some());
+        assert_eq!(v.apply(runtime(root, wait())), Ok(false));
+        assert!(v.state().messages.is_empty());
+        v.apply(send(AppServerEvent::ExecutionUpdated {
+            execution: running("two"),
+        }))
+        .unwrap();
+        assert!(v.state().model_wait_ms.is_none());
+        assert_eq!(v.apply(runtime(root, wait())), Ok(true));
+        v.apply(send(AppServerEvent::ExecutionUpdated {
+            execution: Default::default(),
+        }))
+        .unwrap();
+        assert!(v.state().model_wait_ms.is_none());
+    }
+
+    #[test]
     fn runtime_usage_is_live_for_the_active_root_run_only() {
         use proteus_contracts::{
             app_protocol::{AppExecutionState, AppRun, AppRunStatus},
@@ -2637,7 +2709,9 @@ mod tests {
         input_request.questions[0].options[0].preview = Some("desktop-only".repeat(PROMPT_LIMIT));
         let initial = input(&input_request).unwrap();
         let base = crate::json_size::compact(&initial).unwrap();
-        input_request.questions[0].options[0].description.push_str(&"x".repeat(PROMPT_LIMIT - base));
+        input_request.questions[0].options[0]
+            .description
+            .push_str(&"x".repeat(PROMPT_LIMIT - base));
         let admitted = input(&input_request).unwrap();
         assert_eq!(crate::json_size::compact(&admitted).unwrap(), PROMPT_LIMIT);
         input_request.questions[0].options[0].description.push('x');

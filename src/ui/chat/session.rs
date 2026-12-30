@@ -365,7 +365,10 @@ impl Session {
             ("Подготавливаю инструменты", None)
         } else {
             let reasoning = streaming.filter(|row| row.role == crate::transcript::Role::Reasoning);
-            ("Думаю", reasoning.map(|row| row.key))
+            (
+                crate::primitives::feedback::THINKING,
+                reasoning.map(|row| row.key),
+            )
         };
         Some(Activity {
             text,

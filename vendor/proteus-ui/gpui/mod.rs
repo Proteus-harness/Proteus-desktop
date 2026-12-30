@@ -3,6 +3,7 @@
 pub(crate) mod busy_indicator;
 pub(crate) mod controls;
 pub(crate) mod fades;
+pub(crate) mod feedback;
 pub(crate) mod reveal;
 pub(crate) mod transition;
 

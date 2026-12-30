@@ -53,7 +53,7 @@ impl Chat {
         } else if self.api.is_none() {
             "Не удалось подключить чат"
         } else {
-            "Переподключение…"
+            crate::primitives::feedback::RECONNECTING
         })
     }
 
@@ -78,16 +78,9 @@ impl Chat {
                     .is_some_and(|workspace| workspace.read(cx).can_restart_core())
         });
         let workspace = self.workspace.clone();
-        let line = h_flex()
+        let line = crate::ui::surfaces::feedback::status(cx.theme().chat_secondary_foreground)
             .debug_selector(|| "chat-status".into())
-            .w_full()
-            .min_w_0()
             .max_w(prefs::chat_width(cx))
-            .px_2()
-            .pb_1()
-            .gap_1()
-            .text_xs()
-            .text_color(cx.theme().chat_secondary_foreground)
             .children(caption.map(|text| div().flex_initial().min_w_0().truncate().child(text)))
             .when_some(detail, |line, text| {
                 // A multi-line Core report must not displace the composer.
