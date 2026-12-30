@@ -30,6 +30,7 @@ mod bookmarks;
 mod preview;
 use bookmarks::{bookmark_menu, marker_bookmark_item, next_bookmark_request};
 
+const MARK_WIDTH: f32 = 6.;
 const MARK_HEIGHT: f32 = 8.;
 const ARROW_HEIGHT: f32 = 16.;
 const TOP_INSET: f32 = 16.;
@@ -582,8 +583,7 @@ impl Render for Timeline {
                     (turn + 1 < marks.len()).then(|| marks.at(turn + 1)),
                     (strokes.bounds.clone(), turn - strokes.first),
                     {
-                        let target =
-                            tick_width(turn).max(stroke_width(hovered.map(|h| h.abs_diff(turn))));
+                        let target = stroke_width(hovered.map(|h| h.abs_diff(turn)));
                         if motion::moves(cx) && !cx.reduce_motion() {
                             transition(
                                 ElementId::NamedInteger("turn-wave".into(), row as u64),
@@ -824,7 +824,14 @@ fn page_arrow(step: isize, hidden: usize, cx: &Context<Timeline>) -> Div {
             .justify_start()
             .text_color(cx.theme().muted_foreground)
             .hover(|button| button.text_color(cx.theme().foreground))
-            .child(Icon::new(icon).xsmall())
+            // Align the glyph to the resting tick, not the wider hit target.
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .w(prefs::scaled(MARK_WIDTH))
+                    .child(Icon::new(icon).xsmall()),
+            )
             .on_click(cx.listener(move |timeline, _, _, cx| {
                 cx.stop_propagation();
                 timeline.held_phase = 0.;
@@ -853,22 +860,13 @@ fn marker_bookmarks(
     flags
 }
 
-// Anchor the rhythm to the absolute prompt number, never to a screen slot.
-fn tick_width(turn: usize) -> f32 {
-    match (turn + 1) % 10 {
-        0 => 12.,
-        5 => 9.,
-        _ => 5.,
-    }
-}
-
 fn stroke_width(distance: Option<usize>) -> f32 {
     match distance {
         Some(0) => 16.,
         Some(1) => 12.,
         Some(2) => 9.,
         Some(3) => 7.,
-        _ => 5.,
+        _ => MARK_WIDTH,
     }
 }
 
@@ -1024,11 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn ruler_tracks_absolute_turns_instead_of_repeating_the_same_slots() {
-        use super::tick_width;
-        assert!(tick_width(9) > tick_width(4));
-        assert!(tick_width(4) > tick_width(3));
-        assert_eq!(tick_width(199), tick_width(9));
+    fn ruler_keeps_fractional_movement_across_slot_boundaries() {
         let pos = |origin: f64| {
             TurnViewport {
                 active: 98..102,
@@ -1125,6 +1119,17 @@ mod tests {
             })
         };
         let initial = displayed(visual);
+        visual.update(|_, cx| {
+            let state = timeline.read(cx);
+            let width = state.strokes.bounds[0].get().size.width;
+            assert!(
+                state
+                    .strokes
+                    .bounds
+                    .iter()
+                    .all(|tick| tick.get().size.width == width)
+            );
+        });
         // Near the tail the old centered window kept the same 64 ticks
         // stationary. Compare the real screen position of one shared prompt.
         let tick_y = |visual: &mut ::gpui::VisualTestContext| {
