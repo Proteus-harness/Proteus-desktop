@@ -113,11 +113,7 @@ impl Render for ElapsedView {
                     .when(!self.run, |label| label.pl_2())
                     .text_sm()
                     .text_color(cx.theme().chat_secondary_foreground)
-                    .child(faded(if self.run {
-                        format!("{} с", age.as_secs())
-                    } else {
-                        format!("Команда выполняется {} с", age.as_secs())
-                    }))
+                    .child(faded(format!("{} с", age.as_secs())))
             })
             .on_prepaint(move |bounds, window, cx| {
                 // List measurement and clipped disclosure members do not
