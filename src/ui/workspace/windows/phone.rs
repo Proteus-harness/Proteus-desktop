@@ -270,7 +270,8 @@ impl WindowGroup {
                         let (notify, changes) = async_channel::bounded(8);
                         let backend = crate::ui::chat::mobile::Chats::new(
                             api, project, notify, true, profile,
-                        );
+                        )
+                        .bind_titles(cx);
                         match Service::with_registry(Arc::new(backend), registry) {
                             Ok(service) => {
                                 group.phone.service = Some(Rc::new(service));

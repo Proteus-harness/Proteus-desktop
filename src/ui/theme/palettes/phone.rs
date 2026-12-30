@@ -1,0 +1,74 @@
+//! Compact transport-independent snapshot for the standalone phone build.
+//! Resolve named colors, sparse GPUI defaults and contrast **here**. The phone
+//! must not carry a second copy of the theme resolver or load user configs.
+use super::super::{icons, label};
+use super::contrast_tests::effective_themes;
+use gpui_kit::{Hsla, Rgba, component::Theme};
+use serde_json::{Value, json};
+
+fn rgb(color: Hsla) -> String {
+    let c: Rgba = color.into();
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+}
+
+fn export(t: Theme) -> Value {
+    let base = t.background;
+    let surface = |color| rgb(base.blend(color));
+    let mut syntax = serde_json::Map::new();
+    // Tree-sitter Bash query roles used by phone tool details.
+    for name in [
+        "comment", "constant", "function", "keyword", "number", "property", "string",
+    ] {
+        if let Some(color) = t.highlight_theme.style(name).and_then(|style| style.color) {
+            syntax.insert(name.to_owned(), rgb(t.muted.blend(color)).into());
+        }
+    }
+    json!({
+        "name": t.theme_name().as_ref(), "label": label(t.theme_name()).as_ref(), "dark": t.is_dark(),
+        "colors": {
+            "bg": rgb(base), "field": surface(t.secondary), "surface": surface(t.muted),
+            "rail": surface(t.sidebar), "selected": rgb(t.sidebar.blend(t.sidebar_accent)),
+            "marked": rgb(t.list_active_border), "group": surface(t.group_box),
+            "track": surface(t.switch), "thumb": surface(t.slider_thumb), "slider": surface(t.slider_bar),
+            "input": surface(t.input_background()), "popover": surface(t.popover),
+            "hover": surface(t.secondary_hover), "link": surface(t.link), "ink": surface(t.foreground),
+            "dim": surface(t.chat_secondary_foreground), "quiet": surface(t.muted_foreground),
+            "edge": surface(t.border), "primary": surface(t.primary), "on_primary": rgb(t.primary_foreground),
+            "success": rgb(icons::success_text(&t)), "danger": rgb(icons::danger_text(&t)),
+            "warning": rgb(icons::warning_text(&t)), "selection": surface(t.selection),
+        }, "syntax": syntax
+    })
+}
+
+#[::core::prelude::v1::test]
+fn phone_palettes_match_resolved_desktop() {
+    // Stable order independent of source-file order. One line per theme keeps
+    // changes to a single palette local in the mobile snapshot.
+    let mut themes = effective_themes().map(export).collect::<Vec<_>>();
+    themes.sort_by_cached_key(|t| {
+        let name = t["name"].as_str().unwrap();
+        (
+            !t["dark"].as_bool().unwrap(),
+            !name.starts_with("Proteus "),
+            name.to_lowercase(),
+        )
+    });
+    let rows = themes
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let json = format!("[\n{rows}\n]\n");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/theme/palettes/phone.json");
+    if std::env::var_os("PROTEUS_UPDATE_PHONE_PALETTES").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        std::fs::write(&path, &json).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(path).is_ok_and(|saved| saved == json),
+        "Desktop palettes changed; run this test with PROTEUS_UPDATE_PHONE_PALETTES=1"
+    );
+}

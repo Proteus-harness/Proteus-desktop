@@ -21,3 +21,6 @@ mod tests;
 
 #[cfg(test)]
 mod contrast_tests;
+
+#[cfg(test)]
+mod phone;

@@ -9,20 +9,7 @@ use crate::preferences::Preferences;
 use crate::ui::reorder;
 
 pub(super) fn sort(projects: &mut [Project], prefs: &Preferences) {
-    if prefs.pinned_projects.is_empty() && prefs.project_order.is_empty() {
-        return;
-    }
-    // Stable: new folders keep the catalog's alphabetical order after ranked ones.
-    projects.sort_by_cached_key(|project| {
-        (
-            !prefs.pinned_projects.contains(project.path),
-            prefs
-                .project_order
-                .get(project.path)
-                .copied()
-                .unwrap_or(usize::MAX),
-        )
-    });
+    crate::sessions::sort_projects(projects, prefs);
 }
 
 pub(super) fn header(

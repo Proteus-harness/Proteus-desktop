@@ -160,7 +160,7 @@ fn palette() -> Palette {
     Palette::new(&base(DEFAULT_DARK_THEME), &base(DEFAULT_LIGHT_THEME))
 }
 
-fn effective_themes() -> impl Iterator<Item = Theme> {
+pub(super) fn effective_themes() -> impl Iterator<Item = Theme> {
     let palette = palette();
     sources()
         .flat_map(|source| serde_json::from_str::<ThemeSet>(source).unwrap().themes)
