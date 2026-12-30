@@ -10,7 +10,7 @@ use std::{
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, ElementExt as _, Transition, transition};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconTone, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTurns;
@@ -70,6 +70,9 @@ struct Strokes {
 #[derive(Default)]
 struct TurnViewport {
     active: Range<usize>,
+    // First and last visible prompts in document coordinates. An arriving
+    // index can renumber both turns without moving the reader.
+    focus: Option<(usize, usize)>,
     progress: f64,
 }
 
@@ -186,7 +189,7 @@ impl Timeline {
                 match timeline.read(cx).gutter_update(window, cx) {
                     GutterUpdate::KeepMarkers => {}
                     GutterUpdate::ReplaceMarkers(viewport) => {
-                        timeline.update(cx, |state, _| *state.viewport.get_mut() = viewport);
+                        timeline.update(cx, |state, _| state.set_viewport(viewport));
                     }
                     GutterUpdate::RefreshSource => timeline.update(cx, Self::sync_viewport),
                 }
@@ -207,19 +210,11 @@ impl Timeline {
     }
 
     fn paint_strokes(&self, window: &mut Window, cx: &App) {
-        // Keep tracking the real viewport while the pointer owns the
-        // highlight. Leaving a mark restores the current range immediately.
-        let active = self
-            .hovered_turn()
-            .map(|turn| turn..turn + 1)
-            .unwrap_or_else(|| self.viewport.borrow().active.clone());
-        let theme = cx.theme();
-        let bright = if theme.mode.is_dark() {
-            white()
-        } else {
-            theme.foreground
-        };
-        let muted = theme.muted_foreground.opacity(0.52);
+        // A preview stretches its own tick without taking the reading highlight.
+        let active = self.viewport.borrow().active.clone();
+        let hovered = self.hovered_turn();
+        let bright = focus_color(cx);
+        let muted = cx.theme().muted_foreground.opacity(0.52);
         // The thumb uses the stationary track, not the moving tick origin.
         let slots = &self.strokes.bounds;
         let total = self.marks().len();
@@ -241,8 +236,14 @@ impl Timeline {
         }
         for (slot, bounds) in self.strokes.bounds.iter().enumerate() {
             let turn = self.strokes.first + slot;
-            let lit = active.contains(&turn);
-            window.paint_quad(fill(bounds.get(), if lit { bright } else { muted }));
+            let color = if active.contains(&turn) {
+                bright
+            } else if hovered == Some(turn) {
+                bright.opacity(0.75)
+            } else {
+                muted
+            };
+            window.paint_quad(fill(bounds.get(), color));
         }
         #[cfg(test)]
         {
@@ -270,7 +271,11 @@ impl Timeline {
         }
         let marks = self.marks();
         let next = turn_viewport(marks, scroller, range);
-        if self.held_row.is_none() && !self.strokes.bounds.is_empty() {
+        if self.held_row.is_some() {
+            if next.focus != self.viewport.borrow().focus {
+                return GutterUpdate::ReplaceMarkers(next);
+            }
+        } else if !self.strokes.bounds.is_empty() {
             let pitch = prefs::scaled(MARK_HEIGHT).to_pixels(window.rem_size());
             if next.placement(marks.len(), self.strokes.bounds.len(), pitch)
                 != (self.strokes.first, self.strokes.offset)
@@ -304,7 +309,17 @@ impl Timeline {
             self.held_phase = 0.;
         }
         self.height = height;
-        *self.viewport.get_mut() = turn_viewport(self.marks(), scroller, range);
+        self.set_viewport(turn_viewport(self.marks(), scroller, range));
+    }
+
+    fn set_viewport(&mut self, next: TurnViewport) {
+        // An explicit ruler scroll is independent while reading the same
+        // turns. A jump or chat scroll resumes tracking even under the pointer.
+        if self.held_row.is_some() && next.focus != self.viewport.get_mut().focus {
+            self.held_row = None;
+            self.hovered = None;
+        }
+        *self.viewport.get_mut() = next;
     }
 
     fn index_source<'a>(&self, chat: &'a Chat) -> Option<(&'a Api, &'a str)> {
@@ -553,6 +568,9 @@ impl Render for Timeline {
         let shown = first..first + slots;
         let before = shown.start;
         let after = marks.len() - shown.end;
+        let active = &self.viewport.borrow().active;
+        let above = !active.is_empty() && active.end <= shown.start;
+        let below = !active.is_empty() && active.start >= shown.end;
         let step = shown.len().saturating_sub(1).max(1) as isize;
         // Resolve the session key once before constructing the marker tree.
         // Keep only flags so building interactive children can borrow cx anew.
@@ -610,7 +628,8 @@ impl Render for Timeline {
                             .held_row(this.strokes.first + this.strokes.bounds.len() / 2)
                     })
                     .flatten();
-                if this.held_row.is_some() != held.is_some() {
+                if this.held_row.is_some() != held.is_some() || (!entered && this.hovered.is_some())
+                {
                     this.held_phase = -this.strokes.offset / pitch;
                     this.held_row = held;
                     if !entered {
@@ -619,7 +638,7 @@ impl Render for Timeline {
                     cx.notify();
                 }
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
                 let total = this.marks().len();
                 let slots = this.strokes.bounds.len();
                 let page = prefs::scaled(MARK_HEIGHT * slots as f32).to_pixels(window.rem_size());
@@ -634,12 +653,19 @@ impl Render for Timeline {
                     return;
                 }
                 cx.stop_propagation();
+                if this.held_row.is_none() {
+                    this.held_phase = -this.strokes.offset / pitch;
+                }
                 this.shift(-prefs::unscaled(delta.y, window) / MARK_HEIGHT, cx);
             }))
             .justify_center()
-            .when(arrows, |body| body.child(page_arrow(-step, before, cx)))
+            .when(arrows, |body| {
+                body.child(page_arrow(-step, before, above, cx))
+            })
             .child(div().w_full().flex_none().overflow_hidden().child(ticks))
-            .when(arrows, |body| body.child(page_arrow(step, after, cx)))
+            .when(arrows, |body| {
+                body.child(page_arrow(step, after, below, cx))
+            })
             .into_any_element();
         self.strokes = strokes;
         body
@@ -732,7 +758,7 @@ fn turn_viewport(
     scroller: &ChatScroller,
     range: Option<HistoryRange>,
 ) -> TurnViewport {
-    if marks.len() < 2 {
+    if marks.len() == 0 {
         return TurnViewport::default();
     }
     let view = scroller.timeline_viewport();
@@ -764,7 +790,12 @@ fn turn_viewport(
     } else {
         0.
     };
-    TurnViewport { active, progress }
+    let focus = Some((marks.at(active.start), marks.at(active.end - 1)));
+    TurnViewport {
+        active,
+        focus,
+        progress,
+    }
 }
 
 fn visible_marks(marks: TurnRows<'_>, rows: Range<usize>) -> Range<usize> {
@@ -805,7 +836,15 @@ fn mark_layout(room: f32, total: usize) -> (usize, bool) {
     )
 }
 
-fn page_arrow(step: isize, hidden: usize, cx: &Context<Timeline>) -> Div {
+fn focus_color(cx: &App) -> Hsla {
+    if cx.theme().mode.is_dark() {
+        white()
+    } else {
+        cx.theme().foreground
+    }
+}
+
+fn page_arrow(step: isize, hidden: usize, toward_focus: bool, cx: &Context<Timeline>) -> Div {
     // A blank slot at the boundary keeps every other hit target stationary.
     let slot = div().flex_none().w_full().h(prefs::scaled(ARROW_HEIGHT));
     if hidden == 0 {
@@ -822,15 +861,20 @@ fn page_arrow(step: isize, hidden: usize, cx: &Context<Timeline>) -> Div {
             .size_full()
             .cursor_pointer()
             .justify_start()
-            .text_color(cx.theme().muted_foreground)
-            .hover(|button| button.text_color(cx.theme().foreground))
+            .when(!toward_focus, |button| {
+                button.opacity(0.6).hover(|button| button.opacity(0.8))
+            })
             // Align the glyph to the resting tick, not the wider hit target.
             .child(
                 div()
                     .flex()
                     .justify_center()
                     .w(prefs::scaled(MARK_WIDTH))
-                    .child(Icon::new(icon).xsmall()),
+                    .child(
+                        Icon::new(icon)
+                            .xsmall()
+                            .tone(IconTone::Custom(focus_color(cx))),
+                    ),
             )
             .on_click(cx.listener(move |timeline, _, _, cx| {
                 cx.stop_propagation();
@@ -949,7 +993,7 @@ fn marker(
             let card = preview::card(&preview_chat, row, ordinal, next, window, cx);
             div()
                 .id("turn-preview")
-                .child(motion::rise_in(card, "turn-enter", cx))
+                .child(motion::switch_in(card, "turn-enter"))
         })
 }
 
@@ -1026,6 +1070,7 @@ mod tests {
         let pos = |origin: f64| {
             TurnViewport {
                 active: 98..102,
+                focus: Some((98, 101)),
                 progress: origin / 136.,
             }
             .placement(200, 64, super::px(8.))
@@ -1193,8 +1238,11 @@ mod tests {
         );
         visual.update(|_, cx| {
             let state = timeline.read(cx);
-            assert_eq!(*state.rendered_active.borrow(), target..target + 1);
-            assert!(!state.viewport.borrow().active.contains(&target));
+            assert_eq!(
+                *state.rendered_active.borrow(),
+                state.viewport.borrow().active
+            );
+            assert!(!state.rendered_active.borrow().contains(&target));
         });
         visual.simulate_mouse_move(point(px(500.), px(260.)), None, Default::default());
         tick(visual);
@@ -1246,7 +1294,15 @@ mod tests {
                 was.saturating_sub(state.strokes.bounds.len() - 1)
             );
             assert_eq!(scroller.read(cx).timeline_rows(), before);
+            assert!(state.rendered_active.borrow().is_empty());
         });
+        // No mouse exit: follow real chat movement out of a manually browsed
+        // window, then reverse across the other edge while still hovering.
+        for row in [160, 4, 100] {
+            scroller.update(visual, |state, cx| state.jump_to_loaded_row(row, None, cx));
+            tick(visual);
+            assert!(displayed(visual).contains(&row));
+        }
         visual.simulate_mouse_move(point(px(500.), px(260.)), None, Default::default());
         tick(visual);
         visual.simulate_mouse_move(hit, None, Default::default());
@@ -1490,6 +1546,7 @@ mod tests {
             let active = start..start + 3;
             let view = TurnViewport {
                 active: active.clone(),
+                focus: Some((start, start + 2)),
                 progress: start as f64 / 97.,
             };
             let (first, _) = view.placement(100, 16, super::px(8.));
