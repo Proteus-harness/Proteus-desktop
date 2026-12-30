@@ -6,7 +6,7 @@
 
 use gpui_kit::*;
 
-pub(super) struct Reveal {
+pub(in crate::ui) struct Reveal {
     id: ElementId,
     /// `None` at either settled endpoint.
     progress: Option<f32>,
@@ -15,13 +15,17 @@ pub(super) struct Reveal {
     child: AnyElement,
 }
 
-pub(super) enum Flow {
+pub(in crate::ui) enum Flow {
     Settled,
     Clipped { content: LayoutId, visible: bool },
 }
 
 impl Reveal {
-    pub(super) fn new(id: impl Into<ElementId>, progress: Option<f32>, child: AnyElement) -> Self {
+    pub(in crate::ui) fn new(
+        id: impl Into<ElementId>,
+        progress: Option<f32>,
+        child: AnyElement,
+    ) -> Self {
         Self {
             id: id.into(),
             progress: progress.map(|progress| progress.clamp(0., 1.)),
@@ -31,7 +35,7 @@ impl Reveal {
         }
     }
 
-    pub(super) fn preview(
+    pub(in crate::ui) fn preview(
         id: impl Into<ElementId>,
         progress: Option<f32>,
         expanded: bool,
@@ -180,6 +184,33 @@ fn fractional_row(
     window.request_layout(grid, [holder], cx)
 }
 
-#[cfg(test)]
-#[path = "reveal/layout_tests.rs"]
-mod layout_tests;
+pub(in crate::ui) fn preview_with_progress<P: IntoElement, E: IntoElement>(
+    key: SharedString,
+    open: bool,
+    progress: Option<f32>,
+    preview: impl FnOnce() -> P,
+    content: impl FnOnce() -> E,
+) -> AnyElement {
+    // Both endpoints are needed while moving, including a closing or reversed
+    // transition. At rest, neither hidden branch needs to be constructed.
+    // Consume the builders now; Reveal retains only the resulting elements.
+    let preview = (!open || progress.is_some()).then(|| {
+        div()
+            .id("preview")
+            .w_full()
+            .child(preview())
+            .into_any_element()
+    });
+    let content = (open || progress.is_some()).then(content);
+    let content = div()
+        .id("content")
+        .w_full()
+        .children(content)
+        .into_any_element();
+    let id = ElementId::Name(key);
+    match preview {
+        Some(preview) => Reveal::preview(id, progress, open, preview, content),
+        None => Reveal::new(id, None, content),
+    }
+    .into_any_element()
+}

@@ -131,7 +131,7 @@ fn settings_button_variant(cx: &App, selector: bool) -> ButtonCustomVariant {
     }
 }
 
-pub(crate) fn settings_selector_border(cx: &App) -> Hsla {
+fn settings_selector_border(cx: &App) -> Hsla {
     super::shared::selector_border(cx.theme().foreground)
 }
 
@@ -200,11 +200,16 @@ pub(crate) fn trimmed_input(input: &InputState) -> String {
 
 /// Flat surface with clipped child paint for menus and popovers.
 pub(crate) fn popup_surface(cx: &App) -> gpui_kit::Div {
-    popup_text(cx)
-        .bg(cx.theme().popover)
-        .text_color(cx.theme().popover_foreground)
-        .surface_frame(cx)
-        .overflow_hidden()
+    let theme = cx.theme();
+    super::shared::popup(
+        popup_text(cx),
+        theme.popover,
+        settings_selector_border(cx),
+        theme.radius_lg,
+    )
+    .text_color(theme.popover_foreground)
+    .shadow_none()
+    .overflow_hidden()
 }
 
 /// Popups can be anchored inside a message with its own font and size.

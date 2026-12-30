@@ -279,17 +279,9 @@ impl RenderOnce for ContextMenu {
         let Some((menu, frame)) = shown else {
             return root;
         };
-        let frame = if settings_selector {
-            frame.border_color(super::kit::settings_selector_border(cx))
-        } else {
-            frame
-        };
-        let frame = if let Some(placement) = self.widget_placement {
-            frame
-                .widget_panel(placement)
-                .border_color(super::kit::settings_selector_border(cx))
-        } else {
-            frame
+        let frame = match self.widget_placement {
+            Some(placement) => frame.widget_panel(placement),
+            None => frame,
         };
         let menu = match state.read(cx).scroll.clone() {
             Some(handle) => super::wheel::fades::tracked(menu, handle, cx.theme().popover, false),

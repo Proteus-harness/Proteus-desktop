@@ -1,6 +1,7 @@
 //! Exercise the actual retained scroller and painted quads. A fade is
 //! independent of the scroll-translated subtree and cannot take pointer input.
 use super::*;
+use crate::ui::prefs;
 use ::gpui::{TestAppContext, VisualTestContext};
 
 struct Panel {

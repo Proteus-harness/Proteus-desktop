@@ -1,6 +1,6 @@
 //! Render primitives shared verbatim with the Android GPUI client. Only use
 //! the common GPUI surface; platform input and interaction stay with callers.
-use super::control_metrics as metrics;
+use crate::primitives::control_metrics as metrics;
 use gpui_kit::{
     Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Rems,
     SharedString, Stateful, Styled, Window, div, px, relative, rems,
@@ -112,7 +112,7 @@ pub(crate) fn dock_color(background: Hsla, field: Hsla) -> Hsla {
     background.blend(field.opacity(1. / 3.))
 }
 
-fn scaled(value: f32) -> Rems {
+pub(super) fn scaled(value: f32) -> Rems {
     rems(value / 16.)
 }
 
@@ -262,4 +262,24 @@ pub(crate) fn settings_slider(
                 .child(div().invisible().child(reservation))
                 .child(div().absolute().right_0().top_0().child(readout)),
         )
+}
+
+/// Mark the committed choice without changing hover or keyboard focus.
+pub(crate) fn choice_fill(accent: Hsla) -> Hsla {
+    accent.opacity(0.22)
+}
+
+/// Keep the border in layout even when transparent. The host decides which
+/// side has space, where to clip scrolling content and who owns focus.
+pub(crate) fn popup<T: Styled>(surface: T, background: Hsla, edge: Hsla, radius: Pixels) -> T {
+    surface
+        .bg(background)
+        .border_1()
+        .border_color(edge)
+        .rounded(radius)
+}
+
+/// Anchored popups never slide or resize as they appear, even in full motion.
+pub(crate) fn popup_fade<T: Styled>(surface: T, opacity: f32) -> T {
+    surface.opacity(opacity)
 }

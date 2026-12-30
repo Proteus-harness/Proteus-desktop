@@ -166,7 +166,7 @@ impl Kind for LaneRows {
             .id(("lanes-row", index))
             .relative()
             .w_full()
-            .h(prefs::scaled(28.))
+            .h(crate::ui::kit::compact_row_height())
             .text_sm()
             .cursor_pointer()
             .group("graph-selection")

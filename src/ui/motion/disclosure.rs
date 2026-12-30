@@ -7,11 +7,11 @@ use std::time::Instant;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-use super::reveal::Reveal;
+use super::reveal::{Reveal, preview_with_progress};
 use super::{SLOW, Tween, moves};
 use gpui_kit::base::animation::ease_in_out_cubic;
 
-const SPRING: SpringConfig = SpringConfig::new(420., 34., 1.);
+use crate::ui::surfaces::CARET_SPRING as SPRING;
 
 /// Disclosure chevron that turns towards the open state.
 pub(in crate::ui) fn chevron(
@@ -234,37 +234,6 @@ pub(in crate::ui) fn preview_page<P: IntoElement, E: IntoElement>(
     preview_with_progress(key, open, progress, preview, || content(opening))
 }
 
-fn preview_with_progress<P: IntoElement, E: IntoElement>(
-    key: SharedString,
-    open: bool,
-    progress: Option<f32>,
-    preview: impl FnOnce() -> P,
-    content: impl FnOnce() -> E,
-) -> AnyElement {
-    // Both endpoints are needed while moving, including a closing or reversed
-    // transition. At rest, neither hidden branch needs to be constructed.
-    // Consume the builders now; Reveal retains only the resulting elements.
-    let preview = (!open || progress.is_some()).then(|| {
-        div()
-            .id("preview")
-            .w_full()
-            .child(preview())
-            .into_any_element()
-    });
-    let content = (open || progress.is_some()).then(content);
-    let content = div()
-        .id("content")
-        .w_full()
-        .children(content)
-        .into_any_element();
-    let id = ElementId::Name(key);
-    match preview {
-        Some(preview) => Reveal::preview(id, progress, open, preview, content),
-        None => Reveal::new(id, None, content),
-    }
-    .into_any_element()
-}
-
 /// Whether `toggled` is animating `key` towards `open` right now. A caller
 /// that splits a disclosure into several rows at rest draws them as one
 /// block meanwhile, so the whole block grows like any other disclosure.
@@ -404,20 +373,14 @@ mod tests {
     fn reversing_preview_keeps_full_content_until_closing_settles() {
         let start = Instant::now();
         let opening = Toggle {
-            tween: Tween {
-                at: start,
-                duration: SLOW,
-            },
+            tween: Tween::start_at(SLOW, start),
             from: 0.,
             open: true,
             owner: None,
         };
         let reversed_at = start + SLOW / 2;
         let closing = Toggle {
-            tween: Tween {
-                at: reversed_at,
-                duration: SLOW,
-            },
+            tween: Tween::start_at(SLOW, reversed_at),
             from: opening.progress(reversed_at),
             open: false,
             owner: None,
@@ -444,10 +407,7 @@ mod tests {
         let start = Instant::now();
         for open in [true, false] {
             let toggle = Toggle {
-                tween: Tween {
-                    at: start,
-                    duration: SLOW,
-                },
+                tween: Tween::start_at(SLOW, start),
                 from: if open { 0. } else { 1. },
                 open,
                 owner: None,

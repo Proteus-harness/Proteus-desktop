@@ -354,7 +354,7 @@ fn effort_item(provider: String, model: String, level: String) -> PopupMenuItem 
             .w(prefs::scaled(176.))
             .gap_3()
             .items_center()
-            .min_h(prefs::scaled(26.))
+            .min_h(prefs::scaled(crate::ui::control_metrics::OPTION_HEIGHT))
             .cursor_pointer()
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();

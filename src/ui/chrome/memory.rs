@@ -123,7 +123,10 @@ impl Render for Meter {
                     .accessibility_label("Память Proteus по процессам")
                     .tip_text("Память Proteus + запущенные команды · показать процессы"),
             )
-            .content(move |_, window, cx| owner.read(cx).panel(owner.downgrade(), window, cx))
+            .content(move |_, window, cx| {
+                let panel = owner.read(cx).panel(owner.downgrade(), window, cx);
+                motion::native_popup("memory-panel", panel, cx)
+            })
     }
 }
 

@@ -8,6 +8,9 @@
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod agents;
+mod assets;
+#[path = "../vendor/proteus-ui/mod.rs"]
+mod primitives;
 mod api;
 mod attention;
 mod backend;
@@ -75,7 +78,7 @@ fn main() {
     let preparation = ui::Preparation::launch(&launch, preferences.as_ref().ok());
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(assets::Assets)
         .run(move |cx| {
             startup_trace::mark("application.ready");
             // Register before component initialization or the installed-font inventory:

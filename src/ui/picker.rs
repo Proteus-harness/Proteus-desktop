@@ -12,7 +12,6 @@ use std::rc::Rc;
 use super::kit::{ButtonLabel as _, Hint as _};
 use super::{fade, prefs, selection};
 
-const ROW: f32 = 28.;
 pub(super) const VISIBLE: usize = 8;
 
 #[derive(Clone, PartialEq)]
@@ -465,7 +464,7 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
         let count = row_count(&self.matches);
         // UniformList measures one snapped row and repeats it. Rounding the
         // whole column instead can invent a scroll range at fractional scales.
-        let row_height = window.pixel_snap(prefs::scaled(ROW).to_pixels(window.rem_size()));
+        let row_height = window.pixel_snap(super::kit::compact_row_height().to_pixels(window.rem_size()));
         let has_header = self.searchable || self.title.is_some() || self.back.is_some();
         let focused = self.contains_focused(window, cx);
         let rows = uniform_list(
@@ -513,7 +512,7 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                             .group("picker-selection")
                             .h(row_height)
                             .px_2()
-                            .gap_2()
+                            .gap(prefs::scaled(super::control_metrics::CHECK_GAP))
                             .items_center()
                             .text_sm()
                             .cursor_pointer()
@@ -526,14 +525,14 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                                     cx,
                                 )
                                 .when(marked, |bg| {
-                                    bg.bg(cx.theme().list_active_border.opacity(0.22))
+                                    bg.bg(crate::ui::shared::choice_fill(cx.theme().list_active_border))
                                 }),
                             )
                             .child(div().flex_1().min_w_0().child(label))
                             .when(marked, |row| {
                                 row.child(
                                     Icon::new(IconName::Check)
-                                        .size(prefs::scaled(14.))
+                                        .size(prefs::scaled(super::control_metrics::CHECK))
                                         .text_color(cx.theme().link),
                                 )
                             })

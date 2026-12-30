@@ -854,6 +854,7 @@ class MetadataTests(unittest.TestCase):
                       for name in ("LICENSE.upstream", "README.proteus.md")),
                     "vendor/gpui-kit/LICENSE-APACHE",
                     "vendor/gpui-kit/NOTICE",
+                    "vendor/proteus-ui/LICENSE-LUCIDE",
                     *(f"vendor/{crate}/{name}" for crate in ("ghostty-vt", "ghostty-vt-sys")
                       for name in ("LICENSE", "LICENSE-APACHE", "LICENSE-GHOSTTY", "PROTEUS.md")),
                     "vendor/ghostty-vt-sys/GHOSTTY.lock",

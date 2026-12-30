@@ -30,8 +30,10 @@ pub(crate) mod reorder;
 mod search;
 mod selection;
 mod settings;
-mod control_metrics;
-mod shared;
+#[path = "../../vendor/proteus-ui/gpui/mod.rs"]
+mod surfaces;
+use crate::primitives::control_metrics;
+use surfaces::controls as shared;
 mod state;
 mod tabs;
 mod terminal;

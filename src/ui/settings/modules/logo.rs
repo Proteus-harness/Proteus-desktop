@@ -10,7 +10,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use proteus_contracts::app_protocol::config_builder::{ConfigBuilderPlugin, ConfigBuilderSnapshot};
 
-use crate::ui::prefs;
+use crate::ui::{control_metrics, prefs, shared};
 
 #[derive(Debug, PartialEq)]
 enum Source {
@@ -36,7 +36,7 @@ pub(super) fn render(
     });
     let content = match source {
         Some(Source::Native(icon)) => Icon::new(icon)
-            .size(prefs::scaled(20.))
+            .size(prefs::scaled(control_metrics::PACKAGE_ICON))
             .text_color(color)
             .into_any_element(),
         Some(source) => {
@@ -47,7 +47,7 @@ pub(super) fn render(
                 Source::Native(_) => unreachable!(),
             };
             image_cache(retain_all(key))
-                .size(prefs::scaled(20.))
+                .size(prefs::scaled(control_metrics::PACKAGE_ICON))
                 .child(
                     img(image)
                         .size_full()
@@ -59,17 +59,12 @@ pub(super) fn render(
         }
         None => fallback(color),
     };
-    h_flex()
-        .size(prefs::scaled(36.))
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .child(content)
+    shared::package_icon(content)
 }
 
 fn fallback(color: Hsla) -> AnyElement {
     Icon::new(Lucide::Boxes)
-        .size(prefs::scaled(20.))
+        .size(prefs::scaled(control_metrics::PACKAGE_ICON))
         .text_color(color)
         .into_any_element()
 }

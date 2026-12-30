@@ -6,7 +6,9 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{FAST, SLOW, Tween, ease_enter, reveal::Reveal};
+use super::reveal::Reveal;
+use crate::primitives::motion::{FAST, SLOW, Tween, ease_enter};
+use crate::ui::motion::{moves, plays};
 
 struct PageState {
     key: SharedString,
@@ -70,8 +72,8 @@ impl PageTransition {
 
 impl RenderOnce for PageTransition {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let play = super::plays(cx) && !cx.reduce_motion();
-        let resize = self.resize && super::moves(cx);
+        let play = plays(cx) && !cx.reduce_motion();
+        let resize = self.resize && moves(cx);
         let now = Instant::now();
         let state = window.use_keyed_state((self.id.clone(), "fade"), cx, |_, _| {
             PageState::new(self.key.clone())

@@ -1,6 +1,7 @@
 //! Exercise the real parent layout, including a measured width-dependent
 //! child. A second draw at the same progress cannot repair the first one.
-use super::*;
+use super::reveal::Reveal;
+use gpui_kit::*;
 use ::gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::base::ElementExt as _;
 use std::{

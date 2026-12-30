@@ -113,6 +113,7 @@ EXTRA_NOTICES = {
     ),
     "Proteus-desktop": (
         "LICENSE-JEMALLOC",
+        "vendor/proteus-ui/LICENSE-LUCIDE",
         "vendor/gpui-fast-linux/LICENSE.upstream",
         "vendor/gpui-fast-linux/README.proteus.md",
         "vendor/gpui-fast-wgpu/LICENSE.upstream",

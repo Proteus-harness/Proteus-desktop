@@ -17,7 +17,7 @@ use crate::transcript::tool_args;
 use crate::ui::fade::faded;
 use crate::ui::format;
 use crate::ui::kit::{self, Frame as _, Pressable as _};
-use crate::ui::motion::{OpeningPage, Spinner, chevron, preview_page, reveal};
+use crate::ui::motion::{self, OpeningPage, Spinner, chevron, preview_page, reveal};
 
 mod command_syntax;
 mod elapsed;
@@ -341,14 +341,12 @@ impl Fold<'_> {
                         .gap_1()
                         .text_xs()
                         .chat_disclosure(cx)
-                        .child(
-                            Icon::new(if full {
-                                Lucide::ChevronUp
-                            } else {
-                                Lucide::ChevronDown
-                            })
-                            .xsmall(),
-                        )
+                        .child(motion::menu_chevron(
+                            part.id("more-caret", key),
+                            full,
+                            theme.chat_secondary_foreground,
+                            motion::moves(cx),
+                        ))
                         .child(faded(label))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();

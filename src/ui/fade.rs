@@ -138,22 +138,7 @@ impl RenderOnce for Caption {
     }
 }
 
-/// A cut multi-line preview fades into its actual background, using the
-/// same treatment in tool output and long settings descriptions. Its
-/// parent owns clipping and decides when the preview is incomplete.
-pub(in crate::ui) fn bottom(background: Hsla, height: Rems) -> Div {
-    div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .h(height)
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(background.opacity(0.), 0.),
-            linear_color_stop(background, 0.9),
-        ))
-}
+pub(in crate::ui) use super::surfaces::fades::bottom;
 
 /// A label clipped at its right edge, fading out there when it does not fit.
 /// The font, colour and decorations come from the surrounding text style.

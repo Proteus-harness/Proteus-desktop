@@ -138,7 +138,7 @@ pub(super) fn pressable_badge(
     resting_badge(place, cx)
         .id(ElementId::Name(format!("badge-{id}").into()))
         .when(highlighted, |badge| {
-            badge.bg(cx.theme().list_active_border.opacity(0.22))
+            badge.bg(crate::ui::shared::choice_fill(cx.theme().list_active_border))
         })
         .when_some(press, |badge, press| {
             badge

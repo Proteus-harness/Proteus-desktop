@@ -1,12 +1,12 @@
 //! The two GPUI hosts deliberately share glyphs, timing and label shading.
 //! Tickers, retained views and window visibility belong to each host.
 use gpui_kit::{Hsla, TextRun, TextStyle};
-use std::{sync::LazyLock, time::Duration};
+use std::sync::LazyLock;
 
-pub(crate) const PERIOD: Duration = Duration::from_millis(1_200);
+pub(crate) use crate::primitives::motion::PERIOD;
 // One turn at the shared active cadence. Bound the SVG atlas keys regardless
 // of uptime or how many simultaneous sessions are running.
-const STEPS: usize = 36;
+use crate::primitives::motion::STEPS;
 static FRAMES: LazyLock<[String; STEPS]> = LazyLock::new(|| {
     std::array::from_fn(|step| {
         let angle = step * 360 / STEPS;

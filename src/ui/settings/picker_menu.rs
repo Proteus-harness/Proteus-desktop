@@ -195,9 +195,7 @@ pub(super) trait PickerOwner: Sized + 'static {
         root.child(motion::popup(
             body,
             "picker-popup-motion",
-            frame
-                .align_end()
-                .border_color(kit::settings_selector_border(cx)),
+            frame.align_end(),
             cx,
         ))
     }

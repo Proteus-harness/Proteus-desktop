@@ -11,13 +11,23 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{SLOW, ease_enter};
+use crate::primitives::motion::{Presence, destination};
 
 const POPUP_MARGIN: Pixels = px(12.);
 
-/// Non-interactive tips have no retained exit, but open with the same
+/// Native popovers and tips have no retained exit, but open with the same
 /// full-size fade as the interactive popup host.
 pub(super) fn opening() -> EffectTransition {
     EffectTransition::new(SLOW).ease(ease_enter).fade(0., 1.)
+}
+
+/// GPUI owns focus, Escape and dismissal. Animate only the mounted content;
+/// keep its id stable while the meter updates or switches tabs.
+pub(in crate::ui) fn native_popup(id: impl Into<ElementId>, content: Div, cx: &App) -> AnyElement {
+    match effect(super::plays(cx), cx.reduce_motion()) {
+        Effect::Fade => opening().apply(content, id).into_any_element(),
+        Effect::None => content.into_any_element(),
+    }
 }
 
 /// Space available inside the two 1 px frame edges of an unattached popup.
@@ -50,7 +60,6 @@ pub(in crate::ui) struct PopupFrame {
     placement: Placement,
     align: Align,
     gap: Pixels,
-    border_color: Option<Hsla>,
     progress: f32,
     effect: Effect,
     anchor: Bounds<Pixels>,
@@ -62,12 +71,6 @@ impl PopupFrame {
     /// edge with the trigger rather than extending outward from the left edge.
     pub fn align_end(mut self) -> Self {
         self.align = Align::End;
-        self
-    }
-
-    /// Tint the existing frame without changing its layout.
-    pub fn border_color(mut self, color: Hsla) -> Self {
-        self.border_color = Some(color);
         self
     }
 
@@ -84,50 +87,6 @@ impl PopupFrame {
         self.placement = placement;
         self.align = Align::Center;
         self
-    }
-}
-
-fn destination(open: bool) -> f32 {
-    if open { 1. } else { 0. }
-}
-
-struct Presence {
-    open: bool,
-    from: f32,
-    at: Instant,
-}
-
-impl Default for Presence {
-    fn default() -> Self {
-        Self {
-            open: false,
-            from: 0.,
-            at: Instant::now(),
-        }
-    }
-}
-
-impl Presence {
-    fn sample(&self, now: Instant) -> f32 {
-        let target = destination(self.open);
-        let distance = (target - self.from).abs();
-        if distance == 0. {
-            return target;
-        }
-        let duration = SLOW.mul_f32(distance);
-        let progress =
-            now.saturating_duration_since(self.at).as_secs_f32() / duration.as_secs_f32();
-        self.from + (target - self.from) * ease_enter(progress.min(1.))
-    }
-
-    fn target(&mut self, open: bool, now: Instant) -> bool {
-        if self.open == open {
-            return false;
-        }
-        self.from = self.sample(now);
-        self.at = now;
-        self.open = open;
-        true
     }
 }
 
@@ -167,7 +126,7 @@ impl<T> Popup<T> {
     pub fn current(&self) -> Option<&T> {
         self.mounted
             .as_ref()
-            .filter(|m| m.presence.open)
+            .filter(|m| m.presence.is_open())
             .map(|m| &m.value)
     }
     pub fn generation(&self) -> u64 {
@@ -183,8 +142,13 @@ impl<T> Popup<T> {
     fn show_at(&mut self, value: T, now: Instant) -> u64 {
         // A reopen reverses the current transition, but gets fresh geometry so
         // an outstanding position callback cannot move the replacement popup.
-        let mut presence = self.mounted.take().map(|m| m.presence).unwrap_or_default();
-        presence.target(true, now);
+        let presence = match self.mounted.take() {
+            Some(mut old) => {
+                old.presence.target(true, now);
+                old.presence
+            }
+            None => Presence::transition(true, now),
+        };
         self.mounted = Some(Mounted {
             value,
             presence,
@@ -216,7 +180,7 @@ impl<T> Popup<T> {
 
     fn update_anchor(&mut self, bounds: Bounds<Pixels>) {
         if let Some(mounted) = &mut self.mounted
-            && (mounted.presence.open || mounted.anchor.is_none())
+            && (mounted.presence.is_open() || mounted.anchor.is_none())
         {
             mounted.anchor = Some(bounds);
         }
@@ -241,21 +205,16 @@ impl<T> Popup<T> {
 
     fn frame_at(&mut self, now: Instant, effect: Effect) -> Option<PopupFrame> {
         let mounted = self.mounted.as_mut()?;
-        if effect == Effect::None {
-            mounted.presence.from = destination(mounted.presence.open);
-            mounted.presence.at = now;
-        }
-        let progress = mounted.presence.sample(now);
-        if !mounted.presence.open && progress == 0. {
+        let progress = mounted.presence.progress(now, effect != Effect::None);
+        if !mounted.presence.is_open() && progress == 0. {
             self.mounted = None;
             return None;
         }
         Some(PopupFrame {
-            open: mounted.presence.open,
+            open: mounted.presence.is_open(),
             placement: Placement::Bottom,
             align: Align::Start,
             gap: px(8.),
-            border_color: None,
             progress,
             effect,
             anchor: mounted.anchor.unwrap_or_default(),
@@ -276,9 +235,6 @@ pub(in crate::ui) fn popup(
     // geometry for its entire lifetime. Animate opacity, never a clip mask.
     let surface = crate::ui::kit::popup_surface(cx)
         .id(id)
-        .when_some(frame.border_color, |surface, color| {
-            surface.border_color(color)
-        })
         .relative()
         .child(element)
         .when_some(fixed, |surface, position| {
@@ -303,7 +259,7 @@ pub(in crate::ui) fn popup(
             )
         });
     let surface = match frame.effect {
-        Effect::Fade => surface.opacity(frame.progress).into_any_element(),
+        Effect::Fade => crate::ui::shared::popup_fade(surface, frame.progress).into_any_element(),
         Effect::None => surface.into_any_element(),
     };
     let positioner = if let Some(position) = fixed {
