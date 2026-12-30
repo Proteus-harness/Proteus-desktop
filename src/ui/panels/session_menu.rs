@@ -251,7 +251,17 @@ impl Workspace {
                 "«{title}», его история и дочерние чаты будут удалены с диска. Это нельзя отменить."
             ),
             ChatKey::Proteus(_) => {
-                format!("«{title}» и вся его история будут удалены с диска. Это нельзя отменить.")
+                let mut text = format!(
+                    "«{title}» и вся его история будут удалены с диска. Это нельзя отменить."
+                );
+                if self
+                    .sessions
+                    .iter()
+                    .any(|row| row.parent.as_ref() == Some(&dir))
+                {
+                    text.push_str("\nЗавершённые незакреплённые подчаты перейдут в архив и останутся на диске.");
+                }
+                text
             }
         };
         if self.spaces.roots().any(|root| root == dir.tab_id())

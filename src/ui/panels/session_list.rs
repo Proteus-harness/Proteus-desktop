@@ -13,8 +13,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
 use crate::sessions::SessionPlace;
-use crate::ui::kit;
 use crate::ui::workspace::Workspace;
+use crate::ui::{kit, motion};
 
 const LIST_CONTEXT: &str = "ProteusSessionList";
 const OVERDRAW: Pixels = px(240.);
@@ -189,6 +189,17 @@ impl SessionList {
         }
     }
 
+    pub(super) fn toggle_branch(&mut self, key: &ChatKey, cx: &mut App) {
+        // Read the live target, not the state captured by the last paint. Two
+        // clicks can arrive before the list has rendered the first one.
+        let open = !self.branches.remove(key);
+        if open {
+            self.branches.insert(key.clone());
+        }
+        // Workspace::render drives these unscoped clocks, including reversals.
+        motion::toggled(branch_key(key), open, cx);
+    }
+
     pub(super) fn animation_row_limit(&self, window: &Window) -> usize {
         let viewport = self.scroll.viewport_bounds().size.height;
         ((viewport + 2. * OVERDRAW) / row_height(window)).ceil() as usize
@@ -203,14 +214,22 @@ impl SessionList {
         self.more_at_top = at_top.then(|| path.clone());
     }
 
-    // Invalidate the last frame's fractional heights before splicing, while
-    // the ranges still refer to those rows. This includes the settling frame;
-    // freshly inserted children already need measurement on their first frame.
+    // Existing rows can start closing without a splice. Invalidate them on
+    // that first frame too, and clear the last clipped measurement at rest.
     pub(super) fn remeasure_branches(&mut self, moving: impl Iterator<Item = Range<usize>>) {
-        for rows in self.moving_branches.drain(..) {
-            self.scroll.remeasure_items(rows);
-        }
+        let mut dirty = std::mem::take(&mut self.moving_branches);
         self.moving_branches.extend(moving);
+        dirty.extend(self.moving_branches.iter().cloned());
+        dirty.sort_unstable_by_key(|rows| rows.start);
+        // A nested reveal and its parent can cover the same slots.
+        let mut end = 0;
+        for rows in dirty {
+            let start = rows.start.max(end);
+            if start < rows.end {
+                end = rows.end;
+                self.scroll.remeasure_items(start..end);
+            }
+        }
     }
 
     pub(super) fn set_layout(
@@ -230,6 +249,11 @@ impl SessionList {
         let revealed = self.new_rows_at_more(&slots);
         let (prefix, suffix) = crate::order::shared_ends_by(&self.slots, &slots, LayoutSlot::eq);
         if prefix != self.slots.len() || prefix != slots.len() {
+            // Old ranges still identify the right rows only *before* the
+            // splice. Invalidate this frame's ranges in the new coordinates.
+            for rows in self.moving_branches.drain(..) {
+                self.scroll.remeasure_items(rows);
+            }
             let replacement = &slots[prefix..slots.len() - suffix];
             let removed = prefix..self.slots.len() - suffix;
             let top = self.scroll.logical_scroll_top();

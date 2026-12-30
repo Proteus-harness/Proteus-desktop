@@ -147,10 +147,8 @@ impl CatalogRows {
     }
 
     pub(crate) fn refresh_core(&mut self, incoming: Vec<AppSessionSummary>) {
-        // Core lists by last activity. A background turn finishing must update
-        // metadata, not move a row under the pointer. Preserve the first
-        // catalog's order (including interleaved drivers) for this window.
-        // The normal unchanged native-only case needs no index or sort.
+        // Desktop requests newest-created first. The ordinary metadata-only
+        // refresh needs no index or sort, even while many chats are running.
         if self.is_empty()
             || (self.len() == incoming.len()
                 && self.iter().zip(&incoming).all(|(old, new)| {
@@ -161,34 +159,51 @@ impl CatalogRows {
             *self = Self::from(from_proteus(incoming));
             return;
         }
-        let codex = self
+        let mut codex = self
             .iter()
-            .filter(|row| matches!(row.key, ChatKey::Codex(_)));
+            .enumerate()
+            .filter(|(_, row)| matches!(row.key, ChatKey::Codex(_)))
+            .peekable();
         let count = codex.clone().count();
         if count == self.len() && incoming.is_empty() {
             return;
         }
-        // Resolve parent UUIDs against the *server* order first. Only copy
-        // foreign rows; detached windows still own their old snapshot.
-        let mut next = Vec::with_capacity(if count == 0 {
-            0
-        } else {
-            count + incoming.len()
-        });
-        next.extend(codex.cloned());
-        refresh_proteus(&mut next, incoming);
+        // Resolve parents in server order. A reused directory with another
+        // UUID is a different conversation, not an update to the old row.
+        let mut native = from_proteus(incoming);
         let ranks: HashMap<_, _> = self
             .iter()
             .enumerate()
             .map(|(i, row)| ((&row.key, row.proteus_session_id), i))
             .collect();
-        // A reused directory is a different conversation. New sessions lead
-        // in server order, without pinning automatic ranks in preferences.
         let rank =
             |row: &ConversationSummary| ranks.get(&(&row.key, row.proteus_session_id)).copied();
-        if next[count..].iter().any(|row| rank(row).is_some()) {
-            next.sort_by_cached_key(rank);
+        let mut known = native.iter().filter_map(rank).peekable();
+        let shared = known.peek().is_some();
+        // Keep the server's insertion points, including a late-published
+        // draft between existing rows. Legacy Core lists by activity: if it
+        // permutes known chats, retain their slots rather than following it.
+        if !known.is_sorted() {
+            native.sort_by_cached_key(rank);
         }
+        if count == 0 {
+            *self = Self::from(native);
+            return;
+        }
+
+        // Keep foreign rows anchored to the surviving native rows. Without
+        // a shared anchor retain the previous foreign-first convention.
+        let mut next = Vec::with_capacity(count + native.len());
+        for row in native {
+            let before = if shared { rank(&row) } else { Some(self.len()) };
+            if let Some(i) = before {
+                while let Some((_, other)) = codex.next_if(|(j, _)| *j < i) {
+                    next.push(other.clone());
+                }
+            }
+            next.push(row);
+        }
+        next.extend(codex.map(|(_, row)| row.clone()));
         *self = Self::from(next);
     }
 }

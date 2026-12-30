@@ -121,18 +121,25 @@ where
 
 /// Commands available only in a ready workspace.
 fn workspace_items(menu: PopupMenu, workspace: &WeakEntity<Workspace>) -> PopupMenu {
-    let operations = workspace.clone();
+    // The aggregation/report harness is for exercising Core without a chat.
+    let menu = if std::env::var_os("PROTEUS_DEMO_OPERATIONS").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        let operations = workspace.clone();
+        menu.item(
+            PopupMenuItem::new("Задачи")
+                .icon(Icon::new(Lucide::ListChecks))
+                .on_click(move |_, window, cx| {
+                    operations
+                        .update(cx, |this, cx| this.open_operations(window, cx))
+                        .ok();
+                }),
+        )
+    } else {
+        menu
+    };
     let workspace = workspace.clone();
     menu.item(
-        PopupMenuItem::new("Задачи")
-            .icon(Icon::new(Lucide::ListChecks))
-            .on_click(move |_, window, cx| {
-                operations
-                    .update(cx, |this, cx| this.open_operations(window, cx))
-                    .ok();
-            }),
-    )
-    .item(
         PopupMenuItem::new("Настройки")
             .icon(Icon::new(Lucide::Settings))
             .on_click(move |_, window, cx| {

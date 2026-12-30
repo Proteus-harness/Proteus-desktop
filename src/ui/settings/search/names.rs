@@ -145,6 +145,13 @@ pub(super) fn preference(field: Preference) -> &'static [&'static str] {
             "группировка инструментов",
             "свернуть вызовы",
         ],
+        Preference::TurnMarkers => &[
+            "view.turn_markers",
+            "метки слева",
+            "шкала сообщений",
+            "закладки",
+            "timeline",
+        ],
         Preference::Autoscroll => &["view.autoscroll", "прокрутка чата"],
         Preference::Notifications => &["notifications", "оповещения"],
         Preference::TurnTime => &["view.turn_time", "время сообщения"],

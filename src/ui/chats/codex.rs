@@ -116,11 +116,14 @@ impl Workspace {
         self.session_catalog_epoch = self.session_catalog_epoch.wrapping_add(1);
         match key.clone() {
             ChatKey::Proteus(dir) => {
-                let task = self.core_job(move |api| api.delete_session(&dir).map(|_| ()), cx);
+                // A concurrent catalog read can already omit the parent by the
+                // time Core acknowledges deletion. Keep the exact original edges.
+                let before = self.sessions.clone();
+                let task = self.core_job(move |api| api.delete_session(&dir), cx);
                 cx.spawn_in(window, async move |this, cx| {
                     let result = task.await;
                     this.update_in(cx, |this, window, cx| {
-                        this.finish_core_delete(key, &token, result, window, cx);
+                        this.finish_core_delete(key, &token, &before, result, window, cx);
                     })
                     .ok();
                 })
@@ -137,7 +140,7 @@ impl Workspace {
                             return;
                         }
                         let outcome = match result {
-                            Ok(Ok(())) => Ok(()),
+                            Ok(Ok(())) => Ok(true),
                             Ok(Err(error @ crate::agents::codex::Error::Remote(_))) => {
                                 Err(format!("Не удалось удалить чат: {error}"))
                             }
@@ -146,7 +149,7 @@ impl Workspace {
                                 Err(format!("Не удалось подключиться к Codex: {error:#}"))
                             }
                         };
-                        this.finish_delete(key, outcome, window, cx);
+                        this.finish_delete(key, &[], outcome, window, cx);
                         if let Some(project) = project {
                             this.refresh_codex_project(project, cx);
                         }
@@ -161,7 +164,8 @@ impl Workspace {
         &mut self,
         key: ChatKey,
         token: &Rc<()>,
-        result: anyhow::Result<(Api, anyhow::Result<()>)>,
+        before: &[ConversationSummary],
+        result: anyhow::Result<(Api, anyhow::Result<bool>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -171,7 +175,7 @@ impl Workspace {
         let outcome = match result {
             Err(error) => Err(format!("Не удалось подключиться к Core: {error:#}")),
             Ok(receipt) => match self.core_job_result(Ok(receipt), cx) {
-                Some(Ok(())) => Ok(()),
+                Some(Ok(deleted)) => Ok(deleted),
                 Some(Err(error)) if crate::api::is_timeout(&error) => {
                     Err(unknown_delete("Core не ответил вовремя."))
                 }
@@ -179,27 +183,42 @@ impl Workspace {
                 None => Err(unknown_delete("Соединение с Core изменилось")),
             },
         };
-        self.finish_delete(key, outcome, window, cx);
+        self.finish_delete(key, before, outcome, window, cx);
         self.refresh_sessions(cx);
     }
 
     fn finish_delete(
         &mut self,
         key: ChatKey,
-        result: Result<(), String>,
+        before: &[ConversationSummary],
+        result: Result<bool, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.session_catalog_epoch = self.session_catalog_epoch.wrapping_add(1);
-        match result {
-            Ok(()) => self.forget_chat(key, window, cx),
-            Err(message) => self.report(message, cx),
-        }
-    }
-
-    fn forget_chat(&mut self, key: ChatKey, window: &mut Window, cx: &mut Context<Self>) {
-        super::super::prefs::update(cx, |prefs| prefs.forget_deleted_session(&key));
         let core = matches!(key, ChatKey::Proteus(_));
+        let archive = match result {
+            Ok(true) if core => self.finished_descendants(&key, before, cx),
+            // Already absent: retire the stale row, but this request did
+            // not delete a parent and cannot change anyone else's marks.
+            Ok(_) => Vec::new(),
+            Err(message) => return self.report(message, cx),
+        };
+        super::super::prefs::update(cx, |prefs| {
+            prefs.forget_deleted_session(&key);
+            for child in archive {
+                // set_archived normally unpins. An explicit shortcut wins,
+                // including one added while the request was in flight.
+                if !prefs
+                    .sessions
+                    .get_ref(&child)
+                    .is_some_and(|mark| mark.pinned || mark.archived)
+                {
+                    prefs.sessions.set_archived(&child, true);
+                }
+            }
+        });
+        // Only the explicitly deleted key loses its storage, tabs and marks.
         let keys = [key].into_iter().collect();
         self.forget_chats(&keys, window, cx);
         if core {
@@ -222,6 +241,17 @@ impl Workspace {
             || self.focused_tab(cx).as_deref().is_some_and(removed);
         let rename_had_focus = self.forget_deleted_sidebar_rows(keys, window, cx);
         self.sessions.forget(keys);
+        // A surviving child can be opened from search or the archive even
+        // before the next catalog. Never try to resume its deleted parent.
+        if keys.iter().any(|key| matches!(key, ChatKey::Proteus(_))) {
+            for row in self.sessions.make_mut() {
+                if let Some(parent @ ChatKey::Proteus(_)) = &row.parent
+                    && keys.contains(parent)
+                {
+                    row.parent = None;
+                }
+            }
+        }
         self.opening
             .retain(|id, _| tabs::chat_key(id).is_none_or(|key| !keys.contains(&key)));
         let ids = keys.iter().map(ChatKey::tab_id).collect();
@@ -278,7 +308,7 @@ fn failed_jobs_only_release_their_own_attempt() {
             );
             assert!(Rc::ptr_eq(&this.opening[&id], &retry));
 
-            this.finish_core_delete(key.clone(), &deleting, Ok((api, Ok(()))), window, cx);
+            this.finish_core_delete(key.clone(), &deleting, &[], Ok((api, Ok(true))), window, cx);
             assert!(!this.deleting_sessions.contains(&key));
             assert!(
                 this.space_views
@@ -290,15 +320,114 @@ fn failed_jobs_only_release_their_own_attempt() {
             let next = this.deleting_sessions.insert(key.clone()).unwrap();
             let epoch = this.session_catalog_epoch;
             let failed = Err(anyhow::anyhow!("connect failed"));
-            this.finish_core_delete(key.clone(), &deleting, failed, window, cx);
+            this.finish_core_delete(key.clone(), &deleting, &[], failed, window, cx);
             assert_eq!(this.session_catalog_epoch, epoch);
             assert!(this.deleting_sessions.contains(&key));
             let failed = Err(anyhow::anyhow!("connect failed"));
-            this.finish_core_delete(key.clone(), &next, failed, window, cx);
+            this.finish_core_delete(key.clone(), &next, &[], failed, window, cx);
             assert!(!this.deleting_sessions.contains(&key));
             assert!(this.deleting_sessions.contains(&sibling));
             assert!(this.deleting_sessions.contains(&other));
             assert!(Rc::ptr_eq(&this.opening[&other.tab_id()], &codex));
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn confirmed_core_delete_archives_only_settled_catalog_descendants() {
+    use crate::ui::prefs;
+    use uuid::Uuid;
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        prefs::init_in_memory(cx);
+    });
+    app.add_empty_window().update(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+        workspace.update(cx, |ws, cx| {
+            let key = |n| ChatKey::Proteus(format!("/synthetic/{n}").into());
+            let mut rows: Vec<_> = [0, 1, 2, 1, 1, 1, 1, 99, 1, 1, 4, 1]
+                .into_iter()
+                .enumerate()
+                .map(|(i, parent)| {
+                    let id = i as u128 + 1;
+                    let mut row = AppSessionSummary::new(
+                        format!("/synthetic/{id}").into(),
+                        Uuid::from_u128(id),
+                        "/project".into(),
+                        1,
+                        None,
+                        Some(format!("task {id}")),
+                    );
+                    row.parent_session_id = (parent != 0).then(|| Uuid::from_u128(parent));
+                    row
+                })
+                .collect();
+            ws.set_sessions(rows.clone(), cx);
+            let before = ws.sessions.clone();
+            let root = key(1);
+            prefs::update(cx, |p| {
+                p.sessions.rename(&root, "Parent");
+                p.sessions.rename(&key(3), "Найти меня");
+                p.sessions.set_pinned(&key(4), true);
+                p.sessions.set_archived(&key(12), true);
+            });
+            ws.finish_delete(root.clone(), &before, Err("timeout".into()), window, cx);
+            assert_eq!(prefs::current(cx).sessions.title(&root), Some("Parent"));
+            ws.finish_delete(root.clone(), &before, Ok(false), window, cx);
+            assert!(!prefs::current(cx).sessions.get(&key(2)).archived);
+
+            // The read overtook the acknowledgement. Activity, identity and
+            // parent changes are authoritative, not the stale sidebar state.
+            rows[4].activity = Some(AppSessionActivity::from_counts(1, 0, 0));
+            rows[5].activity = Some(AppSessionActivity::from_counts(0, 1, 0));
+            rows[6].activity = Some(AppSessionActivity::from_counts(0, 0, 1));
+            rows[8].session_id = Uuid::from_u128(90);
+            rows[9].parent_session_id = Some(Uuid::from_u128(8));
+            rows.remove(0);
+            ws.set_sessions(rows.clone(), cx);
+            ws.finish_delete(root, &before, Ok(true), window, cx);
+            rows[0].preview = None;
+            ws.set_sessions(rows, cx);
+            assert_eq!(ws.session_title_text(&key(2), cx), "task 2");
+            let marks = &prefs::current(cx).sessions;
+            assert_eq!(ws.sessions.len(), 11);
+            for id in 2..=12 {
+                assert_eq!(
+                    marks.get(&key(id)).archived,
+                    matches!(id, 2 | 3 | 11 | 12),
+                    "{id}"
+                );
+            }
+            assert!(marks.get(&key(4)).pinned);
+            assert_eq!(marks.title(&key(3)), Some("Найти меня"));
+            let mut view = crate::sessions::View {
+                archived: false,
+                search: "",
+                active: None,
+            };
+            let visible = marks.arrange(&ws.sessions, &view);
+            assert!(visible.archived.is_empty());
+            assert_eq!(visible.archived_count, 4);
+            assert!(
+                visible.projects[0]
+                    .rows
+                    .iter()
+                    .any(|r| r.summary.key == key(8))
+            );
+            view.search = "найти";
+            let found = marks.arrange(&ws.sessions, &view);
+            assert_eq!(found.archived[0].children[0].summary.key, key(3));
+            view.search = "";
+            view.archived = true;
+            assert!(
+                marks
+                    .arrange(&ws.sessions, &view)
+                    .archived
+                    .iter()
+                    .any(|row| row.contains(&key(3)))
+            );
         });
     });
 }

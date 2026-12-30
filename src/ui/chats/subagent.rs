@@ -1,5 +1,6 @@
 //! Saved child chats use document tabs, so focusing one cannot address commands
 //! to a foreign, unresumed session. Only the parent owns the workspace runtime.
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::*;
@@ -10,6 +11,7 @@ use super::super::extensions::SurfaceView;
 use super::super::workspace::Workspace;
 use crate::{
     api::Api,
+    conversations::ConversationSummary,
     tabs::{ChatKey, Edge, PaneId, TabLayout},
 };
 
@@ -44,6 +46,84 @@ fn open_right_document(layout: &mut TabLayout, id: &str, parent: PaneId) {
 }
 
 impl Workspace {
+    /// Traverse the native catalog as it was at admission, not sidebar groups
+    /// (which split at archive boundaries) or paths inferred from task names.
+    /// Recheck identity, parent and activity on the acknowledged generation.
+    pub(super) fn finished_descendants(
+        &self,
+        root: &ChatKey,
+        before: &[ConversationSummary],
+        cx: &App,
+    ) -> Vec<ChatKey> {
+        let mut archive = Vec::new();
+        let Some(root) = root.proteus_dir().map(|dir| dir.as_os_str()) else {
+            return archive;
+        };
+        let mut children = HashMap::<_, Vec<_>>::new();
+        let mut root_id = None;
+        for row in before {
+            let Some(dir) = row.key.proteus_dir() else {
+                continue;
+            };
+            if dir.as_os_str() == root {
+                root_id = row.proteus_session_id;
+            } else if let Some(ChatKey::Proteus(parent)) = &row.parent {
+                children
+                    .entry(parent.as_os_str())
+                    .or_default()
+                    .push((dir.as_os_str(), row));
+            }
+        }
+        if root_id.is_none() || !children.contains_key(root) {
+            return archive;
+        }
+        let current: HashMap<_, _> = self
+            .sessions
+            .iter()
+            .filter_map(|row| Some((row.key.proteus_dir()?.as_os_str(), row)))
+            .collect();
+        if current
+            .get(root)
+            .is_some_and(|row| row.proteus_session_id != root_id)
+        {
+            return archive;
+        }
+        let mut pending = vec![root];
+        let mut visited = HashSet::from([root]);
+        while let Some(parent) = pending.pop() {
+            for &(dir, old) in children.get(parent).into_iter().flatten() {
+                let Some(&row) = current.get(dir) else {
+                    continue;
+                };
+                if row.proteus_session_id.is_none()
+                    || row.proteus_session_id != old.proteus_session_id
+                    || (row.parent != old.parent
+                        && !(row.parent.is_none() && parent == root && !current.contains_key(root)))
+                    || !visited.insert(dir)
+                {
+                    continue;
+                }
+                // A pin, existing archive mark or running intermediate child is
+                // not a reason to skip its independently settled descendants.
+                pending.push(dir);
+                if row
+                    .activity
+                    .as_ref()
+                    .is_some_and(|activity| !activity.is_idle())
+                    || self.child_unsettled(old)
+                    || self
+                        .chats
+                        .get(&row.key.tab_id())
+                        .is_some_and(|open| open.view.read(cx).has_unfinished_work(cx))
+                {
+                    continue;
+                }
+                archive.push(row.key.clone());
+            }
+        }
+        archive
+    }
+
     /// Sidebar/project navigation uses the same saved document as a task link.
     /// Catalog metadata never resumes the child's writer just to view its history.
     pub(super) fn open_catalog_subagent(

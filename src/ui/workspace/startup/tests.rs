@@ -668,7 +668,7 @@ fn respond(
                 .map(|session| &session.session_dir);
             json!({"session_dir":suggestion,"cwd":"/workspace"})
         }
-        "/sessions" => serde_json::to_value(catalog).unwrap(),
+        "/sessions?order=created" => serde_json::to_value(catalog).unwrap(),
         "/resume"
             if !catalog
                 .iter()

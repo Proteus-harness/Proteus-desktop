@@ -131,7 +131,9 @@ impl Api {
     }
 
     pub fn sessions(&self) -> Result<Vec<AppSessionSummary>> {
-        let mut sessions = self.get("/sessions", None)?;
+        // Older servers ignore this optional sort and still return their
+        // ordinary catalog. Never issue a second read on a storage failure.
+        let mut sessions = self.get_with("/sessions", None, &[("order", "created")])?;
         let _creation = self.drafts.creating.lock().unwrap();
         self.filter_session_drafts(&mut sessions);
         Ok(sessions)

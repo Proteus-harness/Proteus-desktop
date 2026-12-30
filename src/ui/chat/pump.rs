@@ -518,10 +518,16 @@ impl Chat {
         changes: impl IntoIterator<Item = Change>,
         cx: &mut Context<Self>,
     ) {
+        let reset_chains = self.bind_chain_memory();
         let mut needs_reconcile = true;
         for change in changes {
             let reconcile = reconciles_rows(change) && std::mem::take(&mut needs_reconcile);
             self.apply_row_change(change, reconcile, RowUpdate::General, cx);
+        }
+        if reset_chains {
+            let count = self.display_transcript().entries().len();
+            self.scroller
+                .update(cx, |state, cx| state.remeasure_geometry(0..count, cx));
         }
     }
 
@@ -532,7 +538,8 @@ impl Chat {
         update: RowUpdate,
         cx: &mut Context<Self>,
     ) {
-        let entries = super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
+        let transcript = super::displayed(self.codex.as_ref(), &self.history, &self.session);
+        let entries = transcript.entries();
         if reconcile {
             // A reconnect or an archived-to-live splice can replace a long run with a
             // small tail. Do not keep its large, empty hash table for the life of the tab.
@@ -571,6 +578,25 @@ impl Chat {
                     &self.row_positions,
                 );
             }
+            // All formerly open rows can be gone, including their local keys.
+            // Restore before the list measures the new window and exclude the
+            // newly learned portion of the run from persisted folded heights.
+            let range = self.history.range(&self.session.transcript);
+            self.chain_memory.restore(
+                &mut self.open_chains,
+                transcript,
+                self.codex.is_some(),
+                |rows| {
+                    if self.codex.is_none()
+                        && let Some(range) = range
+                    {
+                        self.scroller.read(cx).exclude_document_disk(
+                            range.start + rows.start..range.start + rows.end,
+                            range.total,
+                        );
+                    }
+                },
+            );
             if self.sent_images.retain(entries) {
                 // Another visible row may be waiting for the released slot.
                 cx.defer(|cx| cx.refresh_windows());
@@ -610,6 +636,8 @@ impl Chat {
                         .contains(&crate::transcript::tool_chain_key(entries, &rows))
                 {
                     self.open_chains.insert(key);
+                    self.chain_memory
+                        .extend_tail(transcript, self.codex.is_some(), rows);
                 }
             }
             self.scroller.update(cx, |scroller, cx| match change {

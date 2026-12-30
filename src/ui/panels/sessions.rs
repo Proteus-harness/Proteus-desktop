@@ -1,6 +1,8 @@
 //! The session list panel: pinned chats, then every project's chats in a
 //! folder of its own, with a filter by title.
 
+mod project_order;
+
 use proteus_tabs::ChatKey;
 use std::ops::Range;
 use std::path::Path;
@@ -17,7 +19,7 @@ use gpui_kit::*;
 use super::hover_card;
 use super::session_list::{ItemId, LayoutSlot, OrderGroup, branch_key};
 use super::session_row::Look;
-use crate::sessions::{Row, View};
+use crate::sessions::{Project, Row, View};
 use crate::ui::chrome::folder_name;
 use crate::ui::context::RightClickMenu as _;
 use crate::ui::fade::activity_label;
@@ -56,7 +58,6 @@ enum Item {
         path: Rc<Path>,
         index: usize,
         open: bool,
-        animate: bool,
         count: ProjectCount,
     },
     More {
@@ -64,7 +65,6 @@ enum Item {
         index: usize,
         hidden: usize,
         all: bool,
-        animate: bool,
     },
     Archive {
         count: usize,
@@ -122,12 +122,12 @@ impl Item {
 /// show a strip of every label at once. At most one row straddles the edge.
 struct RowReveal {
     rows: Range<usize>,
-    progress: f32,
+    edge: f32,
 }
 
 impl RowReveal {
     fn visible_part(&self, index: usize) -> f32 {
-        (self.progress * self.rows.len() as f32 - (index - self.rows.start) as f32).clamp(0., 1.)
+        (self.edge - (index - self.rows.start) as f32).clamp(0., 1.)
     }
 }
 
@@ -137,6 +137,7 @@ struct SessionLayout<'a> {
     searching: bool,
     at: Instant,
     limit: usize,
+    end: usize,
     reveals: Vec<RowReveal>,
     items: Vec<Item>,
     session_slots: Vec<usize>,
@@ -144,31 +145,24 @@ struct SessionLayout<'a> {
 }
 
 impl SessionLayout<'_> {
-    fn open(&self, row: &Row) -> bool {
-        let dir = &row.summary.key;
-        self.searching
-            || self.branches.contains(dir)
-            || (row.on_active_path && self.current != Some(dir))
-    }
-
-    // A few children can themselves expose thousands of rows. Count only
-    // visible descendants, stopping at the viewport plus overdraw budget.
-    fn fits(&self, rows: &[Row], cx: &App) -> bool {
-        let mut remaining = self.limit;
-        self.count_visible(rows, &mut remaining, cx)
-    }
-
-    fn count_visible(&self, rows: &[Row], remaining: &mut usize, cx: &App) -> bool {
-        if rows.len() > *remaining {
-            return false;
-        }
-        *remaining -= rows.len();
-        rows.iter().all(|row| {
-            row.children.is_empty()
-                || (!self.open(row)
-                    && !motion::moving_at(&branch_key(&row.summary.key), false, self.at, cx))
-                || self.count_visible(&row.children, remaining, cx)
-        })
+    // Bound the travel of the edge, not eligibility for motion. GPUI walks
+    // even zero-height slots until it fills the viewport. Never feed it an
+    // unbounded clipped tail; at rest the remaining virtual slots join below
+    // the overdraw. Descendants share their enclosing disclosure's budget.
+    fn reveal(&mut self, progress: Option<f32>, build: impl FnOnce(&mut Self)) {
+        let Some(progress) = progress else {
+            build(self);
+            return;
+        };
+        let start = self.items.len();
+        let outer = self.end;
+        self.end = outer.min(start + self.limit);
+        build(self);
+        self.end = outer;
+        self.reveals.push(RowReveal {
+            rows: start..self.items.len(),
+            edge: progress * (self.items.len() - start) as f32,
+        });
     }
 
     fn order_group(
@@ -187,11 +181,15 @@ impl SessionLayout<'_> {
         order_group: Option<&Rc<OrderGroup>>,
         cx: &App,
     ) {
+        if self.items.len() >= self.end {
+            return;
+        }
         let dir = &row.summary.key;
-        let open = self.open(row);
-        let branch_fits = !self.searching
-            && (!row.on_active_path || self.current == Some(dir))
-            && row.children.len() <= self.limit;
+        let selected = self.current == Some(dir);
+        // Search and ancestors of the selection are forced open. The selected
+        // session itself is an ordinary disclosure, even past the fifth root.
+        let branch_toggleable = !self.searching && (!row.on_active_path || selected);
+        let open = !branch_toggleable || self.branches.contains(dir);
         let key = Rc::new(dir.clone());
         let ordinal = self.session_slots.len();
         self.session_slots.push(self.items.len());
@@ -202,11 +200,11 @@ impl SessionLayout<'_> {
             appearing,
             look: Look {
                 place: row.place,
-                selected: self.current == Some(dir),
+                selected,
                 cursor: false,
                 depth,
                 branch_open: open,
-                branch_fits,
+                branch_toggleable,
             },
             has_children: !row.children.is_empty(),
             order_group: order_group.cloned(),
@@ -214,28 +212,27 @@ impl SessionLayout<'_> {
         if self.first_match.is_none() && row.direct_match {
             self.first_match = Some(ordinal);
         }
-        if row.children.is_empty() {
+        if row.children.is_empty() || self.items.len() >= self.end {
             return;
         }
-        let moving = branch_fits
+        let moving = branch_toggleable
             .then(|| motion::progress_at(&branch_key(dir), open, self.at, cx))
-            .flatten()
-            .filter(|_| self.fits(&row.children, cx));
+            .flatten();
         if open || moving.is_some() {
             let child_group = if row.mark.archived {
                 None
             } else {
                 self.order_group(row.children.len(), || OrderGroup::Children(key))
             };
-            let start = self.items.len();
-            self.add_all(
-                &row.children,
-                depth + 1,
-                appearing,
-                child_group.as_ref(),
-                cx,
-            );
-            self.reveal_from(start, moving);
+            self.reveal(moving, |layout| {
+                layout.add_all(
+                    &row.children,
+                    depth + 1,
+                    appearing,
+                    child_group.as_ref(),
+                    cx,
+                )
+            });
         }
     }
 
@@ -248,17 +245,55 @@ impl SessionLayout<'_> {
         cx: &App,
     ) {
         for row in rows {
+            if self.items.len() >= self.end {
+                break;
+            }
             self.add(row, depth, appearing, order_group, cx);
         }
     }
 
-    fn reveal_from(&mut self, start: usize, progress: Option<f32>) {
-        if let Some(progress) = progress {
-            self.reveals.push(RowReveal {
-                rows: start..self.items.len(),
-                progress,
-            });
+    // The first five roots and the active tree are present on both sides
+    // of More. Only the extras spend its budget. The active root can split
+    // them into two runs, but the edge must cross them in order, not twice.
+    fn project_rows(
+        &mut self,
+        project: &Project,
+        all: bool,
+        more: Option<f32>,
+        group: Option<&Rc<OrderGroup>>,
+        cx: &App,
+    ) -> usize {
+        let mut runs: Vec<Range<usize>> = Vec::new();
+        let mut remaining = self.limit;
+        let mut hidden = project.root_count - project.rows.len();
+        let omitted = visit_project_rows(&project.rows, all || more.is_some(), |row, extra| {
+            if !extra || more.is_none() {
+                self.add(row, 1, false, group, cx);
+                return;
+            }
+            hidden += usize::from(!all);
+            let start = self.items.len();
+            let outer = self.end;
+            self.end = outer.min(start + remaining);
+            self.add(row, 1, false, group, cx);
+            self.end = outer;
+            let end = self.items.len();
+            remaining -= end - start;
+            if let Some(run) = runs.last_mut().filter(|run| run.end == start) {
+                run.end = end;
+            } else if end > start {
+                runs.push(start..end);
+            }
+        });
+        if let Some(progress) = more {
+            let mut edge = progress * (self.limit - remaining) as f32;
+            for rows in runs {
+                let len = rows.len();
+                self.reveals.push(RowReveal { rows, edge });
+                edge -= len as f32;
+            }
         }
+        hidden + omitted
     }
 
     fn opening(&self, key: &str, cx: &App) -> bool {
@@ -279,6 +314,7 @@ impl Workspace {
             searching: !self.session_list.search.is_empty(),
             at,
             limit: self.session_list.animation_row_limit(window),
+            end: usize::MAX,
             reveals: Vec::new(),
             items: Vec::new(),
             session_slots: Vec::new(),
@@ -294,26 +330,30 @@ impl Workspace {
             },
             |path| {
                 let open = self.session_list.project_open(path);
-                // Closing rows stay mounted until the last frame. Never build
-                // the unbounded tail of a collapsed, previously expanded folder.
-                if !open && (layout.searching || !motion::moving_at(&fold_key(path), false, at, cx))
-                {
+                if layout.searching {
+                    return open.then_some(usize::MAX);
+                }
+                // The same bounded prefix on opening, closing and reversal.
+                // Never request the full tail of a closing, expanded folder.
+                let folding = motion::moving_at(&fold_key(path), open, at, cx);
+                if !open && !folding {
                     return None;
                 }
-                Some(
-                    if layout.searching || self.session_list.expanded.contains(path) {
-                        if open { usize::MAX } else { layout.limit }
-                    } else {
-                        PROJECT_ROWS
-                    },
-                )
+                let all = self.session_list.expanded.contains(path);
+                let more = motion::moving_at(&more_key(path), all, at, cx);
+                Some(if !all && !more {
+                    PROJECT_ROWS
+                } else if folding {
+                    layout.limit
+                } else if more {
+                    // An active root inside this prefix is not an extra.
+                    PROJECT_ROWS + layout.limit + usize::from(current.is_some())
+                } else {
+                    usize::MAX
+                })
             },
         );
-        if !preferences.pinned_projects.is_empty() {
-            listing
-                .projects
-                .sort_by_key(|project| !preferences.pinned_projects.contains(project.path));
-        }
+        project_order::sort(&mut listing.projects, preferences);
         if !listing.pinned.is_empty() {
             layout.items.push(Item::Heading("Закреплённые"));
             let group = layout.order_group(listing.pinned.len(), || OrderGroup::Pinned);
@@ -333,7 +373,7 @@ impl Workspace {
             for summary in self.sessions.iter().filter(|s| {
                 s.activity.as_ref().is_some_and(|a| {
                     a.status == proteus_contracts::app_protocol::AppSessionActivityStatus::Running
-                })
+                }) || self.child_running(s, cx)
             }) {
                 if !preferences
                     .sessions
@@ -360,7 +400,6 @@ impl Workspace {
             let path: Rc<Path> = project.path.into();
             let open = self.session_list.project_open(project.path);
             let all = layout.searching || self.session_list.expanded.contains(project.path);
-            let animate = !layout.searching && (!all || project.root_count <= layout.limit);
             let has_more = self
                 .codex_catalogs
                 .get(project.path)
@@ -369,7 +408,6 @@ impl Workspace {
                 path: path.clone(),
                 index,
                 open,
-                animate,
                 count: ProjectCount {
                     working: !open && working.contains(project.path),
                     roots: project.root_count,
@@ -377,33 +415,29 @@ impl Workspace {
                     has_more,
                 },
             });
-            let moving = animate
+            let moving = (!layout.searching)
                 .then(|| motion::progress_at(&fold_key(project.path), open, at, cx))
-                .flatten()
-                .filter(|_| layout.fits(&project.rows, cx));
+                .flatten();
             if !open && moving.is_none() {
                 continue;
             }
-            let start = layout.items.len();
-            let animate_more = project.root_count.saturating_sub(PROJECT_ROWS) <= layout.limit;
-            let opening_more = all && animate_more && layout.opening(&more_key(project.path), cx);
+            let show_more = !layout.searching && (project.root_count > PROJECT_ROWS || has_more);
+            let more = show_more
+                .then(|| motion::progress_at(&more_key(project.path), all, at, cx))
+                .flatten();
             let group =
                 layout.order_group(project.root_count, || OrderGroup::Project(path.clone()));
-            let omitted = project.root_count - project.rows.len();
-            let hidden = omitted
-                + visit_project_rows(&project.rows, all, |row, extra| {
-                    layout.add(row, 1, opening_more && extra, group.as_ref(), cx);
-                });
-            if !layout.searching && (project.root_count > PROJECT_ROWS || has_more) {
-                layout.items.push(Item::More {
-                    path,
-                    index,
-                    hidden,
-                    all,
-                    animate: animate_more,
-                });
-            }
-            layout.reveal_from(start, moving);
+            layout.reveal(moving, |layout| {
+                let hidden = layout.project_rows(project, all, more, group.as_ref(), cx);
+                if show_more && layout.items.len() < layout.end {
+                    layout.items.push(Item::More {
+                        path,
+                        index,
+                        hidden,
+                        all,
+                    });
+                }
+            });
         }
         if layout.searching {
             if !listing.archived.is_empty() {
@@ -439,9 +473,9 @@ impl Workspace {
         let first_match = layout.first_match;
         let scroll = self.session_list.scroll.clone();
         self.session_list
-            .remeasure_branches(reveals.iter().map(|reveal| reveal.rows.clone()));
-        self.session_list
             .set_layout(slots, session_slots, first_match, window);
+        self.session_list
+            .remeasure_branches(reveals.iter().map(|reveal| reveal.rows.clone()));
         // Highlight the same visible target as the keyboard actions, not a
         // row remembered from before the list was filtered or folded.
         if self.session_list.focus.is_focused(window)
@@ -508,19 +542,17 @@ impl Workspace {
                 path,
                 index,
                 open,
-                animate,
                 count,
             } => self
-                .render_project(*index, path, !open, *animate, *count, cx)
+                .render_project(*index, path, !open, *count, cx)
                 .into_any_element(),
             Item::More {
                 path,
                 index,
                 hidden,
                 all,
-                animate,
             } => self
-                .render_more(*index, path, *hidden, *all, *animate, cx)
+                .render_more(*index, path, *hidden, *all, cx)
                 .into_any_element(),
             Item::Archive { count, animate } => self
                 .render_archive_toggle(*count, *animate, cx)
@@ -580,7 +612,6 @@ impl Workspace {
         gi: usize,
         path: &Rc<Path>,
         collapsed: bool,
-        animate: bool,
         count: ProjectCount,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -593,6 +624,8 @@ impl Workspace {
         let hover_background = theme.sidebar.blend(theme.list_hover);
         let row = h_flex()
             .id(("session-project", gi))
+            .debug_selector(move || format!("session-project-{gi}"))
+            .w_full()
             .group("project-row")
             .relative()
             .px_2()
@@ -671,11 +704,17 @@ impl Workspace {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let open = this.session_list.toggle_project(&path);
-                if animate {
+                if this.session_list.search.is_empty() {
                     motion::toggled(fold_key(&path), open, cx);
                 }
                 cx.notify();
-            }))
+            }));
+        let row = if count.searching || self.renaming.is_some() {
+            row
+        } else {
+            project_order::header(row, &project, pinned, cx)
+        };
+        let row = row
             .right_click_menu(move |menu, _, cx| {
                 super::session_menu::project(menu, &project, &workspace, cx)
             })
@@ -691,7 +730,6 @@ impl Workspace {
         path: &Rc<Path>,
         hidden: usize,
         expanded: bool,
-        animate: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -723,9 +761,7 @@ impl Workspace {
                 if all {
                     this.more_codex_sessions(path.to_path_buf(), cx);
                 }
-                if animate {
-                    motion::toggled(more_key(&path), all, cx);
-                }
+                motion::toggled(more_key(&path), all, cx);
                 cx.notify();
             }))
     }
@@ -886,6 +922,88 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn folder_drag_moves_the_whole_branch_and_respects_pins_and_search() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let cx = app.add_empty_window();
+        let a = "/first/shared";
+        let b = "/last/shared";
+        let panel = cx.update(|window, cx| {
+            window.activate_window();
+            let workspace = cx.new(|cx| {
+                let mut ws = Workspace::test_empty(window, cx);
+                let mut rows = project_chats(a, 3, 2);
+                rows[1].parent = Some(project_chat(a, 0));
+                ws.session_list.branches.insert(project_chat(a, 0));
+                rows.extend(project_chats(b, 1, 1));
+                ws.sessions = rows.into();
+                ws
+            });
+            let panel = BranchPanel {
+                workspace,
+                at: Rc::new(std::cell::Cell::new(Instant::now())),
+            };
+            let view = cx.new(|_| panel.clone());
+            window.replace_root(cx, |window, cx| Root::new(view, window, cx));
+            panel
+        });
+        let drag = |cx: &mut ::gpui::VisualTestContext, enabled| {
+            panel.draw(cx, Instant::now());
+            let first = cx.debug_bounds("session-project-0").unwrap();
+            let second = cx.debug_bounds("session-project-1").unwrap();
+            assert!(first.size.height > px(8.) && second.top() > first.bottom());
+            let from = first.center();
+            let to = point(second.center().x, second.bottom() - px(3.));
+            cx.simulate_mouse_move(from, None, Modifiers::none());
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+            panel.draw(cx, Instant::now());
+            assert_eq!(cx.update(|_, cx| cx.has_active_drag()), enabled);
+            cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+            panel.draw(cx, Instant::now() + motion::SLOW);
+            assert_eq!(
+                cx.debug_bounds("session-project-1").unwrap().top(),
+                second.top()
+            );
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            panel.draw(cx, Instant::now());
+        };
+        drag(cx, true);
+        let saved = panel.workspace.read_with(cx, |ws, cx| {
+            let parent = chat_slot(ws, &project_chat(a, 0));
+            assert!(chat_slot(ws, &project_chat(b, 0)) < parent);
+            assert_eq!(chat_slot(ws, &project_chat(a, 1)), parent + 1);
+            prefs::current(cx).project_order.clone()
+        });
+        cx.update(|_, cx| super::super::session_menu::set_project_pinned(Path::new(a), true, cx));
+        drag(cx, true);
+        cx.update(|_, cx| {
+            panel.workspace.update(cx, |ws, cx| {
+                assert_eq!(prefs::current(cx).project_order, saved);
+                assert!(prefs::current(cx).pinned_projects.contains(Path::new(a)));
+                assert!(chat_slot(ws, &project_chat(a, 0)) < chat_slot(ws, &project_chat(b, 0)));
+                ws.session_list.search = "Synthetic".into();
+            });
+        });
+        drag(cx, false);
+        cx.update(|_, cx| {
+            panel
+                .workspace
+                .update(cx, |ws, _| ws.session_list.search.clear());
+        });
+        panel.draw(cx, Instant::now());
+        let header = cx.debug_bounds("session-project-0").unwrap();
+        cx.simulate_click(header.center(), Default::default());
+        panel.workspace.read_with(cx, |ws, cx| {
+            assert!(!ws.session_list.project_open(Path::new(a)));
+            assert_eq!(prefs::current(cx).project_order, saved);
+        });
+    }
+
+    #[::core::prelude::v1::test]
     fn first_catalog_does_not_move_the_empty_panel_anchor_to_the_last_project() {
         with_session_panel(|workspace, window, cx| {
             let _ = workspace.render_sessions(window, cx);
@@ -976,7 +1094,7 @@ mod tests {
         for (progress, expected) in [(0., [0., 0., 0.]), (0.5, [1., 0.5, 0.]), (1., [1., 1., 1.])] {
             let reveal = RowReveal {
                 rows: 7..10,
-                progress,
+                edge: progress * 3.,
             };
             assert_eq!([7, 8, 9].map(|i| reveal.visible_part(i)), expected);
         }
@@ -1081,6 +1199,189 @@ mod tests {
         let opening = draw(true, motion::SLOW / 2);
         let opened = draw(true, motion::SLOW);
         assert!(closed < opening && opening < opened);
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let parent = chat_slot(ws, &key(0));
+                let scroll = ws.session_list.scroll.clone();
+                assert!(scroll.bounds_for_item(parent + 1).is_some());
+                ws.session_list.toggle_branch(&key(0), cx);
+                let _ = ws.render_sessions_at(window, cx, Instant::now() + motion::SLOW / 2);
+                assert_eq!(chat_slot(ws, &key(3)), parent + 3);
+                assert!(scroll.bounds_for_item(parent).is_some());
+                assert!(scroll.bounds_for_item(parent + 1).is_none());
+                assert!(scroll.bounds_for_item(parent + 2).is_none());
+                assert!(scroll.bounds_for_item(parent + 3).is_some());
+            });
+        });
+    }
+
+    // Drive the real chevron and GPUI list. Only the layout sample time is
+    // controlled; production owns the click, target and disclosure clock.
+    const WIDE: &str = "/synthetic/wide";
+    const CHILDREN: usize = 256;
+
+    #[derive(Clone)]
+    struct BranchPanel {
+        workspace: Entity<Workspace>,
+        at: Rc<std::cell::Cell<Instant>>,
+    }
+
+    impl Render for BranchPanel {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(340.))
+                .h(px(440.))
+                .child(self.workspace.update(cx, |ws, cx| {
+                    ws.render_sessions_at(window, cx, self.at.get())
+                }))
+        }
+    }
+
+    impl BranchPanel {
+        fn draw(&self, cx: &mut ::gpui::VisualTestContext, at: Instant) {
+            self.at.set(at);
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        fn click(&self, cx: &mut ::gpui::VisualTestContext) -> Instant {
+            let toggle = cx.debug_bounds("session-branch-toggle-0").unwrap();
+            cx.simulate_click(toggle.center(), Default::default());
+            Instant::now()
+        }
+
+        // Check the actual measured run, not just the number of model rows.
+        fn check_edge(&self, cx: &mut ::gpui::VisualTestContext, open: bool) -> Pixels {
+            cx.update(|window, cx| {
+                let ws = self.workspace.read(cx);
+                let list = &ws.session_list;
+                let parent = chat_slot(ws, &project_chat(WIDE, 0));
+                let next = chat_slot(ws, &project_chat(WIDE, CHILDREN + 1));
+                let limit = list.animation_row_limit(window);
+                assert!(limit > PROJECT_ROWS && limit < CHILDREN);
+                assert_eq!(next - parent - 1, limit);
+                let progress = motion::progress_at(
+                    &branch_key(&project_chat(WIDE, 0)),
+                    open,
+                    self.at.get(),
+                    cx,
+                )
+                .unwrap();
+                let edge = progress * limit as f32;
+                assert!(edge > 0. && edge < limit as f32);
+                let bounds = |ix| list.scroll.bounds_for_item(ix).unwrap();
+                let height = bounds(parent).size.height;
+                for offset in 0..limit {
+                    let slot = parent + 1 + offset;
+                    assert_eq!(chat_slot(ws, &project_chat(WIDE, offset + 1)), slot);
+                    let expected = height * (edge - offset as f32).clamp(0., 1.);
+                    assert!((bounds(slot).size.height - expected).abs() <= px(1.));
+                }
+                let displacement = bounds(next).top() - bounds(parent).bottom();
+                assert!((displacement - height * edge).abs() <= px(1.));
+                displacement
+            })
+        }
+    }
+
+    fn with_wide_branch(
+        nested: bool,
+        open: bool,
+        test: impl FnOnce(BranchPanel, &mut ::gpui::VisualTestContext),
+    ) {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+        });
+        let cx = app.add_empty_window();
+        let panel = cx.update(|window, cx| {
+            let workspace = cx.new(|cx| {
+                let mut ws = Workspace::test_empty(window, cx);
+                let mut rows = project_chats(WIDE, 100, CHILDREN + 2);
+                let parent = project_chat(WIDE, 0);
+                for (i, row) in rows[1..=CHILDREN].iter_mut().enumerate() {
+                    row.parent = Some(project_chat(WIDE, usize::from(nested && i > 0)));
+                }
+                ws.sessions = rows.into();
+                ws.active_chat = Some(parent.tab_id());
+                if nested {
+                    ws.session_list.branches.insert(project_chat(WIDE, 1));
+                }
+                if open {
+                    ws.session_list.branches.insert(parent);
+                }
+                ws
+            });
+            let panel = BranchPanel {
+                workspace,
+                at: Rc::new(std::cell::Cell::new(Instant::now())),
+            };
+            let view = cx.new(|_| panel.clone());
+            window.replace_root(cx, |window, cx| Root::new(view, window, cx));
+            panel
+        });
+        panel.draw(cx, Instant::now());
+        test(panel, cx);
+    }
+
+    #[::core::prelude::v1::test]
+    fn wide_active_branch_click_reveals_one_bounded_edge_then_restores_the_tail() {
+        with_wide_branch(false, false, |panel, cx| {
+            let next = project_chat(WIDE, CHILDREN + 1);
+            let top = |ws: &Workspace| {
+                ws.session_list
+                    .scroll
+                    .bounds_for_item(chat_slot(ws, &next))
+                    .unwrap()
+                    .top()
+            };
+            let closed = panel.workspace.read_with(cx, |ws, _| top(ws));
+            let clicked = panel.click(cx);
+            // The sample before the clock started must not expose any labels.
+            panel.draw(cx, panel.at.get());
+            panel
+                .workspace
+                .read_with(cx, |ws, _| assert_eq!(top(ws), closed));
+            panel.draw(cx, clicked + motion::SLOW / 3);
+            let moved = panel.check_edge(cx, true);
+            panel.workspace.read_with(cx, |ws, _| {
+                assert!((top(ws) - closed - moved).abs() <= px(1.))
+            });
+            panel.draw(cx, clicked + motion::SLOW);
+            panel.workspace.read_with(cx, |ws, _| {
+                let parent = chat_slot(ws, &project_chat(WIDE, 0));
+                let last = chat_slot(ws, &project_chat(WIDE, CHILDREN));
+                assert_eq!(last, parent + CHILDREN);
+                assert_eq!(chat_slot(ws, &next), last + 1);
+                assert!(ws.session_list.scroll.bounds_for_item(last).is_none());
+            });
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn closing_a_single_child_with_many_open_descendants_moves_the_same_edge_back() {
+        with_wide_branch(true, true, |panel, cx| {
+            let clicked = panel.click(cx);
+            panel.draw(cx, clicked + motion::SLOW * 2 / 3);
+            let closing = panel.check_edge(cx, false);
+            panel.draw(cx, clicked + motion::SLOW * 3 / 4);
+            assert!(panel.check_edge(cx, false) < closing);
+            panel.draw(cx, clicked + motion::SLOW);
+            panel.workspace.read_with(cx, |ws, _| {
+                let parent = chat_slot(ws, &project_chat(WIDE, 0));
+                let next = chat_slot(ws, &project_chat(WIDE, CHILDREN + 1));
+                assert_eq!(next, parent + 1);
+                let scroll = &ws.session_list.scroll;
+                assert_eq!(
+                    scroll.bounds_for_item(next).unwrap().top(),
+                    scroll.bounds_for_item(parent).unwrap().bottom()
+                );
+                assert!(ws.session_list.branches.contains(&project_chat(WIDE, 1)));
+            });
+        });
     }
 
     #[::core::prelude::v1::test]
@@ -1098,18 +1399,19 @@ mod tests {
                 offset_in_item: px(5.),
             };
             workspace.session_list.scroll.scroll_to(top);
-            workspace.session_list.branches.remove(&parent);
-            motion::toggled(branch_key(&parent), false, cx);
+            workspace.session_list.toggle_branch(&parent, cx);
             let _ = workspace.render_sessions(window, cx);
             assert_eq!(chat_slot(workspace, &child), top.item_ix);
-            workspace.session_list.branches.insert(parent.clone());
-            motion::toggled(branch_key(&parent), true, cx);
+            let key = branch_key(&parent);
+            let closing = motion::progress_at(&key, false, Instant::now(), cx).unwrap();
+            workspace.session_list.toggle_branch(&parent, cx);
+            let reversed = motion::progress_at(&key, true, Instant::now(), cx).unwrap();
+            assert!(closing > 0.9 && (closing - reversed).abs() < 0.01);
             let _ = workspace.render_sessions(window, cx);
             assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
 
             cx.set_reduce_motion(true);
-            workspace.session_list.branches.remove(&parent);
-            motion::toggled(branch_key(&parent), false, cx);
+            workspace.session_list.toggle_branch(&parent, cx);
             let _ = workspace.render_sessions(window, cx);
             assert!(
                 workspace
@@ -1121,7 +1423,42 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn show_more_keeps_a_newly_visible_chat_anchored_through_the_fade() {
+    fn long_folder_budgets_more_around_the_active_tree_and_folds_only_a_prefix() {
+        with_session_panel(|ws, window, cx| {
+            let path = Path::new(WIDE);
+            let key = |i| project_chat(WIDE, i);
+            let mut rows = project_chats(WIDE, 100, CHILDREN);
+            rows[7].parent = Some(key(6));
+            rows.extend(project_chats("/synthetic/z", 1, 1));
+            let next = project_chat("/synthetic/z", 0);
+            ws.sessions = rows.into();
+            ws.active_chat = Some(key(7).tab_id());
+            let _ = ws.render_sessions(window, cx);
+            let first = chat_slot(ws, &key(0));
+            let limit = ws.session_list.animation_row_limit(window);
+            assert_eq!(chat_slot(ws, &key(7)), first + PROJECT_ROWS + 1);
+            ws.session_list.expanded.insert(path.into());
+            motion::toggled(more_key(path), true, cx);
+            let at = Instant::now();
+            let _ = ws.render_sessions_at(window, cx, at + motion::SLOW / 2);
+            assert_eq!(chat_slot(ws, &key(7)), first + 7);
+            // Five persistent roots, two active rows, bounded extras, More
+            // and the next project header, all in separate slots.
+            assert_eq!(chat_slot(ws, &next), first + PROJECT_ROWS + 2 + limit + 2);
+            let _ = ws.render_sessions_at(window, cx, at + motion::SLOW);
+            assert_eq!(chat_slot(ws, &key(CHILDREN - 1)), first + CHILDREN - 1);
+            assert!(!ws.session_list.toggle_project(path));
+            motion::toggled(fold_key(path), false, cx);
+            let at = Instant::now();
+            let _ = ws.render_sessions_at(window, cx, at + motion::SLOW / 2);
+            assert_eq!(chat_slot(ws, &next), first + limit + 1);
+            let _ = ws.render_sessions_at(window, cx, at + motion::SLOW);
+            assert_eq!(chat_slot(ws, &next), first + 1);
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn show_more_keeps_a_newly_visible_chat_anchored_through_the_reveal() {
         with_session_panel(|workspace, window, cx| {
             let path = "/synthetic/project";
             let key = more_key(Path::new(path));
@@ -1157,8 +1494,8 @@ mod tests {
                 workspace.session_list.scroll.logical_scroll_top().item_ix,
                 slot
             );
-            // Scroll inside the first newly visible chat while it is fading
-            // in. Its neighbor and the More button must have separate slots.
+            // Scroll inside the first newly visible chat while opening.
+            // Its neighbor and the More button must have separate slots.
             assert_eq!(chat_slot(workspace, &project_chat(path, 6)), slot + 1);
             let top = ListOffset {
                 item_ix: slot,

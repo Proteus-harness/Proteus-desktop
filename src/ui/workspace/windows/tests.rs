@@ -60,7 +60,7 @@ fn actual_project_http_callback_checks_catalog_epoch_before_sidebar_mutation() {
             let mut reader = BufReader::new(socket.try_clone().unwrap());
             let mut first = String::new();
             reader.read_line(&mut first).unwrap();
-            assert_eq!(first, "GET /sessions HTTP/1.1\r\n");
+            assert_eq!(first, "GET /sessions?order=created HTTP/1.1\r\n");
             loop {
                 let mut line = String::new();
                 assert!(reader.read_line(&mut line).unwrap() > 0);

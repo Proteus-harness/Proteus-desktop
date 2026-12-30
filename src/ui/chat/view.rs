@@ -377,7 +377,9 @@ impl Render for ChatListView {
         ChatList::new("thread", self.scroller.clone(), renderer)
             .scrollbar(false)
             .step_on_frame()
-            .timeline(self.timeline.clone())
+            .when(prefs::visual(cx).view.turn_markers, |list| {
+                list.timeline(self.timeline.clone())
+            })
             .row_context(self.row_context.clone())
             .copy_source(self.copy_source.clone())
             .footer(self.footer.clone(), move |_, cx| {

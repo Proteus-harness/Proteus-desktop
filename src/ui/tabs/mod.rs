@@ -267,7 +267,9 @@ impl Workspace {
 
     /// Turns a preview tab into a regular one.
     pub(super) fn keep_tab(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.update_tabs(cx, |tabs| tabs.keep(id));
+        if self.layout.preview.as_deref() == Some(id) {
+            self.update_tabs(cx, |tabs| tabs.keep(id));
+        }
     }
 
     pub(super) fn close_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

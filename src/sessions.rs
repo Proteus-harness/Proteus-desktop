@@ -771,7 +771,7 @@ pub(crate) fn preview_title(summary: &ConversationSummary) -> &str {
         .as_deref()
         .map(str::trim)
         .filter(|preview| !preview.is_empty())
-        .unwrap_or(UNTITLED_SESSION)
+        .unwrap_or(if summary.parent.is_some() { "Субагент" } else { UNTITLED_SESSION })
 }
 
 fn title_holds(
@@ -1214,6 +1214,57 @@ mod tests {
         assert_eq!(
             shown(&listing),
             ["/s/a1", "/s/a2", "/s/b1", "/s/c1"].map(key)
+        );
+    }
+
+    #[test]
+    fn creation_order_survives_parallel_updates_late_rows_and_manual_ranks() {
+        use crate::conversations::CatalogRows;
+        use proteus_contracts::app_protocol::AppSessionSummary;
+
+        let row = |id, updated| {
+            AppSessionSummary::new(
+                format!("/s/{id}").into(),
+                uuid::Uuid::from_u128(id),
+                "/w".into(),
+                1,
+                Some(updated),
+                None,
+            )
+        };
+        let mut catalog = CatalogRows::default();
+        let mut marks = SessionMarks::default();
+        let v = view(false, "");
+        catalog.refresh_core(vec![row(3, 30), row(1, 90)]);
+        assert_eq!(
+            shown(&marks.arrange(&catalog, &v)),
+            ["/s/3", "/s/1"].map(key)
+        );
+        // Chat 2 was created before 3 but only now received its first input.
+        for active in [1, 2, 3, 1] {
+            catalog.refresh_core(
+                [3, 2, 1]
+                    .map(|id| row(id, if id == active { 500 } else { 100 }))
+                    .into(),
+            );
+            assert_eq!(
+                shown(&marks.arrange(&catalog, &v)),
+                ["/s/3", "/s/2", "/s/1"].map(key)
+            );
+        }
+        marks.reorder(
+            &catalog,
+            &key("/s/1"),
+            &key("/s/3"),
+            SessionPlace::Tree,
+            false,
+        );
+        let saved: SessionMarks =
+            serde_json::from_value(serde_json::to_value(marks).unwrap()).unwrap();
+        catalog.refresh_core(vec![row(4, 40), row(3, 30), row(2, 800), row(1, 10)]);
+        assert_eq!(
+            shown(&saved.arrange(&catalog, &v)),
+            ["/s/4", "/s/1", "/s/3", "/s/2"].map(key)
         );
     }
 

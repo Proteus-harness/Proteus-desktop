@@ -24,7 +24,7 @@ impl Render for SessionPulse {
         use crate::ui::motion;
         let phase = motion::Shimmer::phase(window, cx);
         let theme = cx.theme();
-        let (base, light) = (theme.link, theme.foreground);
+        let (base, light) = (theme.chat_secondary_foreground, theme.foreground);
         let path = resolve_icon_path(Lucide::MessagesSquare.path(), cx);
         // A single opacity value blinks. Sweep the *same* cached glyph across
         // its width instead; snap the mask edges so no seams appear at zoom.
