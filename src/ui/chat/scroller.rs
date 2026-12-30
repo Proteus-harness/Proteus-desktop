@@ -507,6 +507,32 @@ impl ChatScroller {
         !self.following
     }
 
+    /// A snapshot can replace two provisional rows on either side of an
+    /// unchanged reply. The native splice then removes the reply too, so the
+    /// list alone cannot retain the reader's offset within that reply.
+    pub(super) fn snapshot_anchor(
+        &self,
+        entries: &[crate::transcript::Entry],
+    ) -> Option<(u64, Pixels)> {
+        if self.following
+            || self.hold.is_some()
+            || self.list.is_scrollbar_dragging()
+            || self.scrollbar.pending_target().is_some()
+        {
+            return None;
+        }
+        let top = self.list.logical_scroll_top();
+        Some((entries.get(top.item_ix)?.key, top.offset_in_item))
+    }
+
+    /// Restore only a lost anchor. Ordinary prefix trims already move it to
+    /// the right index. This is not a jump: leave queued wheel input alone.
+    pub(super) fn restore_snapshot_anchor(&self, top: ListOffset) {
+        if self.list.logical_scroll_top() != top && top.item_ix < self.row_count() {
+            self.list.scroll_to(top);
+        }
+    }
+
     /// Geometry relative to the current native anchor, including retained rows.
     /// Unlike a scrollbar coordinate, this does not estimate unseen heights.
     pub(super) fn row_bounds(&self, row: usize) -> Option<Bounds<Pixels>> {

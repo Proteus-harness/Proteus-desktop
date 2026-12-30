@@ -819,7 +819,9 @@ impl Chat {
         // A saved child can advance while its reader inspects an open tool.
         // Keep the verified reading window just as we do for an SSE snapshot.
         let scroller = self.scroller.read(cx);
+        let mut anchor = None;
         let trim = if self.readonly.is_some() && scroller.reading_paused() {
+            anchor = scroller.snapshot_anchor(self.display_transcript().entries());
             self.history.retain_evicted_reader(
                 &self.session.transcript,
                 Some(&cursor),
@@ -834,7 +836,7 @@ impl Chat {
         if let Some(trim) = trim {
             changes.insert(0, trim);
         }
-        self.apply_history_baseline(changes, cx);
+        self.apply_history_baseline(changes, anchor, cx);
     }
 
     pub(super) fn display_transcript(&self) -> &Transcript {
@@ -879,8 +881,23 @@ impl Chat {
         cx.notify();
     }
 
-    pub(super) fn apply_history_baseline(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+    pub(super) fn apply_history_baseline(
+        &mut self,
+        changes: Vec<Change>,
+        anchor: Option<(u64, Pixels)>,
+        cx: &mut Context<Self>,
+    ) {
         self.apply_history_changes(changes, cx);
+        // Resolve by row identity only after the whole edit batch. A deleted
+        // row's former ordinal may now belong to a different message.
+        if let Some((key, offset_in_item)) = anchor
+            && let Some(item_ix) = self.row_of(key)
+        {
+            self.scroller.read(cx).restore_snapshot_anchor(ListOffset {
+                item_ix,
+                offset_in_item,
+            });
+        }
         // Only a server snapshot or saved tail changes the persisted cursor or
         // durable session identity. Paging and live deltas update the range.
         let height_key = self

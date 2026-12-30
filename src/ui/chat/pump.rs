@@ -254,7 +254,10 @@ impl Chat {
                 let settled = settled.is_some();
                 let cancelled = self.history.request_pending();
                 let scroller = self.scroller.read(cx);
+                let mut anchor = None;
                 let trim = if scroller.reading_paused() && previous.same_session {
+                    anchor = scroller
+                        .snapshot_anchor(self.history.displayed(&session.transcript).entries());
                     self.history.retain_evicted_reader(
                         &session.transcript,
                         snapshot.history.as_ref(),
@@ -278,7 +281,7 @@ impl Chat {
                 if let Some(error) = error {
                     self.show_error(error, cx);
                 }
-                display_changes = Some(display);
+                display_changes = Some((display, anchor));
                 change
             }
             AppServerEvent::ExecutionUpdated { execution } => {
@@ -461,8 +464,8 @@ impl Chat {
             self.sync_cancel_notice(cx);
         }
         shown |= !matches!(change, Change::None);
-        if let Some(changes) = display_changes {
-            self.apply_history_baseline(changes, cx);
+        if let Some((changes, anchor)) = display_changes {
+            self.apply_history_baseline(changes, anchor, cx);
         } else {
             self.apply_live_change(change, RowUpdate::General, cx);
         }

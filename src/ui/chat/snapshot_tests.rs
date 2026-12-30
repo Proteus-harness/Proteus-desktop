@@ -744,3 +744,141 @@ fn same_run_id_from_another_session_is_not_a_settlement() {
         AppServerEvent::SessionSnapshot { snapshot },
     ));
 }
+
+#[test]
+fn settling_a_rewritten_turn_keeps_the_paused_reply_at_its_pixel_offset() {
+    use gpui_kit::{PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px, size};
+    use proteus_contracts::app_protocol::AppRunStatus;
+
+    let mut app = ::gpui::TestAppContext::single();
+    app.disable_accessibility();
+    app.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::prefs::init_in_memory(cx);
+        cx.set_reduce_motion(true);
+    });
+    let visual = app.add_empty_window();
+    visual.simulate_resize(size(px(920.), px(620.)));
+    let chat = visual.update(|window, cx| {
+        let (mut session, _) = session();
+        session.stream_connected();
+        let chat = cx.new(|cx| {
+            Chat::base(
+                None,
+                WeakEntity::new_invalid(),
+                session,
+                std::rc::Rc::new(|_, _, _| None),
+                window,
+                cx,
+            )
+        });
+        window.replace_root(cx, |window, cx| {
+            gpui_kit::component::Root::new(chat.clone(), window, cx)
+        });
+        chat
+    });
+    let settle = |visual: &mut ::gpui::VisualTestContext| {
+        for _ in 0..6 {
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+        }
+    };
+    let publish = |visual: &mut ::gpui::VisualTestContext, finished: bool| {
+        let row = |key, role: &str, text: &str| AppTranscriptMessage {
+            message_id: Some(id(key)),
+            role: role.into(),
+            text: text.into(),
+            streaming: key == 105 && !finished,
+            timestamp_ms: None,
+            phase: None,
+            images: vec![],
+            tool: None,
+            subagent: None,
+            turn_metrics: None,
+        };
+        // Neither the shared prefix nor suffix covers the reading row. The
+        // two provisional notes are replaced, and the page shifts by one.
+        let mut rows = vec![
+            row(100, "assistant", "earlier reply"),
+            row(101, "user", "prompt"),
+            row(if finished { 202 } else { 102 }, "reasoning", "first note"),
+            row(
+                103,
+                "assistant",
+                &"A line of the same long reply.\n\n".repeat(50),
+            ),
+            row(if finished { 204 } else { 104 }, "reasoning", "second note"),
+            row(
+                105,
+                "assistant",
+                if finished {
+                    "Last paragraph\n\nAdded line"
+                } else {
+                    "Last paragraph"
+                },
+            ),
+        ];
+        if finished {
+            rows.remove(0);
+        }
+        let cursor = AppTranscriptCursor {
+            revision: "history".into(),
+            before: 20 + usize::from(finished),
+            base: None,
+        };
+        let AppServerEvent::SessionSnapshot { mut snapshot } = snapshot(
+            Some(id(10)),
+            "stream",
+            1 + u64::from(finished),
+            rows,
+            Some(cursor),
+        ) else {
+            unreachable!()
+        };
+        if finished {
+            snapshot.execution.last = Some(app_run("turn", AppRunStatus::Success));
+        } else {
+            snapshot.execution.active = Some(app_run("turn", AppRunStatus::Running));
+        }
+        chat.update(visual, |chat, cx| {
+            assert!(chat.apply(
+                PumpItem::Event(Box::new(AppServerEvent::SessionSnapshot { snapshot })),
+                cx
+            ));
+            cx.notify();
+        });
+        settle(visual);
+    };
+    publish(visual, false);
+    let top = |visual: &mut ::gpui::VisualTestContext, row: usize| {
+        visual.update(|_, cx| {
+            let chat = chat.read(cx);
+            assert_eq!(
+                chat.display_transcript().entries()[row].message_id,
+                Some(id(103))
+            );
+            chat.scroller.read(cx).row_bounds(row).unwrap().top()
+        })
+    };
+    let end = top(visual, 3);
+    visual.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::Scroll(ScrollEvent {
+                position: point(px(500.), px(220.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(17.))),
+                touch_phase: TouchPhase::Moved,
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    settle(visual);
+    let paused = top(visual, 3);
+    assert_eq!(paused, end + px(17.));
+    assert!(paused < px(0.));
+    publish(visual, true);
+    assert_eq!(top(visual, 2), paused);
+    chat.read_with(visual, |chat, cx| {
+        assert!(chat.scroller.read(cx).reading_paused())
+    });
+}
