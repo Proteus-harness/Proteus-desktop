@@ -1,11 +1,11 @@
 //! A focused moving highlight within a status caption. Uses the shared ticker;
 //! reduced motion leaves a static caption and schedules no animation frames.
+use super::busy_indicator::{self, caption_runs};
+#[cfg(test)]
 use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
-
-const SWEEP: Duration = Duration::from_millis(1_200);
 
 pub(in crate::ui) struct Shimmer {
     text: SharedString,
@@ -17,7 +17,7 @@ impl Shimmer {
     pub(in crate::ui) fn phase(window: &mut Window, cx: &mut App) -> Option<f32> {
         (super::moves(cx) && !cx.reduce_motion()).then(|| {
             super::ticker::next_tick(window, cx);
-            super::ticker::phase(SWEEP)
+            super::ticker::phase(busy_indicator::PERIOD)
         })
     }
 
@@ -28,12 +28,17 @@ impl Shimmer {
         cx: &App,
     ) -> Vec<TextRun> {
         let theme = cx.theme();
-        caption_runs(text, style, theme.chat_secondary_foreground, theme.foreground, phase)
+        caption_runs(
+            text,
+            style,
+            theme.chat_secondary_foreground,
+            theme.foreground,
+            phase,
+        )
     }
 
     pub(in crate::ui) fn strength(position: f32, phase: f32) -> f32 {
-        let center = phase * 1.4 - 0.2;
-        (1. - (position - center).abs() / 0.2).max(0.)
+        busy_indicator::strength(position, phase)
     }
 
     pub(in crate::ui) fn new(text: impl Into<SharedString>) -> Self {
@@ -100,43 +105,6 @@ impl Render for Shimmer {
             }))
             .child(StyledText::new(self.text.clone()).with_runs(runs))
     }
-}
-
-fn caption_runs(
-    text: &str,
-    style: &TextStyle,
-    base: Hsla,
-    highlight: Hsla,
-    phase: Option<f32>,
-) -> Vec<TextRun> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let run = |len, color| {
-        let mut run = style.to_run(len);
-        run.color = color;
-        run
-    };
-    let Some(phase) = phase else {
-        return vec![run(text.len(), base)];
-    };
-
-    let count = text.chars().count() as f32;
-    let mut runs: Vec<TextRun> = Vec::new();
-    for (index, ch) in text.chars().enumerate() {
-        let opacity = Shimmer::strength(index as f32 / count, phase);
-        let color = base.blend(highlight.opacity(opacity));
-        // GPUI merges equal adjacent styles during shaping. Do it before
-        // building the runs, so the unlit text does not clone a font per char.
-        if let Some(last) = runs.last_mut()
-            && last.color == color
-        {
-            last.len += ch.len_utf8();
-        } else {
-            runs.push(run(ch.len_utf8(), color));
-        }
-    }
-    runs
 }
 
 #[cfg(test)]

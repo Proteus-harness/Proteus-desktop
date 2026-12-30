@@ -3,26 +3,13 @@
 //! into another layer. Rotate *inside* the icon instead: every frame is a
 //! plain, stationary sprite, including during scroll, hover and tab switches.
 
-use std::sync::LazyLock;
+#[cfg(test)]
 use std::time::Duration;
 
 use gpui_kit::component::{Sizable, Size};
 use gpui_kit::*;
 
-use super::ticker;
-
-const TURN: Duration = Duration::from_millis(1_200);
-// One turn at the shared active cadence. Bound the SVG atlas keys regardless
-// of uptime or how many simultaneous sessions are running.
-const STEPS: usize = 36;
-static FRAMES: LazyLock<[String; STEPS]> = LazyLock::new(|| {
-    std::array::from_fn(|step| {
-        let angle = step * 360 / STEPS;
-        format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path transform="rotate({angle} 12 12)" d="M12 3a9 9 0 1 0 9 9" fill="none" stroke="black" stroke-linecap="round" stroke-width="3"/></svg>"#
-        )
-    })
-});
+use super::{busy_indicator, ticker};
 
 #[derive(IntoElement)]
 pub(in crate::ui) struct Spinner {
@@ -71,14 +58,14 @@ struct SpinnerView {
 
 impl Render for SpinnerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = if super::moves(cx) && !cx.reduce_motion() {
+        let phase = if super::moves(cx) && !cx.reduce_motion() {
             ticker::next_tick(window, cx);
-            (ticker::phase(TURN) * STEPS as f32) as usize % STEPS
+            Some(ticker::phase(busy_indicator::PERIOD))
         } else {
-            0
+            None
         };
         let arc = svg()
-            .data(FRAMES[frame].as_bytes())
+            .data(busy_indicator::spinner_frame(phase))
             .flex_shrink_0()
             .text_color(window.text_style().color);
         match self.size {
