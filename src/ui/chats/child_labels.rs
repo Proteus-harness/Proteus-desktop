@@ -92,8 +92,12 @@ impl ChildLabels {
     }
 
     fn get(&self, row: &ConversationSummary) -> Option<&Label> {
-        let label = self.labels.get(&row.proteus_session_id?)?;
-        (row.key.proteus_dir()?.as_os_str() == label.dir.as_os_str()).then_some(label)
+        self.by_identity(row.proteus_session_id?, row.key.proteus_dir()?)
+    }
+
+    fn by_identity(&self, id: uuid::Uuid, dir: &Path) -> Option<&Label> {
+        let label = self.labels.get(&id)?;
+        (dir.as_os_str() == label.dir.as_os_str()).then_some(label)
     }
 }
 
@@ -104,6 +108,31 @@ impl Workspace {
         };
         self.chats.get(&parent.tab_id()).is_some_and(|open| {
             open.children.connected && open.children.get(row).is_some_and(|label| label.running)
+        })
+    }
+
+    // A saved child is a document, not a second live Chat. The tab can
+    // open from the parent's task link before the catalog knows about it.
+    pub(in crate::ui) fn saved_child_running(
+        &self,
+        target: &crate::ui::chat::readonly::Target,
+        row: Option<&ConversationSummary>,
+    ) -> bool {
+        use proteus_contracts::app_protocol::AppSessionActivityStatus as Status;
+        match row
+            .and_then(|row| row.activity.as_ref())
+            .map(|activity| activity.status)
+        {
+            Some(Status::WaitingInput | Status::WaitingApproval) => return false,
+            Some(Status::Running) => return true,
+            _ => {}
+        }
+        self.chats.get(&target.parent).is_some_and(|open| {
+            open.children.connected
+                && open
+                    .children
+                    .by_identity(target.session.session_id, &target.session.session_dir)
+                    .is_some_and(|label| label.running)
         })
     }
 
@@ -346,6 +375,27 @@ mod tests {
                 let key = ws.sessions[1].key.clone();
                 ws.spaces.select(&tab);
                 ws.bind_chat(&tab, chat.clone(), cx);
+                let mut target = crate::ui::chat::readonly::Target {
+                    owner: tab.clone(),
+                    parent: tab.clone(),
+                    child_thread_id: Some("logical".into()),
+                    session: AppSubagentSession {
+                        session_id: Uuid::from_u128(2),
+                        session_dir: "/synthetic/2".into(),
+                    },
+                };
+                let document = target.id();
+                assert!(ws.test_tab_busy(&document, cx));
+                assert!(ws.saved_child_running(&target, None));
+                assert!(
+                    !ws.test_tab_busy(&tab, cx),
+                    "the idle parent does not inherit the child's sweep"
+                );
+                target.session.session_dir = "/synthetic/3".into();
+                assert!(
+                    !ws.test_tab_busy(&target.id(), cx),
+                    "wrong directory for this UUID"
+                );
                 assert_eq!(ws.session_title_text(&key, cx), "editor");
                 assert!(ws.child_running(&ws.sessions[1], cx));
                 assert!(!ws.child_running(&ws.sessions[2], cx));
@@ -383,6 +433,7 @@ mod tests {
                     chat.update(cx, |chat, _| chat.session.connected = connected);
                     ws.on_chat_event(&tab, &chat, &ChatEvent::SessionStateChanged(2), cx);
                     assert_eq!(ws.child_running(&ws.sessions[1], cx), connected);
+                    assert_eq!(ws.test_tab_busy(&document, cx), connected);
                 }
                 chat.update(cx, |chat, _| {
                     chat.session
@@ -399,6 +450,7 @@ mod tests {
                     cx,
                 );
                 assert!(!ws.child_running(&ws.sessions[1], cx));
+                assert!(!ws.test_tab_busy(&document, cx));
                 rows[1].preview = Some("Из каталога".into());
                 ws.set_sessions(rows, cx);
                 assert_eq!(ws.session_title_text(&key, cx), "Из каталога");

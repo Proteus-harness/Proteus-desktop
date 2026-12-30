@@ -250,6 +250,7 @@ fn first_confirmed_input_titles_an_unlisted_chat_until_the_catalog_catches_up() 
         });
         (workspace, chat)
     });
+    assert!(workspace.read_with(&app, |ws, cx| ws.test_tab_busy(&tab, cx)));
     chat.update(&mut app, |chat, cx| {
         chat.apply(PumpItem::Connected, cx);
         chat.apply_event(
@@ -272,6 +273,7 @@ fn first_confirmed_input_titles_an_unlisted_chat_until_the_catalog_catches_up() 
         assert!(ws.chats.contains_key(&tab));
         assert!(ws.sessions.is_empty());
     });
+    assert!(!workspace.read_with(&app, |ws, cx| ws.test_tab_busy(&tab, cx)));
     let name = "🚀".repeat(80);
     chat.update(&mut app, |chat, cx| {
         for text in [format!("  {name}extra\nline"), "second".into()] {

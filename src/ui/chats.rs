@@ -713,7 +713,21 @@ impl Workspace {
         let visible = self.settings.is_none() && self.layout.is_visible(id);
         view.update(cx, |chat, cx| chat.set_tab_visible(visible, cx));
         let tab = id.to_owned();
+        // State events include usage samples. Refresh the strip and rail on
+        // actual status transitions, even without a catalog activity event.
+        let status = |view: &Entity<Chat>, cx: &App| {
+            let session = &view.read(cx).session;
+            (session.state(), session.running())
+        };
+        let mut previous = status(&view, cx);
         let events = cx.subscribe(&view, move |this, chat, event: &ChatEvent, cx| {
+            if matches!(event, ChatEvent::SessionStateChanged(_)) {
+                let next = status(&chat, cx);
+                if next != previous {
+                    previous = next;
+                    cx.notify();
+                }
+            }
             this.on_chat_event(&tab, &chat, event, cx)
         });
         self.chats.insert(
@@ -778,11 +792,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.refresh_child_labels(tab, chat, event, cx);
-        if self.settings.is_some() && matches!(event, ChatEvent::SessionStateChanged(_)) {
-            // State-only notifications normally bypass the workspace. The
-            // rail needs the start/stop edges, never individual text deltas.
-            cx.notify();
-        }
         match event {
             ChatEvent::ProfileChanged => {
                 if self.active_chat_view() == Some(chat) {

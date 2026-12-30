@@ -30,6 +30,7 @@ pub(in crate::ui) struct StripTab {
     id: ElementId,
     state: TabState,
     title: SharedString,
+    busy: bool,
     description: Option<SharedString>,
     icon: Option<AnyElement>,
     marker: Option<AnyElement>,
@@ -44,6 +45,7 @@ impl StripTab {
             id,
             state,
             title,
+            busy: false,
             description: None,
             icon: None,
             marker: None,
@@ -75,6 +77,11 @@ impl StripTab {
 
     pub(in crate::ui) fn marker(mut self, marker: impl IntoElement) -> Self {
         self.marker = Some(marker.into_any_element());
+        self
+    }
+
+    pub(super) fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
         self
     }
 
@@ -181,6 +188,7 @@ impl RenderOnce for StripTab {
                     .when(state.preview, |title| title.italic())
                     .child(
                         caption("tab-caption", self.title)
+                            .busy(self.busy)
                             .description(self.description)
                             .anchor(anchor.clone()),
                     ),

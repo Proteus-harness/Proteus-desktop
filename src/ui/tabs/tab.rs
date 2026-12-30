@@ -18,7 +18,6 @@ use crate::ui::chat::ChatState;
 use crate::ui::drag;
 use crate::ui::fade::faded;
 use crate::ui::kit;
-use crate::ui::motion::Spinner;
 use crate::ui::prefs;
 use crate::ui::workspace::Workspace;
 
@@ -85,6 +84,7 @@ struct TabLabel {
     icon: Icon,
     title: SharedString,
     tooltip: Option<SharedString>,
+    busy: bool,
 }
 
 impl Workspace {
@@ -92,6 +92,17 @@ impl Workspace {
     pub(in crate::ui) fn test_tab_title(&self, id: &str, cx: &App) -> SharedString {
         self.tab_label(id, None, &CatalogLabels::direct(&self.sessions), cx)
             .title
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn test_tab_busy(&self, id: &str, cx: &App) -> bool {
+        self.tab_label(
+            id,
+            self.chat_state(id, cx),
+            &CatalogLabels::direct(&self.sessions),
+            cx,
+        )
+        .busy
     }
 
     fn chat_state(&self, id: &str, cx: &App) -> Option<ChatState> {
@@ -116,24 +127,23 @@ impl Workspace {
                     .session_title_from(&key, cx, || labels.summary(&key))
                     .into(),
                 tooltip,
+                busy: matches!(chat_state, Some(ChatState::Busy(_))),
             };
         }
         match DocumentTarget::resolve(id, cx) {
             Some(DocumentTarget::Operations) => TabLabel {
                 icon: Icon::new(Lucide::ListChecks),
                 title: "Задачи".into(),
+                busy: false,
                 tooltip: None,
             },
             Some(DocumentTarget::SavedSubagent(target)) => {
                 // A reused path is not the same saved child.
-                let title = self
-                    .sessions
-                    .iter()
-                    .find(|summary| {
-                        summary.proteus_session_id == Some(target.session.session_id)
-                            && summary.key.proteus_dir()
-                                == Some(target.session.session_dir.as_path())
-                    })
+                let row = self.sessions.iter().find(|summary| {
+                    summary.proteus_session_id == Some(target.session.session_id)
+                        && summary.key.proteus_dir() == Some(target.session.session_dir.as_path())
+                });
+                let title = row
                     .map(|summary| {
                         prefs::current(cx)
                             .sessions
@@ -144,6 +154,7 @@ impl Workspace {
                 TabLabel {
                     icon: Icon::new(Lucide::MessageSquare),
                     title: title.into(),
+                    busy: self.saved_child_running(&target, row),
                     tooltip: Some("Сохранённая история · только просмотр".into()),
                 }
             }
@@ -155,6 +166,7 @@ impl Workspace {
                     .get(id)
                     .cloned()
                     .unwrap_or_else(|| document.title()),
+                busy: false,
                 tooltip: std::path::Path::new(document.argument)
                     .parent()
                     .filter(|parent| !parent.as_os_str().is_empty())
@@ -163,6 +175,7 @@ impl Workspace {
             None => TabLabel {
                 icon: Icon::new(IconName::File),
                 title: id.to_string().into(),
+                busy: false,
                 tooltip: None,
             },
         }
@@ -181,7 +194,6 @@ impl Workspace {
         let label = self.tab_label(id, chat_state, labels, cx);
         let lifted = drag::is_source(&format!("tab:{id}"), cx);
         let icon = match chat_state {
-            Some(ChatState::Busy(_)) => Spinner::new().xsmall().into_any_element(),
             Some(ChatState::Trouble(_)) => Icon::new(IconName::TriangleAlert)
                 .small()
                 .tone(IconTone::Warning)
@@ -198,6 +210,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         StripTab::new(format!("tab-{id}"), label.title, state)
             .icon(icon)
+            .busy(label.busy)
             .description(label.tooltip)
             .when(lifted, |tab| tab.opacity(drag::SOURCE_OPACITY))
             .when(!state.pinned, |tab| {
