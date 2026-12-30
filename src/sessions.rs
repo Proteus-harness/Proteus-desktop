@@ -10,7 +10,7 @@ use proteus_tabs::ChatKey;
 use serde::{Deserialize, Serialize};
 
 /// Longest custom title kept; longer input is cut.
-const TITLE_LIMIT: usize = 120;
+pub(crate) const TITLE_LIMIT: usize = 120;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -840,6 +840,24 @@ pub struct Project<'a> {
     /// Includes roots left out of a folded project's rows.
     pub root_count: usize,
     limit: Option<usize>,
+}
+
+/// Apply the device's project pin/rank overrides to the alphabetical groups.
+pub(crate) fn sort_projects(projects: &mut [Project<'_>], prefs: &crate::preferences::Preferences) {
+    if prefs.pinned_projects.is_empty() && prefs.project_order.is_empty() {
+        return;
+    }
+    // Stable: new folders keep the catalog's alphabetical order after ranked ones.
+    projects.sort_by_cached_key(|project| {
+        (
+            !prefs.pinned_projects.contains(project.path),
+            prefs
+                .project_order
+                .get(project.path)
+                .copied()
+                .unwrap_or(usize::MAX),
+        )
+    });
 }
 
 #[derive(Default)]

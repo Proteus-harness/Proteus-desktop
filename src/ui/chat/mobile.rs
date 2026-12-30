@@ -9,9 +9,16 @@ mod projection;
 mod projects;
 mod quota;
 
-use crate::api::Api;
+use crate::{
+    api::Api,
+    conversations::{CatalogRows, ConversationSummary},
+    preferences::Preferences,
+    sessions::{self, UNTITLED_SESSION},
+    tabs::ChatKey,
+    ui::{format, prefs::ClientPreferences},
+};
 use proteus_contracts::{
-    app_protocol::{AppSessionActivity, http::SendRequest},
+    app_protocol::{AppSessionSummary, http::SendRequest},
     contracts::{ApprovalCacheScope, UserInputAnswer, UserInputRequest, UserInputResponse},
 };
 use proteus_remote::{
@@ -21,7 +28,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use uuid::Uuid;
 
@@ -29,6 +36,7 @@ pub(in crate::ui) struct Chats {
     api: Api,
     project: PathBuf,
     catalog: Mutex<Catalog>,
+    titles: Arc<Mutex<DesktopTitles>>,
     refresh: async_channel::Sender<Option<PathBuf>>,
     local_files: bool,
     browser: Mutex<projects::Browser>,
@@ -36,11 +44,44 @@ pub(in crate::ui) struct Chats {
     quotas: quota::Cache,
 }
 
+// A single observer per app. Clone the immutable snapshot, never the whole
+// catalog on the UI thread. Only the display name of an admitted root is sent.
+#[derive(Default)]
+struct DesktopTitles {
+    prefs: Arc<Preferences>,
+    watchers: Vec<async_channel::Sender<()>>,
+}
+
+struct TitleBinding {
+    titles: Arc<Mutex<DesktopTitles>>,
+    _observer: gpui_kit::Subscription,
+}
+
+impl gpui_kit::Global for TitleBinding {}
+
+impl DesktopTitles {
+    fn watch(&mut self) -> async_channel::Receiver<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        self.watchers.retain(|tx| !tx.is_closed());
+        self.watchers.push(tx);
+        rx
+    }
+
+    fn changed(&mut self) {
+        self.watchers.retain(|tx| {
+            let _ = tx.try_send(());
+            !tx.is_closed()
+        });
+    }
+}
+
 #[derive(Default)]
 struct Catalog {
     profile: [u8; 32],
     sessions: HashMap<PathBuf, Address>,
     projects: HashMap<PathBuf, Uuid>,
+    rows: CatalogRows,
+    drafts: Vec<PathBuf>,
 }
 
 impl Catalog {
@@ -58,11 +99,16 @@ impl Catalog {
         project: Uuid,
         draft: bool,
     ) -> &mut Address {
+        if draft && !self.sessions.contains_key(&dir) {
+            self.drafts.push(dir.clone());
+        }
         self.sessions.entry(dir).or_insert_with_key(|dir| Address {
             workspace: workspace.into(),
             project,
             id: chat_id(&self.profile, dir),
-            title: "Новый чат".into(),
+            session_id: None,
+            preview: None,
+            initial: None,
             draft,
         })
     }
@@ -80,26 +126,130 @@ struct Address {
     workspace: PathBuf,
     project: Uuid,
     id: String,
-    title: String,
+    session_id: Option<Uuid>,
+    preview: Option<String>,
+    initial: Option<String>,
     draft: bool,
 }
 
 impl Address {
-    fn card(
-        &self,
-        workspace: &Path,
-        activity: Option<&AppSessionActivity>,
-        updated: Option<u64>,
-    ) -> Chat {
+    fn name(&self, manual: Option<&str>) -> String {
+        // SessionMarks::rename already normalizes and caps at 120. Bound
+        // legacy/imported values too, without applying the shorter preview cap.
+        manual
+            .map(|name| format::clip_slice(name, sessions::TITLE_LIMIT))
+            .filter(|name| !name.is_empty())
+            .or(self.preview.as_deref())
+            .or(self.initial.as_deref())
+            .unwrap_or(UNTITLED_SESSION)
+            .to_owned()
+    }
+
+    fn bind(&mut self, session_id: Uuid) -> Result<(), Error> {
+        if self.session_id.is_some_and(|id| id != session_id) {
+            return Err(Error::Stale);
+        }
+        self.session_id = Some(session_id);
+        Ok(())
+    }
+
+    fn confirm(&mut self, first: Option<String>) -> bool {
+        if self.preview.is_some() || self.initial.is_some() || first.is_none() {
+            return false;
+        }
+        self.initial = first;
+        true
+    }
+
+    fn card(&self, row: &sessions::Row<'_>) -> Chat {
+        let activity = row.summary.activity.as_ref();
         Chat {
             id: self.id.clone(),
-            title: self.title.clone(),
-            workspace: folder(workspace),
+            title: self.name(row.mark.title.as_deref()),
+            workspace: folder(&self.workspace),
             project: self.project,
             running: activity.is_some_and(|a| a.running_runs > 0),
             pending: activity.map_or(0, |a| a.pending_approvals + a.pending_user_inputs),
-            updated_at_ms: updated.unwrap_or_default(),
+            updated_at_ms: row.summary.updated_at_ms.unwrap_or_default(),
         }
+    }
+}
+
+impl Catalog {
+    fn list(&mut self, mut incoming: Vec<AppSessionSummary>, prefs: &Preferences) -> Vec<Chat> {
+        // Keep Core's creation order and Desktop's legacy-server stability.
+        // Filter before resolving ancestry: even an orphaned child is private.
+        let mut seen = HashSet::new();
+        incoming
+            .retain(|row| row.parent_session_id.is_none() && seen.insert(row.session_dir.clone()));
+        self.sessions
+            .retain(|dir, item| item.draft || seen.contains(dir));
+        self.drafts.retain(|dir| !seen.contains(dir));
+        drop(seen);
+        let mut rows = std::mem::take(&mut self.rows);
+        rows.refresh_core(incoming);
+        for row in rows.make_mut() {
+            let ChatKey::Proteus(dir) = &row.key else {
+                continue;
+            };
+            let workspace = &row.workspace_path;
+            let project = self.identify(workspace, None);
+            let item = self.address(dir.clone(), workspace, project, false);
+            if item.project != project {
+                item.project = project;
+                item.workspace.clone_from(workspace);
+            }
+            item.draft = false;
+            item.preview = row.preview.take().as_deref().and_then(title);
+            if item.preview.is_some()
+                || item.session_id.is_some() && item.session_id != row.proteus_session_id
+            {
+                item.initial = None;
+            }
+            item.session_id = row.proteus_session_id;
+        }
+        // Newest phone drafts precede durable roots, never in HashMap order.
+        rows.make_mut().splice(
+            0..0,
+            self.drafts.iter().rev().map(|dir| {
+                let item = &self.sessions[dir];
+                ConversationSummary {
+                    key: ChatKey::Proteus(dir.clone()),
+                    proteus_session_id: item.session_id,
+                    workspace_path: item.workspace.clone(),
+                    parent: None,
+                    message_count: 0,
+                    updated_at_ms: None,
+                    preview: None,
+                    activity: None,
+                }
+            }),
+        );
+        self.rows = rows;
+        let live_projects: HashSet<_> = self.sessions.values().map(|item| item.project).collect();
+        self.projects.retain(|_, id| live_projects.contains(id));
+
+        // List is a complete catalog, not a viewport. Keep a single row per
+        // root (no duplicate pinned shortcuts) and no local folding limit.
+        let mut listing = prefs.sessions.arrange(
+            &self.rows,
+            &sessions::View {
+                archived: true,
+                search: "",
+                active: None,
+            },
+        );
+        sessions::sort_projects(&mut listing.projects, prefs);
+        listing
+            .projects
+            .iter()
+            .flat_map(|project| &project.rows)
+            .chain(&listing.archived)
+            .filter_map(|row| {
+                let dir = row.summary.key.proteus_dir()?;
+                Some(self.sessions[dir].card(row))
+            })
+            .collect()
     }
 }
 
@@ -131,12 +281,60 @@ impl Chats {
                 profile,
                 ..Catalog::default()
             }),
+            titles: Arc::default(),
             refresh,
             local_files,
             browser: Mutex::default(),
             tools: Default::default(),
             quotas: Default::default(),
         }
+    }
+
+    pub(in crate::ui) fn bind_titles(mut self, cx: &mut gpui_kit::App) -> Self {
+        if !cx.has_global::<TitleBinding>() {
+            let titles = Arc::new(Mutex::new(DesktopTitles {
+                prefs: cx.global::<ClientPreferences>().value.clone(),
+                watchers: Vec::new(),
+            }));
+            let live = titles.clone();
+            let observer = cx.observe_global::<ClientPreferences>(move |cx| {
+                let mut live = live.lock().unwrap();
+                live.prefs = cx.global::<ClientPreferences>().value.clone();
+                live.changed();
+            });
+            cx.set_global(TitleBinding {
+                titles,
+                _observer: observer,
+            });
+        }
+        self.titles = cx.global::<TitleBinding>().titles.clone();
+        self
+    }
+
+    fn live_title(
+        &self,
+        dir: &Path,
+        chat: &str,
+        session: Uuid,
+        first: Option<String>,
+    ) -> Result<String, Error> {
+        let mut catalog = self.catalog.lock().unwrap();
+        let item = catalog
+            .sessions
+            .get_mut(dir)
+            .filter(|item| item.id == chat)
+            .ok_or(Error::Stale)?;
+        item.bind(session)?;
+        let mut titles = self.titles.lock().unwrap();
+        if item.confirm(first) {
+            titles.changed();
+        }
+        Ok(item.name(
+            titles
+                .prefs
+                .sessions
+                .title(&ChatKey::Proteus(dir.to_owned())),
+        ))
     }
 
     fn resolve(&self, id: &str) -> Result<(PathBuf, Address), Error> {
@@ -176,10 +374,8 @@ impl Chats {
 }
 
 fn title(text: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(|line| line.chars().take(128).collect())
+    let excerpt = format::title_excerpt(text);
+    (!excerpt.is_empty()).then(|| excerpt.to_owned())
 }
 
 fn folder(dir: &Path) -> String {
@@ -252,42 +448,9 @@ impl Backend for Chats {
 
     fn list(&self) -> Result<Vec<Chat>, Error> {
         let rows = self.api.sessions().map_err(|_| Error::Unavailable)?;
-        let mut items = self.catalog.lock().unwrap();
-        let mut seen = HashSet::new();
-        let mut chats = Vec::new();
-        for session in rows {
-            if session.parent_session_id.is_some() {
-                continue;
-            }
-            let workspace = &session.workspace_path;
-            let project = items.identify(workspace, None);
-            let item = items.address(session.session_dir, workspace, project, false);
-            if !seen.insert(item.id.clone()) {
-                continue;
-            }
-            if item.project != project {
-                // A reassigned session belongs to its newly reported workspace.
-                item.project = project;
-                item.workspace.clone_from(workspace);
-            }
-            item.draft = false;
-            if let Some(first) = session.preview.as_deref().and_then(title) {
-                item.title = first;
-            }
-            chats.push(item.card(workspace, session.activity.as_ref(), session.updated_at_ms));
-        }
-        items
-            .sessions
-            .retain(|_, entry| entry.draft || seen.contains(&entry.id));
-        let mut live_projects = HashSet::new();
-        for item in items.sessions.values() {
-            live_projects.insert(item.project);
-            if item.draft {
-                chats.push(item.card(&item.workspace, None, None));
-            }
-        }
-        items.projects.retain(|_, id| live_projects.contains(id));
-        chats.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
+        let prefs = self.titles.lock().unwrap().prefs.clone();
+        let chats = self.catalog.lock().unwrap().list(rows, &prefs);
+        self.titles.lock().unwrap().changed();
         Ok(chats)
     }
 
@@ -307,7 +470,7 @@ impl Backend for Chats {
             return Ok(());
         }
         let tools = self.tools.watch_with_summaries(&chat, updates.summaries());
-        projection::follow(&self.api, dir, item, updates, &tools, &self.quotas)
+        projection::follow(self, dir, item, updates, &tools)
     }
 
     fn execute(&self, permit: &Permit, id: ActionId, action: Action) -> Result<Ack, Error> {
@@ -349,13 +512,15 @@ impl Backend for Chats {
                     images,
                     options: Default::default(),
                 };
-                self.api.send(&request).map_err(|_| Error::Unavailable)?;
-                self.api.finish_session_draft(&dir);
-                if let Some(address) = self.catalog.lock().unwrap().sessions.get_mut(&dir)
+                let receipt = self.api.send(&request).map_err(|_| Error::Unavailable)?;
+                if receipt.get("accepted").and_then(serde_json::Value::as_bool) == Some(true)
+                    && self.api.finish_session_draft(&dir)
+                    && let Some(address) = self.catalog.lock().unwrap().sessions.get_mut(&dir)
                     && address.draft
-                    && let Some(first) = title(&request.text)
+                    && address.id == item.id
+                    && address.confirm(title(&request.text))
                 {
-                    address.title = first;
+                    self.titles.lock().unwrap().changed();
                 }
             }
             Action::Queue {
@@ -471,6 +636,135 @@ fn validate_answers(
 #[cfg(test)]
 mod project_tests {
     use super::*;
+
+    fn row(n: u128, project: &str, preview: &str) -> AppSessionSummary {
+        AppSessionSummary::new(
+            format!("/fixtures/secret/{n}").into(),
+            Uuid::from_u128(n),
+            format!("/fixtures/private/{project}").into(),
+            1,
+            Some(n as u64),
+            Some(preview.to_owned()),
+        )
+    }
+
+    #[test]
+    fn live_manual_names_survive_catalog_and_first_input_until_cleared() {
+        use crate::ui::prefs;
+        let mut app = ::gpui::TestAppContext::single();
+        let mut root = row(1, "demo", "");
+        let dir = root.session_dir.clone();
+        let key = ChatKey::Proteus(dir.clone());
+        let name = "🚀".repeat(120);
+        let backend = app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+            prefs::update(cx, |prefs| {
+                prefs.sessions.rename(&key, &format!("{name}extra"))
+            });
+            Chats::new(
+                Api::new("http://127.0.0.1:1", "synthetic-unused"),
+                "/fixtures".into(),
+                async_channel::bounded(1).0,
+                false,
+                [1; 32],
+            )
+            .bind_titles(cx)
+        });
+        let list = |row| {
+            let prefs = backend.titles.lock().unwrap().prefs.clone();
+            backend
+                .catalog
+                .lock()
+                .unwrap()
+                .list(vec![row], &prefs)
+                .remove(0)
+        };
+        let card = list(root.clone());
+        assert_eq!(card.title, name);
+        let live = |first| backend.live_title(&dir, &card.id, Uuid::from_u128(1), first);
+        assert_eq!(live(title("Первая строка\nprivate")).unwrap(), name);
+        let wake = backend.titles.lock().unwrap().watch();
+        let rename = |app: &mut ::gpui::TestAppContext, text| {
+            app.update(|cx| prefs::update(cx, |p| p.sessions.rename(&key, text)));
+        };
+        rename(&mut app, "Мой   чат");
+        assert!(wake.try_recv().is_ok());
+        assert_eq!(live(None).unwrap(), "Мой чат");
+        assert_eq!(list(root.clone()).title, "Мой чат");
+        rename(&mut app, "");
+        assert!(wake.try_recv().is_ok());
+        assert_eq!(live(title("Второй запрос")).unwrap(), "Первая строка");
+        assert_eq!(list(root.clone()).title, "Первая строка");
+        root.preview = Some("Каталог\nprivate".into());
+        assert_eq!(list(root.clone()).title, "Каталог");
+        assert_eq!(live(None).unwrap(), "Каталог");
+        root.session_id = Uuid::from_u128(2);
+        root.preview = None;
+        assert_eq!(list(root).title, UNTITLED_SESSION);
+        assert_eq!(live(title("late")), Err(Error::Stale));
+    }
+
+    #[test]
+    fn desktop_order_keeps_activity_with_its_root_even_on_legacy_reordering() {
+        use proteus_contracts::app_protocol::AppSessionActivity;
+        let mut catalog = Catalog::default();
+        let mut prefs = Preferences::default();
+        let a = row(1, "beta", "old");
+        let b = row(2, "beta", "new");
+        let c = row(3, "alpha", "first");
+        let mut child = row(4, "child", "private child");
+        child.parent_session_id = Some(Uuid::from_u128(99));
+        let titles = |cards: &[Chat]| cards.iter().map(|c| c.title.clone()).collect::<Vec<_>>();
+        let rows = vec![b.clone(), a.clone(), c.clone(), child, a.clone()];
+        let cards = catalog.list(rows, &prefs);
+        assert_eq!(titles(&cards), ["first", "new", "old"]);
+        let encoded = serde_json::to_string(&cards).unwrap();
+        assert!(!encoded.contains("private") && !encoded.contains("secret"));
+        let mut busy = a
+            .clone()
+            .with_activity(AppSessionActivity::from_counts(1, 2, 1));
+        busy.updated_at_ms = Some(999);
+        let rows = vec![busy, c.clone(), b.clone()];
+        let again = catalog.list(rows.clone(), &prefs);
+        assert_eq!(titles(&again), titles(&cards));
+        assert_eq!(again[2].id, cards[2].id);
+        assert_eq!(again[2].project, cards[1].project);
+        assert!(again[2].running && !again[1].running);
+        assert_eq!((again[2].pending, again[2].updated_at_ms), (3, 999));
+        prefs.pinned_projects.insert(a.workspace_path.clone());
+        prefs.sessions.reorder(
+            &catalog.rows,
+            &ChatKey::Proteus(a.session_dir),
+            &ChatKey::Proteus(b.session_dir),
+            sessions::SessionPlace::Tree,
+            false,
+        );
+        let ordered = catalog.list(rows, &prefs);
+        assert_eq!(titles(&ordered), ["old", "new", "first"]);
+        assert!(ordered[0].running);
+    }
+
+    #[test]
+    fn full_catalog_keeps_drafts_in_creation_order_and_does_not_clip_to_the_sidebar() {
+        let prefs = Preferences::default();
+        let mut catalog = Catalog::default();
+        let input: Vec<_> = (1..=513).map(|i| row(i, "demo", &i.to_string())).collect();
+        let dir = &input[0].workspace_path;
+        let project = catalog.identify(dir, None);
+        for n in ["first", "second"] {
+            let draft = catalog.address(format!("/draft/{n}").into(), dir, project, true);
+            assert!(draft.confirm(title(n)));
+            assert!(!draft.confirm(title("later")));
+        }
+        for _ in 0..2 {
+            let cards = catalog.list(input.clone(), &prefs);
+            assert_eq!(cards.len(), 515);
+            assert_eq!(cards[0].title, "second");
+            assert_eq!(cards[1].title, "first");
+            assert_eq!(cards[514].title, "513");
+        }
+    }
 
     #[test]
     fn same_session_retains_its_opaque_id_only_within_the_profile() {

@@ -126,6 +126,8 @@ pub(super) fn input(request: &UserInputRequest) -> Option<Prompt> {
 
 struct View {
     address: Address,
+    title: String,
+    first: Option<String>,
     session: Session,
     history: Option<AppTranscriptCursor>,
     epoch: Uuid,
@@ -156,6 +158,14 @@ impl View {
         };
         match event {
             AppServerEvent::SessionSnapshot { snapshot } => {
+                self.address.bind(snapshot.session_id)?;
+                // A paged suffix can start on any turn. Never promote one
+                // of those prompts (or a queued/assistant row) to a name.
+                if snapshot.history.as_ref().is_none_or(|h| h.before == 0)
+                    && let Some(first) = snapshot.transcript.iter().find(|m| m.role == "user")
+                {
+                    self.first = super::title(&first.text);
+                }
                 if self.history != snapshot.history || !previous.same_stream {
                     self.epoch = Uuid::new_v4();
                 }
@@ -225,11 +235,10 @@ impl View {
                 }
             }
             AppServerEvent::UserMessageSubmitted { text, images } => {
-                if self.address.draft
-                    && let Some(new_title) = super::title(&text)
+                if session.transcript.entries().is_empty()
+                    && self.history.as_ref().is_none_or(|h| h.before == 0)
                 {
-                    self.address.title = new_title;
-                    self.address.draft = false;
+                    self.first = super::title(&text);
                 }
                 session.transcript.push_user(None, &text, images);
             }
@@ -282,7 +291,7 @@ impl View {
         let session = &self.session;
         let mut state = State {
             chat: self.address.id.clone(),
-            title: self.address.title.clone(),
+            title: self.title.clone(),
             context: session
                 .context
                 .as_ref()
@@ -1059,27 +1068,34 @@ fn watch_context(
 }
 
 pub(super) fn follow(
-    api: &Api,
+    chats: &super::Chats,
     dir: PathBuf,
     address: Address,
     updates: Updates,
     tools: &super::details::Watch,
-    quotas: &quota::Cache,
 ) -> Result<(), Error> {
     use futures_lite::StreamExt;
     enum Input {
+        Title,
         Model,
         Quota(quota::Reply),
         Context(ContextUpdate),
         History(Read),
         Event(PumpItem),
     }
+    let api = &chats.api;
+    // Subscribe before reading the first name, including fast reconnects
+    // that reuse a Desktop-issued chat ID without a preceding List.
+    let titles = chats.titles.lock().unwrap().watch();
     let models = api.watch_model(&dir);
-    let (mut limits, replies) = quota::Watch::new(quotas, &address.id, api.clone(), dir.clone());
+    let (mut limits, replies) =
+        quota::Watch::new(&chats.quotas, &address.id, api.clone(), dir.clone());
     let (refresh, projections) = watch_context(api.clone(), dir.clone());
     let events = connection::spawn_pump(api.clone(), dir.clone());
     let mut view = View {
         address,
+        title: String::new(),
+        first: None,
         session: Session::new(dir),
         history: None,
         epoch: Uuid::new_v4(),
@@ -1097,6 +1113,7 @@ pub(super) fn follow(
     let mut inputs = std::pin::pin!(
         models
             .map(|()| Input::Model)
+            .or(titles.map(|()| Input::Title))
             .or(projections.map(Input::Context))
             .or(tools.requests.clone().map(Input::History))
             .or(events.clone().map(Input::Event))
@@ -1104,7 +1121,9 @@ pub(super) fn follow(
     );
     while let Some(next) = updates.wait(inputs.next()) {
         let mut changed = false;
+        let mut refresh_title = false;
         match next.ok_or(Error::Unavailable)? {
+            Input::Title => refresh_title = true,
             Input::Model => view.refresh_quota = true,
             Input::Quota(reply) => changed = limits.apply(reply, &mut view.quota),
             Input::History(read) => {
@@ -1134,8 +1153,21 @@ pub(super) fn follow(
                 });
                 result?;
                 if view.baseline && std::mem::take(&mut view.refresh_context) {
+                    refresh_title = true;
                     let _ = refresh.try_send(());
                 }
+            }
+        }
+        if view.baseline && (refresh_title || view.first.is_some()) {
+            let name = chats.live_title(
+                view.session.dir(),
+                &view.address.id,
+                view.session.durable_id().ok_or(Error::Stale)?,
+                view.first.take(),
+            )?;
+            if name != view.title {
+                view.title = name;
+                changed = true;
             }
         }
         if view.baseline && std::mem::take(&mut view.refresh_quota) {
@@ -1288,9 +1320,13 @@ mod tests {
                 workspace: "/mock".into(),
                 project: Uuid::from_u128(42),
                 id: "test".into(),
-                title: "Новый чат".into(),
+                session_id: None,
+                preview: None,
+                initial: None,
                 draft: false,
             },
+            title: crate::sessions::UNTITLED_SESSION.into(),
+            first: None,
             session,
             history: None,
             epoch: Uuid::new_v4(),
@@ -1303,6 +1339,59 @@ mod tests {
             quota: None,
             live_usage: None,
         }
+    }
+
+    #[test]
+    fn only_confirmed_inputs_at_the_beginning_can_supply_a_name() {
+        let event = |e| BatchItem::Barrier(PumpItem::Event(Box::new(e)));
+        let echo = |text: &str| {
+            event(AppServerEvent::UserMessageSubmitted {
+                text: text.into(),
+                images: vec![],
+            })
+        };
+        let snapshot = |before, transcript| {
+            event(AppServerEvent::SessionSnapshot {
+                snapshot: Box::new(AppSessionSnapshot {
+                    session_id: Uuid::from_u128(41),
+                    stream_id: "s".into(),
+                    seq: 1,
+                    root_thread_id: None,
+                    transcript,
+                    execution: Default::default(),
+                    history: (before != 0).then(|| AppTranscriptCursor {
+                        revision: "history".into(),
+                        before,
+                        base: None,
+                    }),
+                }),
+            })
+        };
+        let mut v = view();
+        assert!(!v.apply(echo("not admitted")).unwrap());
+        assert!(v.first.is_none());
+        v.apply(snapshot(0, vec![])).unwrap();
+        let long = "ё".repeat(80);
+        v.apply(echo(&format!("  {long}extra\nprivate"))).unwrap();
+        v.apply(echo("second")).unwrap();
+        assert_eq!(v.first.as_deref(), Some(long.as_str()));
+        let rows = || {
+            serde_json::from_value(serde_json::json!([
+                {"role":"reasoning","text":"private", "images":[], "streaming":false},
+                {"role":"user","text":"first\nprivate", "images":[], "streaming":false}
+            ]))
+            .unwrap()
+        };
+        let mut paged = view();
+        paged.apply(snapshot(25, rows())).unwrap();
+        paged.apply(echo("later")).unwrap();
+        assert!(paged.first.is_none());
+        let mut full = view();
+        full.apply(snapshot(0, rows())).unwrap();
+        assert_eq!(full.first.as_deref(), Some("first"));
+        let mut reused = view();
+        reused.address.session_id = Some(Uuid::from_u128(42));
+        assert_eq!(reused.apply(snapshot(0, rows())), Err(Error::Stale));
     }
 
     #[test]
