@@ -712,9 +712,17 @@ fn render_assistant(
 }
 
 fn render_note(entry: &Entry, label: String, cx: &mut Context<Chat>) -> AnyElement {
-    let raw = entry.text.clone();
+    copyable_note(row_id("note", entry.key), label, entry.text.clone(), cx)
+}
+
+pub(super) fn copyable_note(
+    id: ElementId,
+    label: impl IntoElement,
+    raw: impl ToString + 'static,
+    cx: &Context<Chat>,
+) -> AnyElement {
     div()
-        .id(row_id("note", entry.key))
+        .id(id)
         .debug_selector(|| "chat-note".into())
         .self_start()
         .max_w_full()

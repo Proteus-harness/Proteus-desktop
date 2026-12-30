@@ -1,6 +1,10 @@
 // По образцу Zed: crates/agent_ui/src/conversation_view/thread_view.rs
-// (ошибка хода остаётся доступной для чтения рядом с полем ввода).
-//! Short notices, persistent errors and unresolved cancellation over the composer.
+// (сообщение о результате рядом с ответом агента).
+//! Only feedback on a local action floats over the thread. Turn outcomes
+//! scroll with it; connectivity and background reads have a status line.
+
+mod status;
+pub(super) use status::Problem;
 
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::kit::Frame as _;
@@ -34,9 +38,10 @@ fn notice_duration(text: &str) -> Duration {
 #[derive(Default)]
 pub(super) struct Notice {
     info: Option<Message>,
-    error: Option<Message>,
+    turn: Option<Message>,
+    problems: Vec<(Problem, Message)>,
     // Stream failures can precede their durable row by a few frames.
-    error_grace: Option<Task<()>>,
+    turn_grace: Option<Task<()>>,
     cancel: Option<CancelNotice>,
     /// Counts the notes, so each one fades in afresh.
     count: usize,
@@ -55,31 +60,23 @@ struct CancelNotice {
     _timer: Task<()>,
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
-    Info,
-    Error,
-    CancelPending,
-}
-
-impl Kind {
-    fn id(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Error => "error",
-            Self::CancelPending => "cancel-pending",
-        }
-    }
-}
-
 impl Notice {
-    fn current(&self, kind: Kind) -> Option<&Message> {
-        match kind {
-            Kind::Info => self.info.as_ref(),
-            Kind::Error if self.error_grace.is_some() => None,
-            Kind::Error => self.error.as_ref(),
-            Kind::CancelPending => self.cancel.as_ref()?.message.as_ref(),
-        }
+    pub(super) fn clear_turn(&mut self) {
+        self.turn = None;
+        self.turn_grace = None;
+    }
+
+    // The footer shares space with pending sends but never changes the
+    // server's message IDs, history cursor, selection or model context.
+    fn inline(&self) -> Option<&Message> {
+        self.turn
+            .as_ref()
+            .filter(|_| self.turn_grace.is_none())
+            .or_else(|| self.cancel.as_ref()?.message.as_ref())
+    }
+
+    pub(super) fn inline_revision(&self) -> Option<usize> {
+        self.inline().map(|message| message.sequence)
     }
 
     fn message(&mut self, text: SharedString) -> Message {
@@ -116,20 +113,14 @@ impl Chat {
         }
     }
 
-    pub(super) fn show_error(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let text = text.into();
-        if self
-            .notice
-            .error
-            .as_ref()
-            .is_some_and(|error| error.text == text)
-        {
-            return;
-        }
-        self.notice.error_grace = None;
-        let message = self.notice.message(text);
-        self.notice.error = Some(message);
-        cx.notify();
+    pub(super) fn render_turn_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let message = self.notice.inline()?;
+        Some(super::thread::copyable_note(
+            "local-turn-note".into(),
+            message.text.clone(),
+            message.text.clone(),
+            cx,
+        ))
     }
 
     /// Core projects a settled failure as a system row in the live tail. Never
@@ -171,43 +162,48 @@ impl Chat {
     /// errors (failed send, attachment, etc.) still appear immediately.
     pub(super) fn show_stream_error(&mut self, text: String, cx: &mut Context<Self>) {
         if self.failure_in_chat(&text)
+            || self.canceled_error(&text)
             || self
                 .notice
-                .error
+                .turn
                 .as_ref()
                 .is_some_and(|m| m.text.as_str() == text)
         {
             return;
         }
-        self.show_error(text, cx);
-        self.notice.error_grace = Some(cx.spawn(async move |this, cx| {
+        self.notice.turn = Some(self.notice.message(text.into()));
+        cx.notify();
+        self.notice.turn_grace = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(450))
                 .await;
             this.update(cx, |this, cx| {
-                this.notice.error_grace = None;
+                this.notice.turn_grace = None;
                 cx.notify();
             })
             .ok();
         }));
     }
 
-    /// Start once per authoritative CancelRequested run, including a reconnect
-    /// baseline. The timer only changes presentation.
-    pub(super) fn sync_cancel_notice(&mut self, cx: &mut Context<Self>) {
-        // An asynchronous send publishes its error text before the typed
-        // settlement. Retire only the matching cancellation, keeping other
-        // failures (including a failed history refresh) actionable.
-        if let Some(error) = self.notice.error.as_ref()
-            && (self.failure_in_chat(&error.text)
-                || (self.session.execution.active.is_none()
-                    && self.session.execution.last.as_ref().is_some_and(|last| {
-                        last.status == AppRunStatus::Canceled
-                            && last.error.as_deref() == Some(error.text.as_str())
-                    })))
+    fn canceled_error(&self, detail: &str) -> bool {
+        self.session.execution.active.is_none()
+            && self.session.execution.last.as_ref().is_some_and(|last| {
+                last.status == AppRunStatus::Canceled && last.error.as_deref() == Some(detail)
+            })
+    }
+
+    /// A stream can report a failure before or after the authoritative
+    /// snapshot. Keep an unmatched failure until the next turn, never both
+    /// a local note and the corresponding system row.
+    pub(super) fn sync_turn_notice(&mut self, cx: &mut Context<Self>) {
+        if let Some(note) = self.notice.turn.as_ref()
+            && (self.failure_in_chat(&note.text) || self.canceled_error(&note.text))
         {
-            self.clear_error(cx);
+            self.notice.clear_turn();
+            cx.notify();
         }
+        // Start once per authoritative CancelRequested run, including a
+        // reconnect baseline. The timer only changes presentation.
         let Some(run) = self.session.stopping_run() else {
             self.notice.cancel = None;
             return;
@@ -250,73 +246,25 @@ impl Chat {
         });
     }
 
-    pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
-        self.notice.error_grace = None;
-        if self.notice.error.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn dismiss_notice(&mut self, kind: Kind, sequence: usize, cx: &mut Context<Self>) {
+    fn dismiss_notice(&mut self, sequence: usize, cx: &mut Context<Self>) {
         if self
             .notice
-            .current(kind)
-            .is_none_or(|message| message.sequence != sequence)
+            .info
+            .as_ref()
+            .is_some_and(|m| m.sequence == sequence)
         {
-            return;
-        }
-        match kind {
-            Kind::Info => self.clear_notice(cx),
-            Kind::Error => self.clear_error(cx),
-            Kind::CancelPending => {
-                if let Some(notice) = &mut self.notice.cancel {
-                    notice.message = None;
-                    cx.notify();
-                }
-            }
+            self.clear_notice(cx);
         }
     }
 
-    /// The note floats over the bottom of the thread, so the conversation
-    /// does not jump when it comes and goes.
     pub(super) fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let messages = [Kind::Error, Kind::CancelPending, Kind::Info]
-            .map(|kind| (kind, self.notice.current(kind)));
-        if messages.iter().all(|(_, message)| message.is_none()) {
-            return None;
-        }
-        Some(
-            v_flex()
-                .absolute()
-                .bottom_2()
-                .left_0()
-                .right_0()
-                .px_6()
-                .gap_1()
-                .items_center()
-                .children(messages.into_iter().filter_map(|(kind, message)| {
-                    message.map(|message| self.notice_row(kind, message, cx))
-                })),
-        )
-    }
-
-    fn notice_row(&self, kind: Kind, message: &Message, cx: &mut Context<Self>) -> AnyElement {
+        let message = self.notice.info.as_ref()?;
         let text = message.text.clone();
         let sequence = message.sequence;
         let theme = cx.theme();
-        let tone = match kind {
-            Kind::Info => IconTone::Muted,
-            Kind::Error => IconTone::Danger,
-            Kind::CancelPending => IconTone::Warning,
-        };
-        let color = colors::glyph_color_on(tone, theme.popover, theme);
-        let border = if matches!(kind, Kind::Info) {
-            theme.transparent
-        } else {
-            colors::tone_border(tone, theme)
-        };
+        let color = colors::glyph_color_on(IconTone::Muted, theme.popover, theme);
         let note = h_flex()
-            .id(kind.id())
+            .id("info")
             .min_w_0()
             .max_w(prefs::chat_width(cx))
             .gap_1()
@@ -324,7 +272,7 @@ impl Chat {
             .pr_1()
             .py_0p5()
             .frame(cx)
-            .border_color(border)
+            .border_color(theme.transparent)
             .bg(theme.popover)
             .text_xs()
             .text_color(color)
@@ -341,16 +289,22 @@ impl Chat {
                     .quiet(cx)
                     .xsmall()
                     .hint("Закрыть уведомление", cx)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.dismiss_notice(kind, sequence, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, _, cx| this.dismiss_notice(sequence, cx))),
             );
-        motion::fade_in_if(
-            note,
-            (kind.id(), sequence),
-            message.shown_at.elapsed() < motion::BASE * 2,
+        Some(
+            v_flex()
+                .absolute()
+                .bottom_2()
+                .left_0()
+                .right_0()
+                .px_6()
+                .items_center()
+                .child(motion::fade_in_if(
+                    note,
+                    ("info", sequence),
+                    message.shown_at.elapsed() < motion::BASE * 2,
+                )),
         )
-        .into_any_element()
     }
 }
 

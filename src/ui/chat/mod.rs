@@ -386,7 +386,7 @@ impl Chat {
         prepared_stream: Option<async_channel::Receiver<crate::connection::PumpItem>>,
         cx: &mut Context<Self>,
     ) {
-        self.clear_error(cx);
+        self.notice.clear_turn();
         let events = prepared_stream.unwrap_or_else(|| {
             crate::connection::spawn_pump(api.clone(), self.session.dir().to_path_buf())
         });
@@ -398,7 +398,9 @@ impl Chat {
     }
 
     pub(in crate::ui) fn resume_failed(&mut self, error: String, cx: &mut Context<Self>) {
-        self.show_error(format!("Не удалось подключить чат. {error}"), cx);
+        self.session.stream_disconnected(error);
+        cx.emit(ChatEvent::state_changed());
+        cx.notify();
     }
 
     pub(super) fn core_stopped(&mut self, connection: u64, report: &str, cx: &mut Context<Self>) {
@@ -439,25 +441,16 @@ impl Chat {
                 self.backend_stopped = false;
                 self.attach_core(api, None, cx);
             }
-            Err(error) => self.show_error(
-                format!(
-                    "Не удалось восстановить чат.
-{error:#}"
-                ),
-                cx,
-            ),
+            Err(error) => {
+                self.backend_restart_failed(&format!("Не удалось восстановить чат. {error:#}"), cx)
+            }
         }
     }
 
     pub(super) fn backend_restart_failed(&mut self, detail: &str, cx: &mut Context<Self>) {
         self.set_restarting_backend(false, cx);
-        self.show_error(
-            format!(
-                "Не удалось запустить агента.
-{detail}"
-            ),
-            cx,
-        );
+        self.session.stream_disconnected(detail.to_owned());
+        cx.emit(ChatEvent::state_changed());
     }
 
     fn base(

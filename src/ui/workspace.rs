@@ -426,7 +426,11 @@ impl Workspace {
                 }
                 for (id, message) in boot.codex_failed {
                     self.fail_chat_resume(&id, message.clone(), cx);
-                    self.report(message, cx);
+                    // Empty panes already show the failed resume. A surviving
+                    // tab should not display it as an action in that chat.
+                    if let Some(view) = self.active_chat_view() {
+                        view.update(cx, |chat, cx| chat.restore_problem(message, cx));
+                    }
                 }
                 let layout = self.tab_layout(cx);
                 self.sync_chats(Some(&layout), cx);

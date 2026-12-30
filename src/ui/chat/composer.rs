@@ -50,7 +50,6 @@ impl Chat {
         let dock = self.render_activity_dock(window, cx);
         let start = self.composer_extra(ComposerSlot::ControlsStart, cx);
         let end = self.composer_extra(ComposerSlot::ControlsEnd, cx);
-        let banner = self.render_connection_banner(cx);
         h_flex().w_full().justify_center().px_6().pb_4().child(
             v_flex()
                 .w_full()
@@ -63,61 +62,11 @@ impl Chat {
                         .text_color(caption_color)
                         .child("Показана сохранённая история")
                 }))
-                .children(banner)
                 .children(dock.map(|dock| super::shared::dock(dock_background, radius).child(dock)))
                 .child(
                     super::shared::writing_surface(input_background, radius)
                         .child(self.render_input_box(start, end, cx)),
                 ),
-        )
-    }
-
-    fn render_connection_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let reason = self.session.input_unavailable()?;
-        let theme = cx.theme();
-        let warning = crate::ui::theme::tone_surface(IconTone::Warning, 0.12, theme);
-        let can_restart = self.core_connection().filter(|_| {
-            self.session.link_error.is_some()
-                && self.backend_stopped
-                && self
-                    .workspace
-                    .upgrade()
-                    .is_some_and(|workspace| workspace.read(cx).can_restart_core())
-        });
-        let workspace = self.workspace.clone();
-        Some(
-            h_flex()
-                .min_h(prefs::scaled(36.))
-                .mb_2()
-                .px_3()
-                .gap_2()
-                .justify_between()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(crate::ui::theme::tone_border(IconTone::Warning, theme))
-                .bg(warning.fill)
-                .text_color(warning.ink)
-                .text_sm()
-                .child(if self.restarting_backend {
-                    "Запускаю агента…"
-                } else {
-                    reason
-                })
-                .children(can_restart.map(|connection| {
-                    let session = self.session.dir().to_path_buf();
-                    kit::button("restart-agent")
-                        .faded_label("Перезапустить")
-                        .small()
-                        .disabled(self.restarting_backend)
-                        .on_click(move |_, _, cx| {
-                            workspace
-                                .update(cx, |workspace, cx| {
-                                    workspace.restart_core(connection, &session, cx)
-                                })
-                                .ok();
-                        })
-                }))
-                .into_any_element(),
         )
     }
 

@@ -131,6 +131,11 @@ impl Render for Chat {
                     || entry.subagent.is_some()
             });
         let footer_state = FooterState {
+            turn_note: if live {
+                self.notice.inline_revision()
+            } else {
+                None
+            },
             queue,
             thinking,
             reserve_stamp,
@@ -266,6 +271,7 @@ impl Render for Chat {
                     cx.stop_propagation();
                 }
             }))
+            .children(self.render_status(cx))
             .children(self.composer_host.as_ref().map(|host| host.view.clone()))
             .child(self.scrollbar.clone())
     }
@@ -432,7 +438,13 @@ impl Chat {
         }
         let receipt = self.session.feedback.latest_receipt();
         let mut queue = self.session.visible_queue().peekable();
-        if receipt.is_none() && !thinking && !reserve_stamp && queue.peek().is_none() {
+        let note = self.render_turn_note(cx);
+        if note.is_none()
+            && receipt.is_none()
+            && !thinking
+            && !reserve_stamp
+            && queue.peek().is_none()
+        {
             return Empty.into_any_element();
         }
         let theme = cx.theme();
@@ -457,6 +469,7 @@ impl Chat {
                                 .child(self.activity_caption()),
                         )
                     })
+                    .children(note.map(|note| div().pt_1().min_w_0().child(note)))
                     .children(
                         queue.map(|message| super::composer::queued_bubble(message, self, cx)),
                     )

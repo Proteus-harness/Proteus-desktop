@@ -11,6 +11,7 @@ use proteus_contracts::domain::{MessageId, RunOptions};
 
 use super::activity_dock::ActivityId;
 use super::draft::SavedDraft;
+use super::notice::Problem;
 use super::{Chat, ChatEvent};
 use crate::context_usage::ContextUsage;
 
@@ -110,7 +111,13 @@ impl Chat {
                     Ok(config) => {
                         this.apply_local_config(config, cx);
                     }
-                    Err(error) => this.show_notice(format!("{error:#}"), cx),
+                    Err(error) => {
+                        this.notice.problem(
+                            Problem::Config,
+                            format!("Не удалось загрузить настройки: {error:#}"),
+                        );
+                        cx.notify();
+                    }
                 }
             },
         );
@@ -184,7 +191,13 @@ impl Chat {
                     Ok(config) => {
                         this.apply_config(config, cx);
                     }
-                    Err(error) => this.show_notice(format!("{error:#}"), cx),
+                    Err(error) => {
+                        this.notice.problem(
+                            Problem::Config,
+                            format!("Не удалось загрузить настройки: {error:#}"),
+                        );
+                        cx.notify();
+                    }
                 }
             },
         );
@@ -214,6 +227,7 @@ impl Chat {
                 if completed.apply {
                     match result {
                         Ok(snapshot) => {
+                            this.notice.clear_problem(Problem::Context);
                             this.projection_revision(snapshot.projection_revision, cx);
                             this.session.context = snapshot
                                 .latest_usage
@@ -221,7 +235,12 @@ impl Chat {
                                 .map(ContextUsage::from_snapshot);
                             cx.emit(ChatEvent::state_changed());
                         }
-                        Err(error) => this.show_notice(format!("{error:#}"), cx),
+                        Err(error) => {
+                            this.notice.problem(
+                                Problem::Context,
+                                format!("Не удалось обновить контекст: {error:#}"),
+                            );
+                        }
                     }
                     cx.notify();
                 }
@@ -384,7 +403,7 @@ impl Chat {
                         } else {
                             this.saved_drafts.push(SavedDraft::new(draft_text, draft));
                         }
-                        this.show_error(error, cx);
+                        this.show_notice(error, cx);
                         cx.notify();
                     })
                 })
@@ -420,7 +439,7 @@ impl Chat {
                         run.run_id == expected && run.status == AppRunStatus::Running
                     })
                 {
-                    this.show_error(
+                    this.show_notice(
                         format!("Core не подтвердил запрос на остановку.\n{error:#}"),
                         cx,
                     );
@@ -502,7 +521,7 @@ impl Chat {
                             "
 ",
                         );
-                    chat.show_error(
+                    chat.show_notice(
                         format!(
                             "Не удалось передать решение агенту.
 {details}"
@@ -693,15 +712,22 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> Arc<ConfigSummary> {
         self.config_generation = self.config_generation.wrapping_add(1);
-        if let Some(error) = &config.model_catalog_error
-            && self
+        self.notice.clear_problem(Problem::Config);
+        if let Some(error) = &config.model_catalog_error {
+            if self
                 .session
                 .config
                 .as_ref()
                 .and_then(|c| c.model_catalog_error.as_ref())
                 != Some(error)
-        {
-            self.show_notice(format!("Не удалось загрузить каталог моделей: {error}"), cx);
+            {
+                self.notice.problem(
+                    Problem::Catalog,
+                    format!("Не удалось загрузить каталог моделей: {error}"),
+                );
+            }
+        } else {
+            self.notice.clear_problem(Problem::Catalog);
         }
         let prior_path = self
             .session
@@ -711,6 +737,7 @@ impl Chat {
         let profile_changed = prior_path != config.config_path.as_deref();
         let config = Arc::new(config);
         self.session.config = Some(config.clone());
+        cx.notify();
         if profile_changed {
             cx.emit(ChatEvent::ProfileChanged);
         }

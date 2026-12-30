@@ -1039,6 +1039,9 @@ impl Chat {
         if !self.finish_history_request(request, cx) {
             return false;
         }
+        if page.is_some() {
+            self.notice.clear_problem(super::notice::Problem::History);
+        }
         let scrollbar = self.scroller.read(cx).scrollbar_handle();
         let Some(latest) = scrollbar.pending_target() else {
             return true;
@@ -1106,7 +1109,10 @@ impl Chat {
                     Err(error) => {
                         this.history.seek = None;
                         this.sync_history_range(cx);
-                        this.show_notice(format!("Не удалось загрузить историю: {error:#}"), cx);
+                        this.notice.problem(
+                            super::notice::Problem::History,
+                            format!("Не удалось загрузить историю: {error:#}"),
+                        );
                     }
                 }
                 cx.notify();
@@ -1334,7 +1340,10 @@ impl Chat {
                     }
                     Err(error) => {
                         this.stop_history_context(cx);
-                        this.show_notice(format!("Не удалось загрузить историю: {error:#}"), cx)
+                        this.notice.problem(
+                            super::notice::Problem::History,
+                            format!("Не удалось загрузить историю: {error:#}"),
+                        )
                     }
                 }
                 cx.notify();
@@ -1361,7 +1370,11 @@ impl Chat {
         if self.readonly.is_some() {
             self.refresh_readonly(cx);
         } else {
-            self.show_notice("История изменилась; ожидаю новый снимок сессии", cx);
+            self.notice.problem(
+                super::notice::Problem::HistoryChanged,
+                "История изменилась; ожидаю новый снимок сессии",
+            );
+            cx.notify();
         }
     }
 }

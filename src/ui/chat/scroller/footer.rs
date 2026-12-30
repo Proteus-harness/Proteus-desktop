@@ -10,6 +10,8 @@ use crate::ui::wheel::fades::Edges;
 pub(in crate::ui::chat) struct FooterState {
     pub thinking: bool,
     pub reserve_stamp: bool,
+    /// A local result waiting for its system row, or a slow cancellation.
+    pub turn_note: Option<usize>,
     // Queue text can change without a transcript splice or a new message ID.
     // Delivery can also hide a row before a new pending revision arrives.
     pub queue: Option<(String, u64, usize, bool, bool)>,
@@ -19,7 +21,11 @@ pub(in crate::ui::chat) struct FooterState {
 
 impl FooterState {
     pub(super) fn visible(&self) -> bool {
-        self.thinking || self.reserve_stamp || self.receipt.is_some() || self.queue.is_some()
+        self.turn_note.is_some()
+            || self.thinking
+            || self.reserve_stamp
+            || self.receipt.is_some()
+            || self.queue.is_some()
     }
 }
 

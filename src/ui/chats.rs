@@ -111,6 +111,8 @@ pub(super) struct SessionCatalogReceipt {
 pub(super) struct SessionCatalogRead {
     serial: u64,
     pending: Option<PendingCatalog>,
+    // A metadata read belongs to the panel, not the currently focused chat.
+    failure: Option<(u64, SharedString)>,
 }
 
 struct PendingCatalog {
@@ -147,6 +149,10 @@ enum CatalogReceipt {
 }
 
 impl SessionCatalogRead {
+    pub(super) fn failure(&self) -> Option<&SharedString> {
+        self.failure.as_ref().map(|(_, detail)| detail)
+    }
+
     fn begin(&mut self, connection: u64, epoch: u64) -> Option<SessionCatalogReceipt> {
         if let Some(read) = &mut self.pending
             && read.receipt.connection == connection
@@ -154,6 +160,7 @@ impl SessionCatalogRead {
             read.stale = true;
             return None;
         }
+        self.failure.take_if(|(id, _)| *id != connection);
         self.serial = self.serial.checked_add(1).expect("session catalog request");
         let receipt = SessionCatalogReceipt {
             serial: self.serial,
@@ -198,6 +205,7 @@ impl SessionCatalogRead {
     }
 
     pub(super) fn stop(&mut self, connection: u64) {
+        self.failure.take_if(|(id, _)| *id == connection);
         self.pending
             .take_if(|read| read.receipt.connection == connection);
     }
@@ -1102,6 +1110,7 @@ impl Workspace {
         };
         let stale = match sessions {
             Ok(mut sessions) => {
+                self.session_catalog.failure = None;
                 let stale = read.reconcile(&mut sessions);
                 let _ = self
                     .windows
@@ -1128,7 +1137,8 @@ impl Workspace {
                 stale
             }
             Err(error) => {
-                self.report(format!("{error:#}"), cx);
+                self.session_catalog.failure =
+                    Some((receipt.connection, format!("{error:#}").into()));
                 read.stale
             }
         };
@@ -1366,6 +1376,19 @@ mod tests {
             assert!(layout.contains(id));
         }
         assert!(layout.validate().is_ok());
+    }
+
+    #[test]
+    fn session_list_failure_is_local_to_its_connection() {
+        let mut catalog = super::SessionCatalogRead::default();
+        catalog.failure = Some((7, "unavailable".into()));
+        catalog.stop(6);
+        assert!(catalog.failure().is_some());
+        let _ = catalog.begin(8, 0);
+        assert!(catalog.failure().is_none());
+        catalog.failure = Some((8, "offline".into()));
+        catalog.stop(8);
+        assert!(catalog.failure().is_none());
     }
 
     #[test]

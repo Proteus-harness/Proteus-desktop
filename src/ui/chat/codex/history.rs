@@ -512,6 +512,10 @@ impl Chat {
                     this.codex_history(direction, cx);
                     return;
                 }
+                if result.is_ok() {
+                    this.notice
+                        .clear_problem(super::super::notice::Problem::History);
+                }
                 match result {
                     Ok((Some(page), requested)) => {
                         if binding.archive.is_none() {
@@ -602,9 +606,9 @@ impl Chat {
                             .update(cx, |state, cx| state.history_ready(cx));
                     }
                     Err(error) => {
-                        this.show_notice(
+                        this.notice.problem(
+                            super::super::notice::Problem::History,
                             format!("Не удалось загрузить историю Codex: {error}"),
-                            cx,
                         );
                         // A fresh wheel gesture retries. Do not repeatedly
                         // issue a failed request from stationary prepaint.

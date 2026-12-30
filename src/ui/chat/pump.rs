@@ -5,6 +5,7 @@ use gpui_kit::*;
 use proteus_contracts::app_protocol::{AppRun, AppRunStatus, AppServerEvent};
 use proteus_contracts::domain::Event as RuntimeEvent;
 
+use super::notice::Problem;
 use super::row_layout::{reconciles_rows, row_layout, spliced_tool_runs};
 use super::stream_batch::{BatchItem, ReadyBatch, ready_batch, yield_after_batch};
 use super::{Chat, ChatEvent};
@@ -225,6 +226,25 @@ impl Chat {
         let refresh_context = matches!(&event, AppServerEvent::SessionSnapshot { .. });
         let execution_changed =
             refresh_context || matches!(&event, AppServerEvent::ExecutionUpdated { .. });
+        // The local fallback belongs to this turn only. Do not mutate the
+        // durable transcript or carry an old failure into a new execution.
+        let next_execution = match &event {
+            AppServerEvent::SessionSnapshot { snapshot } => Some(&snapshot.execution),
+            AppServerEvent::ExecutionUpdated { execution } => Some(execution),
+            _ => None,
+        };
+        if next_execution.is_some_and(|execution| {
+            execution.active.as_ref().is_some_and(|run| {
+                session
+                    .execution
+                    .active
+                    .as_ref()
+                    .is_none_or(|old| old.run_id != run.run_id)
+            })
+        }) || (refresh_context && !previous.same_session)
+        {
+            self.notice.clear_turn();
+        }
         let mut shown = true;
         let mut display_changes = None;
         let mut new_sample = false;
@@ -249,6 +269,7 @@ impl Chat {
                     }
                     cx.emit(ChatEvent::DraftSubmitted);
                 }
+                self.notice.clear_problem(Problem::HistoryChanged);
                 let settled = session.snapshot_settled_run(&snapshot, previous);
                 let error = settled.and_then(settled_error);
                 let settled = settled.is_some();
@@ -319,6 +340,11 @@ impl Chat {
                     });
                 }
                 let feedback_changed = session.runtime_feedback(&envelope);
+                if matches!(&envelope.event, RuntimeEvent::TurnStarted { .. })
+                    && session.root_thread == Some(envelope.thread_id)
+                {
+                    self.notice.clear_turn();
+                }
                 if let RuntimeEvent::SteeringDelivered { message_id, .. } = &envelope.event
                     && session
                         .root_thread
@@ -337,6 +363,7 @@ impl Chat {
                         .is_none_or(|root| root == envelope.thread_id)
                 {
                     self.context_requests.invalidate();
+                    self.notice.clear_problem(Problem::Context);
                     session.context = Some(ContextUsage::from_event(usage));
                     new_sample = true;
                 } else {
@@ -374,6 +401,7 @@ impl Chat {
                 if session.transcript.entries().is_empty() && self.history.live_start() == 0 {
                     ChatEvent::first_input(&text, session.durable_id(), cx);
                 }
+                self.notice.clear_turn();
                 session.feedback.submitted(&text, &images);
                 let change = session.transcript.push_user(None, &text, images);
                 let now = chrono::Utc::now().timestamp_millis();
@@ -434,8 +462,7 @@ impl Chat {
                 self.load_config(cx);
                 Change::None
             }
-            AppServerEvent::ModulesReloaded { .. }
-            | AppServerEvent::ProfileReloadStatus { error: None } => {
+            AppServerEvent::ModulesReloaded { .. } => {
                 self.load_config(cx);
                 Change::None
             }
@@ -445,8 +472,16 @@ impl Chat {
                 self.show_stream_error(message, cx);
                 Change::None
             }
-            AppServerEvent::ProfileReloadStatus { error: Some(error) } => {
-                self.show_notice(format!("Не удалось перезагрузить профиль: {error}"), cx);
+            AppServerEvent::ProfileReloadStatus { error } => {
+                if let Some(error) = error {
+                    self.notice.problem(
+                        Problem::Profile,
+                        format!("Не удалось перезагрузить профиль: {error}"),
+                    );
+                } else {
+                    self.notice.clear_problem(Problem::Profile);
+                    self.load_config(cx);
+                }
                 Change::None
             }
             AppServerEvent::Shutdown => {
@@ -461,7 +496,7 @@ impl Chat {
             _ => Change::None,
         };
         if execution_changed {
-            self.sync_cancel_notice(cx);
+            self.sync_turn_notice(cx);
         }
         shown |= !matches!(change, Change::None);
         if let Some((changes, anchor)) = display_changes {

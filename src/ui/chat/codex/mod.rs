@@ -325,6 +325,7 @@ impl Chat {
                 delta.kind == DeltaKind::ToolOutput,
             ),
             Event::TurnStarted { id } => {
+                self.notice.clear_turn();
                 state.started(id);
                 Change::None
             }
@@ -343,9 +344,9 @@ impl Chat {
                         binding.sending = None;
                     }
                     if let Some(error) = error {
-                        self.show_notice(format!("Codex: {error}"), cx);
+                        self.show_stream_error(format!("Codex: {error}"), cx);
                     } else if status == "interrupted" {
-                        self.show_notice("Codex: выполнение остановлено", cx);
+                        self.show_stream_error("Codex: выполнение остановлено".into(), cx);
                     }
                 }
                 Change::None
@@ -405,13 +406,7 @@ impl Chat {
                 binding.selected.clear();
                 binding.responding.clear();
                 self.session.connected = false;
-                self.session.link_error = Some(error.clone().into());
-                self.show_notice(
-                    format!(
-                        "Codex отключён: {error}. Отправка отключена; чат и черновик сохранены."
-                    ),
-                    cx,
-                );
+                self.session.link_error = Some(error.into());
                 Change::None
             }
         };
@@ -471,6 +466,7 @@ impl Chat {
             self.show_notice("Дождитесь завершения Codex или остановите текущий ход", cx);
             return;
         }
+        self.notice.clear_turn();
         let binding = self.codex.as_mut().expect("Codex binding");
         // The optimistic row bypasses apply_codex until its canonical echo.
         binding.live_headroom = 0;

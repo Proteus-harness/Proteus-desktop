@@ -209,7 +209,6 @@ impl Chat {
             },
         );
         let pending = self.render_codex_requests(window, cx);
-        let error = self.session.link_error.clone();
         let plan = self
             .codex
             .as_ref()
@@ -266,12 +265,6 @@ impl Chat {
                         .child(effort_menu)
                         .children(plan),
                 )
-                .children(error.map(|error| {
-                    div()
-                        .text_xs()
-                        .text_color(crate::ui::theme::danger_text(cx.theme()))
-                        .child(error)
-                }))
                 .children(pending)
                 .into_any_element(),
         )

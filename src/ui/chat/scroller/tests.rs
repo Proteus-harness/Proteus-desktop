@@ -1551,6 +1551,7 @@ fn feedback_updates_only_the_final_row_and_preserves_browsing_and_disclosure_sta
         queue: None,
         thinking: true,
         reserve_stamp: false,
+        turn_note: None,
         receipt: None,
     };
     assert!(state.update_footer(thinking.clone()));
@@ -1583,6 +1584,7 @@ fn receipt_identity_invalidates_the_local_tail_without_transcript_splices() {
         queue: None,
         thinking: false,
         reserve_stamp: false,
+        turn_note: None,
         receipt: Some(id.into()),
     };
     assert!(state.update_footer(receipt("send-1")));
@@ -1663,6 +1665,7 @@ fn natural_footer_consumes_disclosure_floor() {
         queue: None,
         thinking: true,
         reserve_stamp: false,
+        turn_note: None,
         receipt: None,
     }));
     assert!(state.measure_footer(px(32.)));
@@ -1690,6 +1693,7 @@ fn footer_state_changes_cannot_consume_the_floor_using_a_stale_measurement() {
         queue: None,
         thinking: true,
         reserve_stamp: false,
+        turn_note: None,
         receipt: None,
     }));
     assert_eq!(state.tail.height(), px(32.));
@@ -1731,6 +1735,7 @@ fn thinking_footer_drives_jump_status_without_execution_or_assistant_deltas() {
         queue: None,
         thinking: true,
         reserve_stamp: false,
+        turn_note: None,
         receipt: None,
     });
     assert!(JumpStatus::new(false, state.footer.thinking, true).wave());
@@ -1756,6 +1761,7 @@ fn finishing_while_jump_is_hidden_does_not_revive_old_activity_on_remount() {
         queue: None,
         thinking: false,
         reserve_stamp: false,
+        turn_note: None,
         receipt: Some("send-1".into()),
     });
     assert!(!JumpStatus::new(false, state.footer.thinking, true).wave());
@@ -1789,6 +1795,7 @@ fn visible_footer_and_reading_space_consume_one_minimum_without_hiding_status() 
         queue: None,
         thinking: true,
         reserve_stamp: false,
+        turn_note: None,
         receipt: None,
     });
     state.measure_footer(px(32.));
@@ -1848,6 +1855,7 @@ fn disappearing_status_preserves_its_measured_space_only_for_a_paused_reader() {
         queue: None,
         thinking: true,
         reserve_stamp: false,
+        turn_note: None,
         receipt: None,
     };
     state.update_footer(thinking.clone());

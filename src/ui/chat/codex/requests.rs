@@ -400,8 +400,8 @@ impl Chat {
 
     pub(in crate::ui::chat) fn reject_codex_overflow(&mut self, id: Value, cx: &mut Context<Self>) {
         let handle = self.codex.as_ref().unwrap().handle.clone();
-        self.show_notice(
-            "Codex: запрос отклонён — превышен лимит ожидающих запросов (32 / 8 МиБ)",
+        self.show_stream_error(
+            "Codex: запрос отклонён — превышен лимит ожидающих запросов (32 / 8 МиБ)".into(),
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -422,7 +422,10 @@ impl Chat {
                 .await;
             if let Err(error) = result {
                 this.update(cx, |this, cx| {
-                    this.show_notice(format!("Не удалось отклонить запрос Codex: {error}"), cx)
+                    this.show_stream_error(
+                        format!("Не удалось отклонить запрос Codex: {error}"),
+                        cx,
+                    )
                 })
                 .ok();
             }

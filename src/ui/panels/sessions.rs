@@ -456,7 +456,37 @@ impl Workspace {
             }
         }
         let catalog_notice = self.render_codex_catalog_notice(cx);
-        if layout.searching && layout.items.is_empty() && catalog_notice.is_none() {
+        let core_notice = self.session_catalog.failure().map(|detail| {
+            h_flex()
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .px_4()
+                .py_1()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Список чатов не обновлён")
+                        .tip_text(detail.clone()),
+                )
+                .child(
+                    kit::button("core-catalog-retry")
+                        .debug_selector(|| "core-catalog-retry".into())
+                        .quiet(cx)
+                        .xsmall()
+                        .faded_label("Повторить")
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_sessions(cx))),
+                )
+        });
+        if layout.searching
+            && layout.items.is_empty()
+            && catalog_notice.is_none()
+            && core_notice.is_none()
+        {
             layout.items.push(Item::Empty);
         }
         let mut items = layout.items;
@@ -532,7 +562,11 @@ impl Workspace {
             crate::ui::wheel::middle::Target::List(scroll),
         )
         .fade_on(cx.theme().sidebar);
-        v_flex().size_full().children(catalog_notice).child(list)
+        v_flex()
+            .size_full()
+            .children(core_notice)
+            .children(catalog_notice)
+            .child(list)
     }
 
     fn render_panel_item(&self, item: &Item, entering: bool, cx: &Context<Self>) -> AnyElement {
