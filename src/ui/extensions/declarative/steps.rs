@@ -125,19 +125,12 @@ impl Render for Stepper {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.options.len();
         let shown = self.scrub.or(self.selected);
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(
-                h_flex().w_full().justify_center().text_xs().child(
-                    shown
-                        .and_then(|index| self.options.get(index))
-                        .cloned()
-                        .or_else(|| self.empty_label.clone())
-                        .unwrap_or_else(|| "Не выбрано".into()),
-                ),
-            )
-            .child(self.pill(count, shown, cx))
+        let label = shown
+            .and_then(|index| self.options.get(index))
+            .cloned()
+            .or_else(|| self.empty_label.clone())
+            .unwrap_or_else(|| "Не выбрано".into());
+        crate::ui::surfaces::model_picker::steps(label, self.pill(count, shown, cx))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let offset = match event.keystroke.key.as_str() {
                     "left" => -1,

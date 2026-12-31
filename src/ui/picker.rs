@@ -10,9 +10,9 @@ use gpui_kit::*;
 use std::rc::Rc;
 
 use super::kit::{ButtonLabel as _, Hint as _};
-use super::{fade, prefs, selection};
+use super::{fade, prefs, selection, surfaces::model_picker};
 
-pub(super) const VISIBLE: usize = 8;
+pub(super) use model_picker::VISIBLE;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Choice<T, S = SharedString> {
@@ -400,35 +400,14 @@ fn matching<T>(options: &[Choice<T>], query: &str) -> Vec<MatchedChoice> {
             .group
             .as_ref()
             .filter(|group| !group.trim().is_empty());
-        if !terms.is_empty() {
-            let unicode_label;
-            let label: &str = if option.label.is_ascii() {
-                ascii_label.clear();
-                ascii_label.push_str(&option.label);
-                ascii_label.make_ascii_lowercase();
-                &ascii_label
-            } else {
-                // Unicode folding can depend on surrounding characters
-                // (such as final sigma), so keep whole-string semantics.
-                unicode_label = option.label.to_lowercase();
-                &unicode_label
-            };
-            if !terms.iter().all(|term| {
-                if label.contains(term) {
-                    return true;
-                }
-                let Some(group) = group.map(SharedString::as_str) else {
-                    return false;
-                };
-                if folded_group.as_ref().is_none_or(|(name, _)| *name != group) {
-                    folded_group = Some((group, group.to_lowercase()));
-                }
-                folded_group
-                    .as_ref()
-                    .is_some_and(|(_, heading)| heading.contains(term))
-            }) {
-                continue;
-            }
+        if !crate::primitives::model::matches_terms(
+            &terms,
+            &option.label,
+            group.map(SharedString::as_str),
+            &mut ascii_label,
+            &mut folded_group,
+        ) {
+            continue;
         }
         if group.is_some() && group != previous_group {
             row += 1;
@@ -462,9 +441,7 @@ fn visible_matches(
 impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = row_count(&self.matches);
-        // UniformList measures one snapped row and repeats it. Rounding the
-        // whole column instead can invent a scroll range at fractional scales.
-        let row_height = window.pixel_snap(super::kit::compact_row_height().to_pixels(window.rem_size()));
+        let row_height = model_picker::row_height(window, px(0.));
         let has_header = self.searchable || self.title.is_some() || self.back.is_some();
         let focused = self.contains_focused(window, cx);
         let rows = uniform_list(
@@ -475,22 +452,15 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                     .map(|(row, index, item)| {
                         let option = &this.options[item.option];
                         if let Some(title) = item.heading_at(row, option) {
-                            return h_flex()
-                                .id(("picker-heading", row))
-                                .role(Role::Heading)
-                                .aria_label(title.clone())
-                                .w_full()
-                                .min_w_0()
-                                .h(row_height)
-                                .px_2()
-                                .items_center()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .when(row > 0, |header| {
-                                    header.border_t_1().border_color(cx.theme().border)
-                                })
-                                .child(fade::caption("caption", title.clone()))
-                                .into_any_element();
+                            return model_picker::heading(
+                                row,
+                                row_height,
+                                title.clone(),
+                                fade::caption("caption", title.clone()),
+                                cx.theme().muted_foreground,
+                                cx.theme().border,
+                            )
+                            .into_any_element();
                         }
                         let marked = option.selected && this.marked_selection;
                         let cursor = index == this.cursor;
@@ -501,41 +471,24 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                                 fade::caption("caption", option.label.clone()).into_any_element()
                             }
                         };
-                        h_flex()
-                            .id(("picker-row", row))
-                            .role(Role::ListBoxOption)
-                            .aria_label(option.label.clone())
-                            .aria_selected(option.selected)
-                            .relative()
-                            .w_full()
-                            .min_w_0()
-                            .group("picker-selection")
-                            .h(row_height)
-                            .px_2()
-                            .gap(prefs::scaled(super::control_metrics::CHECK_GAP))
-                            .items_center()
-                            .text_sm()
-                            .cursor_pointer()
-                            .child(
-                                selection::background(
-                                    option.selected,
-                                    cursor && focused,
-                                    "picker-selection",
-                                    true,
-                                    cx,
-                                )
-                                .when(marked, |bg| {
-                                    bg.bg(crate::ui::shared::choice_fill(cx.theme().list_active_border))
-                                }),
-                            )
-                            .child(div().flex_1().min_w_0().child(label))
-                            .when(marked, |row| {
-                                row.child(
-                                    Icon::new(IconName::Check)
-                                        .size(prefs::scaled(super::control_metrics::CHECK))
-                                        .text_color(cx.theme().link),
-                                )
-                            })
+                        let background = if marked {
+                            model_picker::marked_background(cx.theme().radius, cx.theme().list_active_border)
+                        } else {
+                            selection::background(option.selected, cursor && focused, model_picker::GROUP, true, cx)
+                        };
+                        model_picker::choice(
+                            row,
+                            row_height,
+                            option.label.clone(),
+                            option.selected,
+                            Some(background),
+                            label,
+                            marked.then(|| {
+                                Icon::new(IconName::Check)
+                                    .size(prefs::scaled(super::control_metrics::CHECK))
+                                    .text_color(cx.theme().link)
+                            }),
+                        )
                             .when(cursor && focused && super::kit::keyboard(), |row| {
                                 row.child(selection::focus(cx))
                             })
@@ -556,15 +509,12 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
         )
         .track_scroll(&self.scroll)
         .w_full()
-        .h(row_height * count.min(VISIBLE));
-        v_flex()
+        .h(model_picker::list_height(row_height, count));
+        model_picker::body()
             .id("picker")
             .track_focus(&self.list_focus)
             .tab_stop(true)
             .when_some(self.height_limit, |body, limit| body.max_h(limit(window)))
-            .w_full()
-            .min_w_0()
-            .gap_1()
             .capture_key_down(cx.listener(Self::keys))
             // The input dispatches Escape before raw key handlers. Let an
             // empty field dismiss its popup without a separate collapse step.
@@ -577,7 +527,7 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                 }
             }))
             .when(has_header, |body| {
-                let mut header = h_flex().w_full().min_w_0().items_center().gap_1();
+                let mut header = model_picker::header();
                 if self.back.is_some() {
                     header = header.child(
                         super::kit::button("picker-back")
@@ -585,7 +535,7 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                             .small()
                             .quiet(cx)
                             .icon(IconName::ChevronLeft)
-                            .hint("Назад", cx)
+                            .hint(model_picker::BACK, cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(back) = this.back.clone() {
                                     back(window, cx);
@@ -597,10 +547,8 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                     // A picker already owns this line. Don't collapse the field
                     // to a toolbar icon and leave an empty header next to it.
                     header = header.child(
-                        div()
+                        model_picker::search_slot()
                             .debug_selector(|| "picker-search".into())
-                            .flex_1()
-                            .min_w_0()
                             .child(
                                 super::search::field(&self.search)
                                     .aria_label(
@@ -633,14 +581,7 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                 ))
             })
             .when(count == 0, |body| {
-                body.child(
-                    div()
-                        .px_2()
-                        .py_2()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(self.empty.clone()),
-                )
+                body.child(model_picker::empty(self.empty.clone(), cx.theme().muted_foreground))
             })
     }
 }

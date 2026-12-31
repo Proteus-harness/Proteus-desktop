@@ -44,6 +44,25 @@ pub fn depth(height: f32, requested: f32) -> f32 {
     (height * 0.25).min(requested).max(0.)
 }
 
+/// Which measured sibling slot this row fills during a virtual drag. Ranks
+/// come from the settled list, so moving the rendered row cannot change the
+/// insertion point under the pointer.
+pub fn virtual_displacement(
+    source: usize,
+    target: usize,
+    after: bool,
+    row: usize,
+) -> std::cmp::Ordering {
+    let to = insertion(source, target, after);
+    if row > source && row <= to {
+        std::cmp::Ordering::Less
+    } else if row < source && row >= to {
+        std::cmp::Ordering::Greater
+    } else {
+        std::cmp::Ordering::Equal
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +124,45 @@ mod tests {
                 assert_eq!(depth(800., nominal * scale), nominal * scale);
                 assert_eq!(depth(48., nominal * scale), 12.);
                 assert_eq!(depth(0., nominal * scale), 0.);
+            }
+        }
+    }
+}
+
+/// A drop on the top or bottom half of a row names a boundary in the
+/// *original* list. The final index accounts for removing the source first.
+pub fn insertion(source: usize, target: usize, after: bool) -> usize {
+    if target > source {
+        target - usize::from(!after)
+    } else if target < source {
+        target + usize::from(after)
+    } else {
+        source
+    }
+}
+
+#[cfg(test)]
+mod insertion_tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    #[test]
+    fn all_shifts_land_in_the_slots_used_at_commit_including_adjacent_no_ops() {
+        for source in 0..26 {
+            for target in 0..26 {
+                for after in [false, true] {
+                    let mut order: Vec<_> = (0..26).collect();
+                    let to = insertion(source, target, after);
+                    let moved = order.remove(source);
+                    order.insert(to, moved);
+                    for (slot, &row) in order.iter().enumerate() {
+                        if row != source {
+                            let shift = virtual_displacement(source, target, after, row);
+                            assert_eq!(shift, slot.cmp(&row));
+                            assert_eq!(slot.abs_diff(row), usize::from(shift != Ordering::Equal));
+                        }
+                    }
+                }
             }
         }
     }

@@ -14,7 +14,7 @@ use crate::ui::tip::{Tip as _, TooltipAnchor};
 pub(in crate::ui) use crate::ui::shared::BAR_HEIGHT;
 use crate::ui::shared::{self, SURFACE_INSET_Y};
 pub(super) const SURFACE_HEIGHT: f32 = BAR_HEIGHT - SURFACE_INSET_Y * 2.;
-pub(super) const MAX_WIDTH: f32 = 240.;
+pub(super) use crate::ui::shared::TAB_MAX_WIDTH as MAX_WIDTH;
 
 #[derive(Clone, Copy)]
 pub(super) struct TabState {
@@ -158,21 +158,13 @@ impl RenderOnce for StripTab {
         let anchor = TooltipAnchor::for_control(focus.clone());
         let theme = cx.theme();
         let hover = theme.list_hover;
-        self.root
+        shared::tab_target(self.root, state.pinned, theme.tab_foreground)
             .group(group.clone())
-            .relative()
             .track_focus(&focus)
             .pressable(cx)
             .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default())
-            .h_full()
-            .flex_none()
-            .max_w(prefs::scaled(if state.pinned { 140. } else { MAX_WIDTH }))
-            .px_3()
             .when(self.close.is_some(), |tab| tab.pr(prefs::scaled(4.)))
-            .gap_2()
-            .text_sm()
             .cursor_pointer()
-            .text_color(theme.tab_foreground)
             .child(
                 shared::tab_surface(theme.radius)
                     .when(state.active, |surface| surface.bg(theme.tab_active))

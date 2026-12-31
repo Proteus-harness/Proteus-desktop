@@ -49,6 +49,7 @@ catalog!(
     "rotate-cw",
     "search",
     "send",
+    "server",
     "settings-2",
     "settings",
     "smartphone",
