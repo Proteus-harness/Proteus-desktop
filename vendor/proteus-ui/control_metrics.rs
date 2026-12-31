@@ -12,6 +12,9 @@ pub const PACKAGE_ICON: f32 = 20.;
 // gpui-component Button::Small (h_6, gap_1) with our px_1p5 and XSmall caret.
 pub const FACE_HEIGHT: f32 = 24.;
 pub const FACE_PAD_X: f32 = 6.;
+// The Small native icon button sits on the same pitch as a composer badge.
+pub const ACTION_ICON: f32 = 14.;
+pub const ACTION_SLOT: f32 = COMPACT_ROW_HEIGHT;
 pub const CARET: f32 = 12.;
 pub const CARET_GAP: f32 = 4.;
 
@@ -78,6 +81,14 @@ pub const SOURCE_OPACITY: f32 = 0.35;
 #[cfg(test)]
 mod widget_tests {
     use super::*;
+
+    #[test]
+    fn actions_and_badges_use_the_same_pitch() {
+        let inset = WidgetBar::Composer.inset();
+        assert_eq!(FACE_HEIGHT + 2. * inset, ACTION_SLOT);
+        assert_eq!(ACTION_SLOT, COMPACT_ROW_HEIGHT);
+        assert_eq!((ACTION_SLOT - ACTION_ICON) / 2., 7.);
+    }
 
     #[test]
     fn widget_spacing_comes_from_both_slots_not_from_an_extra_row_gap() {

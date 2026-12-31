@@ -77,7 +77,7 @@ impl Chat {
         let session = &self.session;
         let running = session.running();
         let attach = self.supports_core().then(|| {
-            kit::button("attach")
+            kit::icon_button("attach")
                 .when(!self.attachments_loading, |button| {
                     button.icon(IconName::Plus)
                 })
@@ -142,20 +142,15 @@ impl Chat {
             )
             .children(self.render_attachments(cx))
             .child(self.composer_input.clone())
-            .child(
-                super::shared::input_controls()
-                    .flex_wrap()
-                    .children(attach)
-                    .children(start)
-                    .child(
-                        super::shared::trailing_controls()
-                            .children(end)
-                            .child(div().flex_none().child(match stop {
-                                Some(button) => button.into_any_element(),
-                                None => self.send_button.clone().into_any_element(),
-                            })),
-                    ),
-            )
+            .child(super::shared::input_controls(
+                attach.map(|button| super::shared::action_slot().child(button)),
+                start,
+                end,
+                super::shared::action_slot().child(match stop {
+                    Some(button) => button.into_any_element(),
+                    None => self.send_button.clone().into_any_element(),
+                }),
+            ))
     }
 }
 
@@ -252,13 +247,7 @@ impl Render for SendButton {
 /// Only locally saved drafts belong inside the composer.
 fn unsent_row(caption: impl IntoElement, image_count: usize, label: &'static str, cx: &App) -> Div {
     let theme = cx.theme();
-    h_flex()
-        .gap_2()
-        .px_2()
-        .py_1()
-        .rounded(theme.radius)
-        .bg(theme.muted)
-        .text_xs()
+    super::shared::retained_draft(theme.muted, theme.radius)
         .child(Icon::new(IconName::Inbox).xsmall().tone(IconTone::Warning))
         .child(
             div()

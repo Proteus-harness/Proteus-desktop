@@ -15,6 +15,8 @@ fn rgb(color: Hsla) -> String {
 fn export(t: Theme) -> Value {
     let base = t.background;
     let surface = |color| rgb(base.blend(color));
+    let field = base.blend(t.secondary);
+    let disabled = field.blend(t.button_primary.opacity(0.15));
     let mut syntax = serde_json::Map::new();
     // Tree-sitter Bash query roles used by phone tool details.
     for name in [
@@ -36,6 +38,11 @@ fn export(t: Theme) -> Value {
             "hover": surface(t.secondary_hover), "link": surface(t.link), "ink": surface(t.foreground),
             "dim": surface(t.chat_secondary_foreground), "quiet": surface(t.muted_foreground),
             "edge": surface(t.border), "primary": surface(t.primary), "on_primary": rgb(t.primary_foreground),
+            "send": rgb(field.blend(t.button_primary)), "send_ink": rgb(t.button_primary_foreground),
+            "send_pressed": rgb(field.blend(t.button_primary_active)),
+            "send_disabled": rgb(disabled), "send_disabled_ink": rgb(disabled.blend(t.muted_foreground.opacity(0.5))),
+            "stop": rgb(field.blend(t.button_danger)), "stop_ink": rgb(t.button_danger_foreground),
+            "stop_pressed": rgb(field.blend(t.button_danger_active)), "attach_pressed": rgb(field.blend(t.sidebar_accent)),
             "success": rgb(icons::success_text(&t)), "danger": rgb(icons::danger_text(&t)),
             "warning": rgb(icons::warning_text(&t)), "selection": surface(t.selection),
         }, "syntax": syntax
