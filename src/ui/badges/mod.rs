@@ -12,6 +12,7 @@ use super::prefs;
 use super::reorder::{GapLayout, InsertionGap};
 use super::workspace::Workspace;
 use crate::preferences::BadgePlace;
+use crate::primitives::control_metrics::WidgetBar;
 
 mod arrange;
 pub(super) use arrange::BadgeArrangement;
@@ -248,42 +249,31 @@ impl Workspace {
     }
 }
 
-/// Give each background the same breathing room on both sides, including
-/// at the ends of the composer scroll viewport.
-fn item_box(place: BadgePlace) -> Div {
-    let item = div().flex_none();
-    if place.is_rail() {
-        item.py(px(2.))
-    } else if place.is_composer() {
-        item.px(crate::ui::prefs::scaled(2.))
+pub(super) fn bar(place: BadgePlace) -> WidgetBar {
+    if place.is_composer() {
+        WidgetBar::Composer
     } else {
-        item.px(px(1.))
+        WidgetBar::Header
     }
 }
 
-/// Outline of a row that takes the dragged icon, drawn under the icons
-/// while any icon is dragged; brighter on the row it would land in.
+fn item_box(place: BadgePlace) -> Div {
+    if place.is_rail() {
+        div().flex_none().py(px(2.))
+    } else {
+        bar(place).slot(1.)
+    }
+}
+
 fn drop_zone(place: BadgePlace, hovered: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let (fill, border) = if hovered {
-        (theme.drop_target.opacity(0.35), theme.drag_border)
-    } else {
-        (
-            theme.drop_target.opacity(0.12),
-            theme.drag_border.opacity(0.45),
-        )
-    };
-    let (x, y) = arrange::zone(place);
-    div()
-        .absolute()
-        .top(-y)
-        .bottom(-y)
-        .left(-x)
-        .right(-x)
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
-        .bg(fill)
+    super::surfaces::widgets::drop_zone(
+        place.is_rail(),
+        hovered,
+        theme.drop_target,
+        theme.drag_border,
+        theme.radius,
+    )
 }
 
 /// Drop target reaching a little past the row on every side, laid over it

@@ -67,16 +67,7 @@ impl Details {
 }
 
 fn badge_box(place: BadgePlace) -> Div {
-    div()
-        .h_7()
-        .px_1()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_1()
-        .text_xs()
-        .when(place.is_composer(), |badge| badge.text_sm())
-        .when(!place.is_composer(), |badge| badge.min_w_7())
+    super::super::badges::bar(place).face(1.)
 }
 
 pub(super) fn resting_badge(place: BadgePlace, cx: &App) -> Div {

@@ -9,17 +9,9 @@ use std::rc::Rc;
 use gpui_kit::*;
 
 use crate::preferences::BadgePlace;
+use crate::primitives::control_metrics::DROP_REACH;
 use crate::ui::extensions;
 use crate::ui::{drag, prefs};
-
-/// How far around a row the pointer still counts as over it, so a drop
-/// that misses the icons by a little still lands.
-const REACH_ALONG: Pixels = px(20.);
-const REACH_ACROSS: Pixels = px(14.);
-/// How far the drawn drop zone of a row reaches past it; less than the
-/// reach, so the zone stays inside the bars.
-const ZONE_ALONG: Pixels = px(3.);
-const ZONE_ACROSS: Pixels = px(2.);
 
 /// Where the dragged icon would land.
 #[derive(Clone, Default, PartialEq)]
@@ -126,19 +118,11 @@ fn fits(place: BadgePlace, id: &str) -> bool {
 /// How far past a row, sideways and up or down, the pointer still counts as
 /// over it.
 pub(super) fn reach(place: BadgePlace) -> (Pixels, Pixels) {
+    let (along, across) = DROP_REACH;
     if place.is_rail() {
-        (REACH_ACROSS, REACH_ALONG)
+        (px(across), px(along))
     } else {
-        (REACH_ALONG, REACH_ACROSS)
-    }
-}
-
-/// How far past a row, sideways and up or down, its drop zone is drawn.
-pub(super) fn zone(place: BadgePlace) -> (Pixels, Pixels) {
-    if place.is_rail() {
-        (ZONE_ACROSS, ZONE_ALONG)
-    } else {
-        (ZONE_ALONG, ZONE_ACROSS)
+        (px(along), px(across))
     }
 }
 

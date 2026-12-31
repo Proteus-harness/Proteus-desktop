@@ -87,6 +87,32 @@ pub(crate) fn card(radius: gpui_kit::Pixels) -> Div {
         .overflow_hidden()
 }
 
+pub(crate) fn navigation_heading(title: &'static str, muted: Hsla) -> Div {
+    div()
+        .px_2()
+        .pt_3()
+        .pb_1()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(muted)
+        .child(title)
+}
+
+/// The row frame stays transparent. Highlight, keyboard focus and a larger
+/// mobile hit target belong to the native button, not the label.
+pub(crate) fn navigation_item<T: Styled>(item: T, radius: Pixels) -> T {
+    item.w_full()
+        .h(scaled(metrics::COMPACT_ROW_HEIGHT))
+        .flex_none()
+        .px_2()
+        .gap_2()
+        .items_center()
+        .rounded(radius)
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .text_sm()
+}
+
 pub(crate) fn setting_row() -> Div {
     div().flex().min_w_0().px_4()
 }
