@@ -261,8 +261,37 @@ pub(in crate::ui) struct PaintedLine {
     fade_width: Option<Pixels>,
 }
 
+/// Retain only large captions between the layout and first prepaint. Ordinary
+/// labels keep the existing inexpensive frame-cache path.
+const RETAIN_SHAPED_LABEL_BYTES: usize = 4 * 1024;
+
+pub(in crate::ui) struct PreparedLine {
+    line: ShapedLine,
+    run: TextRun,
+    font_size: Pixels,
+    generation: usize,
+}
+
+impl PreparedLine {
+    #[inline(never)]
+    fn take_current(
+        slot: &mut Option<Box<Self>>,
+        run: &TextRun,
+        font_size: Pixels,
+        generation: impl FnOnce() -> usize,
+    ) -> Option<ShapedLine> {
+        let prepared = slot.take()?;
+        // The inherited paint style or font database can change after layout.
+        // A second prepaint (e.g. autoscroll) uses the ordinary cache lookup.
+        (prepared.font_size == font_size
+            && prepared.run == *run
+            && prepared.generation == generation())
+        .then(|| prepared.line)
+    }
+}
+
 impl Element for Faded {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Option<Box<PreparedLine>>;
     type PrepaintState = Option<PaintedLine>;
 
     fn id(&self) -> Option<ElementId> {
@@ -278,22 +307,40 @@ impl Element for Faded {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let Metrics {
             font_size,
             line_height,
             style,
         } = metrics(window);
-        let runs = [style.to_run(self.text.len())];
-        let width = window
-            .text_system()
-            .shape_line(self.text.clone(), font_size, &runs, None)
-            // Taffy snaps layout edges to pixels. A fractional intrinsic
-            // width must round up, or a fitting label can lose its final
-            // fraction of a pixel and incorrectly enter the fade branch.
-            .width()
-            .ceil();
+        let run = style.to_run(self.text.len());
+        let shape = || {
+            window.text_system().shape_line(
+                self.text.clone(),
+                font_size,
+                std::slice::from_ref(&run),
+                None,
+            )
+        };
+        // Taffy snaps layout edges to pixels. A fractional intrinsic
+        // width must round up, or a fitting label can lose its final
+        // fraction of a pixel and incorrectly enter the fade branch.
+        let (width, prepared) = if self.text.len() >= RETAIN_SHAPED_LABEL_BYTES {
+            let generation = cx.text_system().font_database_generation();
+            let line = shape();
+            (
+                line.width().ceil(),
+                Some(Box::new(PreparedLine {
+                    line,
+                    run,
+                    font_size,
+                    generation,
+                })),
+            )
+        } else {
+            (shape().width().ceil(), None)
+        };
         let mut layout = Style::default();
         layout.size.height = line_height.into();
         layout.min_size.width = px(0.).into();
@@ -306,7 +353,7 @@ impl Element for Faded {
             });
             size(width, line_height)
         });
-        (id, ())
+        (id, prepared)
     }
 
     fn prepaint(
@@ -314,7 +361,7 @@ impl Element for Faded {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
+        prepared: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
@@ -325,7 +372,16 @@ impl Element for Faded {
         } = metrics(window);
         let text = &self.text;
         let system = window.text_system();
-        let line = system.shape_line(text.clone(), font_size, &[style.to_run(text.len())], None);
+        let run = style.to_run(text.len());
+        let saved = if prepared.is_some() {
+            PreparedLine::take_current(prepared, &run, font_size, || {
+                cx.text_system().font_database_generation()
+            })
+        } else {
+            None
+        };
+        let line =
+            saved.unwrap_or_else(|| system.shape_line(text.clone(), font_size, &[run], None));
         let room = bounds.size.width;
         // The two edges of an intrinsic flex item snap independently. A
         // subpixel discrepancy is not a reason to fade the last few letters.
@@ -458,5 +514,72 @@ impl Element for Faded {
                 paint_line(window);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod prepared_line_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[::core::prelude::v1::test]
+    fn large_label_reuses_only_the_first_exact_style_and_font_generation() {
+        let database = Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new())));
+        let system = WindowTextSystem::new(database.clone());
+        let text: SharedString = "a🦀β".repeat(RETAIN_SHAPED_LABEL_BYTES).into();
+        let run = TextRun {
+            len: text.len(),
+            font: font("fixture"),
+            color: black(),
+            ..Default::default()
+        };
+        let font_size = px(14.);
+        let prepare = || {
+            Some(Box::new(PreparedLine {
+                line: system.shape_line(text.clone(), font_size, std::slice::from_ref(&run), None),
+                run: run.clone(),
+                font_size,
+                generation: database.font_database_generation(),
+            }))
+        };
+        let current_generation = || database.font_database_generation();
+        let mut cached = prepare();
+        let expected = system.shape_line(text.clone(), font_size, &[run.clone()], None);
+        let result =
+            PreparedLine::take_current(&mut cached, &run, font_size, current_generation).unwrap();
+        assert_eq!(format!("{result:?}"), format!("{expected:?}"));
+        assert!(
+            PreparedLine::take_current(&mut cached, &run, font_size, current_generation,).is_none()
+        );
+
+        for other in [
+            TextRun {
+                color: white(),
+                ..run.clone()
+            },
+            TextRun {
+                font: run.font.clone().bold(),
+                ..run.clone()
+            },
+        ] {
+            assert!(
+                PreparedLine::take_current(&mut prepare(), &other, font_size, current_generation,)
+                    .is_none()
+            );
+        }
+        assert!(
+            PreparedLine::take_current(
+                &mut prepare(),
+                &run,
+                font_size + px(1.),
+                current_generation,
+            )
+            .is_none()
+        );
+        let mut stale = prepare();
+        database.add_fonts(Vec::new()).unwrap();
+        assert!(
+            PreparedLine::take_current(&mut stale, &run, font_size, current_generation,).is_none()
+        );
     }
 }

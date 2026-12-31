@@ -25,6 +25,7 @@ pub struct SvgSource(Arc<SvgData>);
 struct SvgData {
     text: String,
     intrinsic_aspect: std::sync::OnceLock<Option<f64>>,
+    raster_hash: std::sync::OnceLock<u64>,
 }
 
 impl PartialEq for SvgSource {
@@ -43,7 +44,11 @@ impl Hash for SvgSource {
 
 impl From<String> for SvgSource {
     fn from(source: String) -> Self {
-        Self(Arc::new(SvgData { text: source, intrinsic_aspect: Default::default() }))
+        Self(Arc::new(SvgData {
+            text: source,
+            intrinsic_aspect: Default::default(),
+            raster_hash: Default::default(),
+        }))
     }
 }
 
@@ -54,9 +59,32 @@ impl From<&str> for SvgSource {
     }
 }
 
+/// A content-identity witness without retaining encoded SVG bytes.
+pub(crate) struct WeakSvgSource(std::sync::Weak<SvgData>);
+
+impl WeakSvgSource {
+    pub(crate) fn upgrade(&self) -> Option<SvgSource> {
+        self.0.upgrade().map(SvgSource)
+    }
+}
+
 impl SvgSource {
+    pub(crate) fn downgrade(&self) -> WeakSvgSource {
+        WeakSvgSource(Arc::downgrade(&self.0))
+    }
+
     pub fn as_str(&self) -> &str {
         self.0.text.as_str()
+    }
+
+    /// Process-local content hash for retained renderer keys. Equality still
+    /// compares source bytes; the ordinary Hash/Borrow<str> contract is unchanged.
+    pub(crate) fn raster_cache_hash(&self) -> u64 {
+        use std::{collections::hash_map::RandomState, hash::BuildHasher, sync::OnceLock};
+        static HASHER: OnceLock<RandomState> = OnceLock::new();
+        *self.0.raster_hash.get_or_init(|| {
+            HASHER.get_or_init(RandomState::new).hash_one(self.as_str())
+        })
     }
 
     pub(super) fn remember_intrinsic_aspect(&self, aspect: impl FnOnce() -> Option<f64>) {
@@ -85,6 +113,96 @@ impl std::ops::Deref for SvgSource {
 impl std::fmt::Debug for SvgSource {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Debug::fmt(self.as_str(), formatter)
+    }
+}
+
+/// A large borrowed wire label can share its allocation with the painted
+/// text. An already decoded String moves unchanged, including escaped
+/// text: preparing an unmounted widget never duplicates its source.
+#[derive(Clone)]
+pub enum TextSource {
+    Owned(String),
+    Shared(Arc<str>),
+}
+
+impl TextSource {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Owned(text) => text,
+            Self::Shared(text) => text,
+        }
+    }
+    fn from_borrowed(text: &str) -> Self {
+        if text.len() >= 16 * 1024 {
+            Self::Shared(Arc::from(text))
+        } else {
+            Self::Owned(text.to_owned())
+        }
+    }
+}
+
+impl std::ops::Deref for TextSource {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq for TextSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl<'de> Deserialize<'de> for TextSource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TextVisitor;
+        impl<'de> serde::de::Visitor<'de> for TextVisitor {
+            type Value = TextSource;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string")
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                Ok(TextSource::from_borrowed(text))
+            }
+            fn visit_string<E: serde::de::Error>(self, text: String) -> Result<Self::Value, E> {
+                Ok(TextSource::Owned(text))
+            }
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                match std::str::from_utf8(bytes) {
+                    Ok(text) => self.visit_str(text),
+                    Err(_) => Err(E::invalid_value(serde::de::Unexpected::Bytes(bytes), &self)),
+                }
+            }
+            fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+                match String::from_utf8(bytes) {
+                    Ok(text) => self.visit_string(text),
+                    Err(error) => Err(E::invalid_value(
+                        serde::de::Unexpected::Bytes(&error.into_bytes()),
+                        &self,
+                    )),
+                }
+            }
+        }
+        deserializer.deserialize_string(TextVisitor)
+    }
+}
+
+impl From<String> for TextSource {
+    fn from(text: String) -> Self {
+        Self::Owned(text)
+    }
+}
+
+impl From<&str> for TextSource {
+    fn from(text: &str) -> Self {
+        Self::Owned(text.to_owned())
+    }
+}
+
+impl std::fmt::Debug for TextSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
     }
 }
 
@@ -295,7 +413,7 @@ pub enum Node {
     },
     Code {
         id: String,
-        text: String,
+        text: Arc<String>,
         language: String,
         #[serde(default)]
         height: Option<f32>,
@@ -388,7 +506,7 @@ pub enum Node {
         children: Vec<Node>,
     },
     Text {
-        text: String,
+        text: TextSource,
         /// A label or preview fades at the available width; prose wraps.
         #[serde(default)]
         single_line: bool,
@@ -648,6 +766,77 @@ fn unique_keys<K: Eq + Hash>(keys: impl Iterator<Item = Option<K>>) -> Option<Ha
     Some(seen)
 }
 
+// Both walks use this child order for ordinary vector-backed branches.
+// Sortable items need separate handling because their children are shared.
+macro_rules! find_widget_child {
+    ($node:expr, $selected:expr, $visit:ident, $iter:ident, $tab:ty) => {{
+        match $node {
+            Node::Stack { children, .. }
+            | Node::Card { children, .. }
+            | Node::Fill { children }
+            | Node::Bar { children, .. }
+            | Node::Split { children, .. }
+            | Node::Disclosure { children, .. }
+            | Node::PanelEditor { children } => children
+                .$iter()
+                .enumerate()
+                .find_map(|(i, child)| $visit(child, ChildKey::Index(i))),
+            Node::SettingRow { id, control, .. } => $visit(control, ChildKey::Setting(id)),
+            Node::Tabs { tabs, .. } => {
+                let mut tabs = tabs.$iter().enumerate();
+                let descend = |(index, tab): (usize, $tab)| {
+                    tab.children
+                        .$iter()
+                        .enumerate()
+                        .find_map(|(i, child)| $visit(child, ChildKey::Tab(index, i)))
+                };
+                match $selected {
+                    Some(index) => tabs.nth(index).and_then(descend),
+                    None => tabs.find_map(descend),
+                }
+            }
+            _ => None,
+        }
+    }};
+}
+
+/// A fresh frame can replace immutable payload handles. A shared snapshot
+/// or sortable drag subtree is still visited, without cloning or mutating it.
+pub(crate) enum NodeAccess<'a> {
+    Shared(&'a Node),
+    Unique(&'a mut Node),
+}
+
+impl<'a> NodeAccess<'a> {
+    pub(crate) fn visit(self, each: &mut impl for<'node> FnMut(NodeAccess<'node>)) {
+        match self {
+            Self::Shared(root) => root.visit(&mut |node| each(NodeAccess::Shared(node))),
+            Self::Unique(root) => {
+                each(NodeAccess::Unique(&mut *root));
+                if let Node::Sortable { items, .. } = root {
+                    for item in items {
+                        if let Some(children) = Arc::get_mut(&mut item.children) {
+                            for child in children {
+                                NodeAccess::Unique(child).visit(each);
+                            }
+                        } else {
+                            for child in item.children.iter() {
+                                NodeAccess::Shared(child).visit(each);
+                            }
+                        }
+                    }
+                    return;
+                }
+                let mut visit = |child: &'a mut Node, _: ChildKey<'a>| {
+                    NodeAccess::Unique(child).visit(each);
+                    None::<()>
+                };
+                find_widget_child!(root, None::<usize>, visit, iter_mut, &'a mut Tab);
+            }
+        }
+    }
+}
+
 impl Node {
     /// Enumerate direct children in declaration order. Validation and field
     /// preparation include hidden controls; navigation selects one tab.
@@ -656,39 +845,15 @@ impl Node {
         selected_tab: Option<usize>,
         mut visit: impl FnMut(&'a Node, ChildKey<'a>) -> Option<T>,
     ) -> Option<T> {
-        match self {
-            Node::Stack { children, .. }
-            | Node::Card { children, .. }
-            | Node::Fill { children }
-            | Node::Bar { children, .. }
-            | Node::Split { children, .. }
-            | Node::Disclosure { children, .. }
-            | Node::PanelEditor { children } => children
-                .iter()
-                .enumerate()
-                .find_map(|(i, child)| visit(child, ChildKey::Index(i))),
-            Node::SettingRow { id, control, .. } => visit(control, ChildKey::Setting(id)),
-            Node::Sortable { items, .. } => items.iter().find_map(|item| {
+        if let Node::Sortable { items, .. } = self {
+            return items.iter().find_map(|item| {
                 item.children
                     .iter()
                     .enumerate()
                     .find_map(|(i, child)| visit(child, ChildKey::Item(&item.id, i)))
-            }),
-            Node::Tabs { tabs, .. } => {
-                let mut tabs = tabs.iter().enumerate();
-                let descend = |(index, tab): (usize, &'a Tab)| {
-                    tab.children
-                        .iter()
-                        .enumerate()
-                        .find_map(|(i, child)| visit(child, ChildKey::Tab(index, i)))
-                };
-                match selected_tab {
-                    Some(index) => tabs.nth(index).and_then(descend),
-                    None => tabs.find_map(descend),
-                }
-            }
-            _ => None,
+            });
         }
+        find_widget_child!(self, selected_tab, visit, iter, &'a Tab)
     }
 
     pub(crate) fn visit_children(&self, mut each: impl FnMut(&Node)) {
@@ -709,6 +874,14 @@ impl Node {
     pub(crate) fn any<'a>(&'a self, matches: &mut impl FnMut(&'a Node) -> bool) -> bool {
         self.find_map(0, &mut |node, _| matches(node).then_some(()))
             .is_some()
+    }
+
+    /// Recover the first matching node without a second traversal.
+    pub(crate) fn first_matching<'a>(
+        &'a self,
+        matches: &mut impl FnMut(&'a Node) -> bool,
+    ) -> Option<&'a Node> {
+        self.find_map(0, &mut |node, _| matches(node).then_some(node))
     }
 
     /// Visitors and validation share the same pre-order walk.

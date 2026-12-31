@@ -77,6 +77,7 @@ pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     pty: EventLoopSender,
     grid: Grid,
+    frames: std::sync::Mutex<screen::Frames>,
 }
 
 impl Terminal {
@@ -105,9 +106,8 @@ impl Terminal {
             ]),
         };
         let pty = tty::new(&options, grid.window(), 0).context("не удалось открыть PTY")?;
-        let event_loop =
-            EventLoop::new(term.clone(), listener, pty, options.drain_on_exit, false)
-                .context("не удалось запустить терминал")?;
+        let event_loop = EventLoop::new(term.clone(), listener, pty, options.drain_on_exit, false)
+            .context("не удалось запустить терминал")?;
         let sender = event_loop.channel();
         let _ = shared.set(sender.clone());
         event_loop.spawn();
@@ -116,6 +116,7 @@ impl Terminal {
                 term,
                 pty: sender,
                 grid,
+                frames: Default::default(),
             }),
             signals,
             redraw,
@@ -159,7 +160,8 @@ impl Terminal {
     }
 
     pub fn snapshot(&self, base: Base) -> Screen {
-        screen::snapshot(&self.term.lock(), base)
+        let mut term = self.term.lock();
+        self.frames.lock().unwrap().snapshot(&mut term, base)
     }
 }
 
@@ -213,7 +215,10 @@ mod tests {
         while !pty.mode().contains(TermMode::BRACKETED_PASTE)
             || terminal.snapshot(Base::DEFAULT).history < 8
         {
-            assert!(Instant::now() < deadline, "PTY did not enter bracketed mode");
+            assert!(
+                Instant::now() < deadline,
+                "PTY did not enter bracketed mode"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         terminal.scroll(6);

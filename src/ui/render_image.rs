@@ -10,7 +10,7 @@ pub(super) mod decode;
 mod element;
 mod viewer;
 
-pub(super) use viewer::open;
+pub(super) use viewer::{open, open_shared};
 
 pub(super) use element::{retain, visible, with_lease};
 

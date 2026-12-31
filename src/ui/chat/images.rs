@@ -51,6 +51,8 @@ enum Stored {
 }
 
 struct Slot {
+    // A stable row identity is only a hint for the next owner reconciliation.
+    row_key: u64,
     // Retained elements and their scene leases share the immutable view key.
     key: Rc<Key>,
     ticket: u64,
@@ -114,26 +116,13 @@ impl SentImages {
     }
 
     /// Returns whether a visible view may now retry a previously full queue.
-    pub(super) fn retain(&mut self, entries: &[crate::transcript::Entry]) -> bool {
-        let mut dropped_owners = false;
-        // A cold chat has no local thumbnail slots until its first layout.
+    pub(super) fn retain(
+        &mut self,
+        entries: &[crate::transcript::Entry],
+        positions: &HashMap<u64, usize>,
+    ) -> bool {
         // Shared cache pruning must still run for other, already opened chats.
-        if !self.by_id.is_empty() {
-            // Only existing slots own previews. Ignore unrelated history and
-            // stop as soon as every local owner is accounted for.
-            let mut live = std::collections::HashSet::new();
-            for image in entries.iter().flat_map(|row| &row.images) {
-                let id = image.id.as_str();
-                if self.by_id.contains_key(id) && live.insert(id) && live.len() == self.by_id.len()
-                {
-                    break;
-                }
-            }
-            if live.len() != self.by_id.len() {
-                self.by_id.retain(|id, _| live.contains(id.as_str()));
-                dropped_owners = true;
-            }
-        }
+        let dropped_owners = retain_slots(&mut self.by_id, entries, positions);
         SHARED.with(|shared| {
             let mut shared = shared.borrow_mut();
             shared.cache.prune();
@@ -232,6 +221,55 @@ impl SentImages {
     }
 }
 
+fn retain_slots(
+    by_id: &mut HashMap<String, Slot>,
+    entries: &[crate::transcript::Entry],
+    positions: &HashMap<u64, usize>,
+) -> bool {
+    if by_id.is_empty() {
+        return false;
+    }
+    // A sparse set of demanded owners can usually prove its survival from
+    // the row index that reconciliation just built. It is only a witness:
+    // duplicate image IDs or a removed/replaced row use the exact scan.
+    let sparse = entries.len() >= 1024
+        && by_id.len() <= entries.len() / 16
+        && by_id.capacity() <= entries.len() / 8;
+    if sparse && by_id.iter().all(|(id, slot)| {
+            positions
+                .get(&slot.row_key)
+                .and_then(|&row| entries.get(row))
+                .is_some_and(|row| {
+                    row.key == slot.row_key && row.images.iter().any(|image| image.id == *id)
+                })
+        })
+    {
+        return false;
+    }
+    let mut live = std::collections::HashSet::new();
+    let count = by_id.len();
+    'rows: for row in entries {
+        for image in &row.images {
+            let id = image.id.as_str();
+            if let Some(slot) = by_id.get_mut(id)
+                && live.insert(id)
+            {
+                if sparse {
+                    slot.row_key = row.key;
+                }
+                if live.len() == count {
+                    break 'rows;
+                }
+            }
+        }
+    }
+    if live.len() == count {
+        return false;
+    }
+    by_id.retain(|id, _| live.contains(id.as_str()));
+    true
+}
+
 impl Drop for SentImages {
     fn drop(&mut self) {
         self.by_id.clear();
@@ -245,7 +283,13 @@ impl Drop for SentImages {
 }
 
 impl Chat {
-    pub(super) fn fetch_images(&mut self, ids: Vec<String>, edge: u32, cx: &mut Context<Self>) {
+    pub(super) fn fetch_images(
+        &mut self,
+        ids: Vec<String>,
+        edge: u32,
+        row_key: u64,
+        cx: &mut Context<Self>,
+    ) {
         let Some(api) = &self.api else { return };
         for id in ids {
             let key = Key {
@@ -266,6 +310,7 @@ impl Chat {
             self.sent_images.by_id.insert(
                 id,
                 Slot {
+                    row_key,
                     key: Rc::new(key),
                     ticket,
                     owner,

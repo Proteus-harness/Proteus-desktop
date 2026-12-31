@@ -84,15 +84,16 @@ impl TabLayout {
         let Some(source) = source else {
             return;
         };
+        let closed = self.closed.make_mut();
         match destination {
             Some(destination) if destination > source => {
-                self.closed.remove(source);
+                closed.remove(source);
             }
             Some(destination) => {
-                let id = self.closed.remove(destination).expect("matched record").id;
-                self.closed[source - 1].id = id;
+                let id = closed.remove(destination).expect("matched record").id;
+                closed[source - 1].id = id;
             }
-            None => self.closed[source].id = to.to_owned(),
+            None => closed[source].id = to.to_owned(),
         }
     }
 }
@@ -150,7 +151,7 @@ mod tests {
             shared_trees += usize::from(std::ptr::eq(parked.root(), saved.root()));
             assert_eq!(parked.pane_count(), saved.pane_count());
             let mut expected = saved.closed.clone();
-            expected.back_mut().unwrap().id = RENAMED.to_owned();
+            expected.make_mut().back_mut().unwrap().id = RENAMED.to_owned();
             assert_eq!(parked.closed, expected);
             assert_eq!(spaces.validate(), Ok(()));
         }
@@ -185,8 +186,8 @@ mod tests {
                 layout.close(id);
             }
             let mut expected = layout.closed.clone();
-            expected.remove(1);
-            expected[2].id = TO.to_owned();
+            expected.make_mut().remove(1);
+            expected.make_mut()[2].id = TO.to_owned();
             layout.retarget_document(FROM, TO);
             assert_eq!(layout.closed, expected);
             assert_eq!(layout.validate(), Ok(()));

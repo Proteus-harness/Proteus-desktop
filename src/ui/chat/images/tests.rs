@@ -9,6 +9,7 @@ fn stale_completion_cannot_replace_a_rerequest_with_same_image_id() {
         edge: 96,
     };
     let slot = Slot {
+        row_key: 0,
         key: Rc::new(key.clone()),
         ticket: 10,
         owner: Arc::new(()),
@@ -50,6 +51,7 @@ fn cache_eviction_invalidates_ready_before_render_even_when_old_arc_survives() {
     images.by_id.insert(
         key.id.clone(),
         Slot {
+            row_key: 0,
             key: Rc::new(key.clone()),
             ticket: 1,
             owner,
@@ -129,6 +131,7 @@ fn retained_loader_cannot_reupload_evicted_bitmap_even_while_cleanup_holds_raw_i
 
 fn retry_slot(id: &str, state: Stored) -> Slot {
     Slot {
+        row_key: 0,
         key: Rc::new(Key {
             connection: 41,
             dir: "retry-fixture".into(),
@@ -168,7 +171,13 @@ fn duplicate_references_do_not_hide_an_absent_preview_owner() {
         vec![reference("a"), reference("a"), reference("untracked")],
     );
     transcript.push_user(None, "", vec![reference("b"), reference("a")]);
-    images.retain(transcript.entries());
+    let positions = transcript
+        .entries()
+        .iter()
+        .enumerate()
+        .map(|(row, entry)| (entry.key, row))
+        .collect();
+    images.retain(transcript.entries(), &positions);
     assert_eq!(images.by_id.len(), 2);
     assert!(Arc::ptr_eq(&images.by_id["a"].owner, &a.upgrade().unwrap()));
     assert!(images.by_id.contains_key("b"));
@@ -209,7 +218,7 @@ fn real_owner_changes_release_thumbnails_without_a_text_row_sweep() {
         assert!(bitmap.upgrade().is_some());
         match mode {
             0 => {
-                images.retain(&[]);
+                images.retain(&[], &HashMap::new());
             }
             1 => drop(images),
             _ => {
@@ -498,4 +507,48 @@ fn message_and_queue_thumbnails_fit_the_actual_picture() {
         assert!((width / height - aspect).abs() < 1e-5);
     }
     assert_eq!(thumbnail_size(Some(f32::NAN)), thumbnail_size(None));
+}
+
+#[::core::prelude::v1::test]
+fn sparse_owner_witness_survives_reordered_rows_and_repairs_duplicate_occurrences() {
+    let mut transcript = crate::transcript::Transcript::default();
+    for _ in 0..1024 {
+        transcript.push_user(None, "", Vec::new());
+    }
+    let mut entries = transcript.entries().to_vec();
+    entries[900].images = vec![reference("a"), reference("a")];
+    entries[920].images = vec![reference("b")];
+    entries[1000].images = vec![reference("a")];
+    let first = entries[900].key;
+    let replacement = entries[1000].key;
+    let second = entries[920].key;
+    let mut slots = HashMap::new();
+    for (id, row_key) in [("a", first), ("b", second)] {
+        let mut slot = retry_slot(id, Stored::Waiting);
+        slot.row_key = row_key;
+        slots.insert(id.to_owned(), slot);
+    }
+    let a = Arc::downgrade(&slots["a"].owner);
+    let b = Arc::downgrade(&slots["b"].owner);
+    let positions = |entries: &[crate::transcript::Entry]| {
+        entries.iter().enumerate().map(|(i, row)| (row.key, i)).collect()
+    };
+    assert!(!retain_slots(&mut slots, &entries, &positions(&entries)));
+    entries.rotate_left(141);
+    let reordered = positions(&entries);
+    assert!(!retain_slots(&mut slots, &entries, &reordered));
+    // A stale position must not certify an unrelated row.
+    let mut stale = reordered.clone();
+    stale.insert(first, entries.len());
+    assert!(!retain_slots(&mut slots, &entries, &stale));
+    entries[reordered[&first]].images.clear();
+    // The first witness disappeared, but a duplicate still owns the slot.
+    assert!(!retain_slots(&mut slots, &entries, &reordered));
+    assert_eq!(slots["a"].row_key, replacement);
+    assert!(Arc::ptr_eq(&slots["a"].owner, &a.upgrade().unwrap()));
+    // Once the final duplicate disappears, retire only that owner.
+    entries[reordered[&replacement]].images.clear();
+    assert!(retain_slots(&mut slots, &entries, &reordered));
+    assert!(a.upgrade().is_none());
+    assert!(Arc::ptr_eq(&slots["b"].owner, &b.upgrade().unwrap()));
 }

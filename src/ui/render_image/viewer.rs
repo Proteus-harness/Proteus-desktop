@@ -23,8 +23,43 @@ pub(in crate::ui) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open_with(name, read, decode::large_while_owned, window, cx);
+}
+
+/// A draft already owns the immutable original. Move its shared handle
+/// into the worker, not another encoded buffer.
+pub(in crate::ui) fn open_shared(
+    name: SharedString,
+    source: Arc<Vec<u8>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_with(
+        name,
+        move || Ok(source),
+        decode::large_shared_while_owned,
+        window,
+        cx,
+    );
+}
+
+fn open_with<B: Send + 'static>(
+    name: SharedString,
+    read: impl FnOnce() -> anyhow::Result<B> + Send + 'static,
+    decode: fn(B, &std::sync::Weak<()>) -> anyhow::Result<decode::Preview>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     tip::dismiss(window, cx);
-    let view = cx.new(|_| Viewer::default());
+    let view = cx.new(|_| Viewer {
+        // The pending request belongs to the dialog, not the waiting task.
+        // In particular, a retired draft must not keep its original alive
+        // behind a different viewer's large decode.
+        pending: Some(Box::new(move |alive| {
+            load_while_owned(alive, read, |bytes| decode(bytes, alive))
+        })),
+        ..Viewer::default()
+    });
     let target = view.downgrade();
     let alive = Arc::downgrade(&view.read(cx).owner);
     window.open_dialog(cx, move |dialog, window, _| {
@@ -42,10 +77,10 @@ pub(in crate::ui) fn open(
         if enter.send(()).await.is_err() {
             return;
         }
-        if target.upgrade().is_some() {
+        if let Ok(Some(load)) = target.update(cx, |viewer, _| viewer.pending.take()) {
             let decoded = cx
                 .background_executor()
-                .spawn(async move { load_while_owned(&alive, read, decode::large) })
+                .spawn(async move { load(&alive) })
                 .await;
             if let Some(decoded) = decoded {
                 let _ = target.update(cx, |viewer, cx| {
@@ -62,22 +97,30 @@ pub(in crate::ui) fn open(
 }
 
 // Do not start a costly decode if the dialog retired during its read.
-// This is a best-effort check at phase boundaries, not cancellation of I/O
-// or of a decoder that has already started.
-fn load_while_owned<T>(
+// This is a best-effort check at phase boundaries, not cancellation of I/O.
+// Animated decoders additionally check ownership between frames.
+fn load_while_owned<T, B>(
     alive: &std::sync::Weak<()>,
-    read: impl FnOnce() -> anyhow::Result<Vec<u8>>,
-    decode: impl FnOnce(Vec<u8>) -> anyhow::Result<T>,
+    read: impl FnOnce() -> anyhow::Result<B>,
+    decode: impl FnOnce(B) -> anyhow::Result<T>,
 ) -> Option<anyhow::Result<T>> {
     if alive.strong_count() == 0 {
         return None;
     }
     let bytes = read();
-    (alive.strong_count() != 0).then(|| bytes.and_then(decode))
+    if alive.strong_count() == 0 {
+        return None;
+    }
+    let result = bytes.and_then(decode);
+    (alive.strong_count() != 0).then_some(result)
 }
+
+type PendingLoad =
+    Box<dyn FnOnce(&std::sync::Weak<()>) -> Option<anyhow::Result<decode::Preview>> + Send>;
 
 #[derive(Default)]
 struct Viewer {
+    pending: Option<PendingLoad>,
     owner: Arc<()>,
     result: Option<Result<Arc<Bitmap>, SharedString>>,
     area: Rc<Cell<Bounds<Pixels>>>,
@@ -251,7 +294,7 @@ mod tests {
     fn viewer_admission_checks_ownership_before_and_after_read() {
         let owner = Arc::new(());
         let alive = Arc::downgrade(&owner);
-        let result = load_while_owned::<()>(
+        let result = load_while_owned::<(), Vec<u8>>(
             &alive,
             || {
                 drop(owner);
@@ -261,7 +304,7 @@ mod tests {
         );
         assert!(result.is_none());
         assert!(
-            load_while_owned::<()>(
+            load_while_owned::<(), Vec<u8>>(
                 &alive,
                 || panic!("closed viewer must not read"),
                 |_| panic!("closed viewer must not decode"),
@@ -273,19 +316,34 @@ mod tests {
         let alive = Arc::downgrade(&owner);
         let result = load_while_owned(&alive, || Ok(vec![1, 2, 3]), Ok);
         assert_eq!(result.unwrap().unwrap(), [1, 2, 3]);
-        let result = load_while_owned::<()>(
+        let result = load_while_owned::<(), Vec<u8>>(
             &alive,
             || Err(anyhow::anyhow!("read error")),
             |_| panic!("failed read must not decode"),
         );
         assert_eq!(result.unwrap().unwrap_err().to_string(), "read error");
-        let result = load_while_owned::<()>(
+        let result = load_while_owned::<(), Vec<u8>>(
             &alive,
             || Ok(vec![1]),
             |_| Err(anyhow::anyhow!("decoder error")),
         );
         assert_eq!(result.unwrap().unwrap_err().to_string(), "decoder error");
         drop(owner);
+    }
+
+    #[::core::prelude::v1::test]
+    fn viewer_drops_an_error_from_a_decoder_after_its_owner_closes() {
+        let owner = Arc::new(());
+        let alive = Arc::downgrade(&owner);
+        let result = load_while_owned::<(), Vec<u8>>(
+            &alive,
+            || Ok(vec![1]),
+            |_| {
+                drop(owner);
+                Err(anyhow::anyhow!("cancelled"))
+            },
+        );
+        assert!(result.is_none());
     }
 
     #[::core::prelude::v1::test]
@@ -296,18 +354,142 @@ mod tests {
             95,
             image::Rgba([10, 20, 30, 255]),
         ));
-        image.write_to(&mut encoded, image::ImageFormat::Png).unwrap();
+        image
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
         let bytes = encoded.into_inner();
         let owner = Arc::new(());
         let alive = Arc::downgrade(&owner);
         let reference = decode::large(bytes.clone()).unwrap();
-        let result = load_while_owned(&alive, || Ok(bytes), decode::large)
-            .unwrap()
-            .unwrap();
+        let shared = Arc::new(bytes.clone());
+        let result = load_while_owned(
+            &alive,
+            || Ok(bytes),
+            |bytes| decode::large_while_owned(bytes, &alive),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(result.image.size(0), reference.image.size(0));
         assert_eq!(result.pixels, reference.pixels);
         assert_eq!(result.image.as_bytes(0), reference.image.as_bytes(0));
+
+        let source = shared;
+        let result = load_while_owned(
+            &alive,
+            || Ok(source.clone()),
+            |bytes| {
+                assert!(Arc::ptr_eq(&source, &bytes));
+                decode::large_shared_while_owned(bytes, &alive)
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.image.size(0), reference.image.size(0));
+        assert_eq!(result.pixels, reference.pixels);
+        assert_eq!(result.image.as_bytes(0), reference.image.as_bytes(0));
+        assert_eq!(Arc::strong_count(&source), 1);
         drop(owner);
+    }
+
+    // Keep uses of the process-wide viewer loader on one test dispatcher.
+    #[::core::prelude::v1::test]
+    fn queued_viewer_releases_original_when_dialog_unmounts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Workspace;
+        impl Render for Workspace {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+        static DECODES: AtomicUsize = AtomicUsize::new(0);
+        fn decode_once(
+            bytes: Arc<Vec<u8>>,
+            alive: &std::sync::Weak<()>,
+        ) -> anyhow::Result<decode::Preview> {
+            DECODES.fetch_add(1, Ordering::Relaxed);
+            decode::large_shared_while_owned(bytes, alive)
+        }
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+            cx.set_reduce_motion(true);
+        });
+        let visual = app.add_empty_window();
+        visual.simulate_resize(size(px(1200.), px(1000.)));
+        visual.update(|window, cx| {
+            let root = cx.new(|_| Workspace);
+            window.replace_root(cx, |window, cx| Root::new(root, window, cx));
+        });
+
+        // Simulate a different original whose read/decode holds the worker.
+        let (enter, leave) = &*LOADER;
+        enter.try_send(()).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let source = Arc::new(vec![0; 4096]);
+        let retired = Arc::downgrade(&source);
+        let retired_reads = reads.clone();
+        visual.update(|window, cx| {
+            open_with(
+                "retired.png".into(),
+                move || {
+                    retired_reads.fetch_add(1, Ordering::Relaxed);
+                    Ok(source)
+                },
+                decode_once,
+                window,
+                cx,
+            );
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        assert_eq!(retired.strong_count(), 1);
+        visual.update(|window, cx| window.close_dialog(cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        let retained_while_waiting = retired.strong_count();
+
+        // The surviving dialog still owns its source until admission.
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            3,
+            2,
+            image::Rgba([10, 20, 30, 255]),
+        ))
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+        let source = Arc::new(encoded.into_inner());
+        let live = Arc::downgrade(&source);
+        let live_reads = reads.clone();
+        visual.update(|window, cx| {
+            open_with(
+                "live.png".into(),
+                move || {
+                    live_reads.fetch_add(1, Ordering::Relaxed);
+                    Ok(source)
+                },
+                decode_once,
+                window,
+                cx,
+            );
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        assert_eq!(live.strong_count(), 1);
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        leave.try_recv().unwrap();
+        visual.run_until_parked();
+        assert_eq!(retained_while_waiting, 0);
+        assert_eq!(retired.strong_count(), 0);
+        assert_eq!(live.strong_count(), 0);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert_eq!(DECODES.load(Ordering::Relaxed), 1);
+        assert!(enter.is_empty());
+        visual.update(|window, cx| window.close_dialog(cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
     }
 
     #[::core::prelude::v1::test]

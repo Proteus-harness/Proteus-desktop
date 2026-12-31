@@ -50,7 +50,7 @@ fn fresh_revision() -> u64 {
 
 struct VisualWrite {
     path: PathBuf,
-    value: VisualConfig,
+    value: Arc<VisualConfig>,
     agent: Option<PathBuf>,
 }
 
@@ -488,7 +488,7 @@ fn persist(cx: &mut App) {
     let state = cx.global::<WindowVisualPreferences>();
     let write = Arc::new(VisualWrite {
         path,
-        value: (*state.value).clone(),
+        value: Arc::clone(&state.value),
         agent: state.agent_path.clone(),
     });
     match state.writer.as_ref().unwrap().submit(write) {

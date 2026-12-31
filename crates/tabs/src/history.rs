@@ -3,6 +3,10 @@
 //! Moving, preview replacement and invalidating unavailable pages do not
 //! count as closing, and never fill the reopen stack.
 
+use std::collections::VecDeque;
+use std::ops::Deref;
+use std::sync::Arc;
+
 use super::{Pane, PaneId, TabLayout};
 
 const MAX_CLOSED: usize = 1024;
@@ -13,6 +17,66 @@ pub struct ClosedTab {
     pane: PaneId,
     index: usize,
     pub(super) pinned: bool,
+}
+
+/// Frozen reopen records are shared by live layouts and saved areas.
+/// Most navigation does not change them. An empty display snapshot owns no
+/// allocation or atomic reference; actual mutations detach only their history.
+#[derive(Clone, Default)]
+pub(super) struct ClosedHistory(Option<Arc<VecDeque<ClosedTab>>>);
+
+impl Deref for ClosedHistory {
+    type Target = VecDeque<ClosedTab>;
+
+    fn deref(&self) -> &Self::Target {
+        static EMPTY: VecDeque<ClosedTab> = VecDeque::new();
+        self.0.as_deref().unwrap_or(&EMPTY)
+    }
+}
+
+impl std::fmt::Debug for ClosedHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.deref().fmt(f)
+    }
+}
+
+impl PartialEq for ClosedHistory {
+    fn eq(&self, other: &Self) -> bool {
+        self.0
+            .as_ref()
+            .zip(other.0.as_ref())
+            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+            || self.deref() == other.deref()
+    }
+}
+
+impl ClosedHistory {
+    pub(super) fn make_mut(&mut self) -> &mut VecDeque<ClosedTab> {
+        Arc::make_mut(self.0.get_or_insert_with(Arc::default))
+    }
+
+    pub(super) fn retain(&mut self, keep: impl FnMut(&ClosedTab) -> bool) {
+        if !self.is_empty() {
+            self.make_mut().retain(keep);
+        }
+    }
+
+    fn clear(&mut self) {
+        // Keep private capacity for the next bulk fill, but don't copy a
+        // shared stack just to discard all of its records.
+        if let Some(rows) = self.0.as_mut().and_then(Arc::get_mut) {
+            rows.clear();
+        } else {
+            self.0 = None;
+        }
+    }
+
+    fn extend(&mut self, items: impl IntoIterator<Item = ClosedTab>) {
+        let mut items = items.into_iter().peekable();
+        if items.peek().is_some() {
+            self.make_mut().extend(items);
+        }
+    }
 }
 
 impl TabLayout {
@@ -103,7 +167,9 @@ impl TabLayout {
         } else {
             self.closed.retain(|tab| !ids.contains(tab.id.as_str()));
             let overflow = (self.closed.len() + count).saturating_sub(MAX_CLOSED);
-            self.closed.drain(..overflow);
+            if overflow != 0 {
+                self.closed.make_mut().drain(..overflow);
+            }
         }
         if let Some(preview) = preview {
             let index = retired.iter().position(|(id, _)| id == preview).unwrap();
@@ -111,21 +177,23 @@ impl TabLayout {
             retired.remove(index);
         }
         retired.drain(..count.saturating_sub(MAX_CLOSED));
-        self.closed.extend(retired.into_iter().map(|(id, index)| ClosedTab {
-            id,
-            pane: owner,
-            index,
-            pinned: false,
-        }));
+        self.closed
+            .extend(retired.into_iter().map(|(id, index)| ClosedTab {
+                id,
+                pane: owner,
+                index,
+                pinned: false,
+            }));
         self.settle(&before);
     }
 
     fn record_closed(&mut self, closed: ClosedTab) {
-        self.closed.retain(|tab| tab.id != closed.id);
-        if self.closed.len() == MAX_CLOSED {
-            self.closed.pop_front();
+        let history = self.closed.make_mut();
+        history.retain(|tab| tab.id != closed.id);
+        if history.len() == MAX_CLOSED {
+            history.pop_front();
         }
-        self.closed.push_back(closed);
+        history.push_back(closed);
     }
 
     /// The removal itself supplies the original position, pin and owned ID.
@@ -156,12 +224,16 @@ impl TabLayout {
         available: impl Fn(&str) -> bool,
         deferred: impl Fn(&str) -> bool,
     ) -> Option<ClosedTab> {
+        if self.closed.is_empty() {
+            return None;
+        }
         let mut waiting = Vec::new();
         let root = &self.root;
+        let history = self.closed.make_mut();
         let mut direct = 64;
         let mut indexed = None;
         let selected = loop {
-            let Some(tab) = self.closed.pop_back() else {
+            let Some(tab) = history.pop_back() else {
                 break None;
             };
             // The common top-of-stack reopen needs no index. For a deep
@@ -190,7 +262,7 @@ impl TabLayout {
                 waiting.push(tab);
             }
         };
-        self.closed.extend(waiting.into_iter().rev());
+        history.extend(waiting.into_iter().rev());
         selected
     }
 
@@ -213,6 +285,51 @@ impl TabLayout {
 #[cfg(test)]
 mod capacity_tests {
     use super::*;
+
+    #[test]
+    fn navigation_shares_reopen_history_until_a_real_mutation() {
+        let mut layout = TabLayout::default();
+        assert!(layout.closed.0.is_none());
+        assert!(layout.display_snapshot().closed.0.is_none());
+        layout.open("chat:/one", |_| false);
+        layout.open("chat:/two", |_| false);
+        for i in 0..MAX_CLOSED {
+            layout.closed.make_mut().push_back(ClosedTab {
+                id: format!("fixture:{i}"),
+                pane: PaneId(0),
+                index: i,
+                pinned: false,
+            });
+        }
+        let saved = layout.clone();
+        assert!(Arc::ptr_eq(
+            layout.closed.0.as_ref().unwrap(),
+            saved.closed.0.as_ref().unwrap()
+        ));
+        layout.activate(PaneId(0), "chat:/one");
+        assert!(Arc::ptr_eq(
+            layout.closed.0.as_ref().unwrap(),
+            saved.closed.0.as_ref().unwrap()
+        ));
+        layout.close("chat:/one");
+        assert!(!Arc::ptr_eq(
+            layout.closed.0.as_ref().unwrap(),
+            saved.closed.0.as_ref().unwrap()
+        ));
+        assert_eq!(layout.closed.len(), MAX_CLOSED);
+        assert_eq!(saved.closed_ids().next(), Some("fixture:0"));
+        assert_eq!(layout.closed_ids().next_back(), Some("chat:/one"));
+        let closed = layout.take_closed(|_| true).unwrap();
+        assert_eq!(closed.id, "chat:/one");
+        assert_eq!(saved.closed_ids().count(), MAX_CLOSED);
+        let wire = serde_json::to_value(&layout).unwrap();
+        assert!(wire.get("closed").is_none());
+        let restored: TabLayout = serde_json::from_value(wire).unwrap();
+        assert!(restored.closed.0.is_none());
+        let mut empty = ClosedHistory::default();
+        empty.make_mut();
+        assert_eq!(empty, ClosedHistory::default());
+    }
 
     #[test]
     fn empty_or_stale_closes_do_not_detach_a_shared_split_tree() {
@@ -281,7 +398,7 @@ mod bulk_close_tests {
         for (left, keep_pinned) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut layout = TabLayout::default();
             for n in 0..MAX_CLOSED {
-                layout.closed.push_back(ClosedTab {
+                layout.closed.make_mut().push_back(ClosedTab {
                     id: format!("fixture:{n}"),
                     pane: PaneId(0),
                     index: n,
@@ -346,7 +463,7 @@ mod reopen_depth_tests {
             .chain(["open-349".into(), "unavailable".into()])
             .enumerate()
         {
-            layout.closed.push_back(ClosedTab {
+            layout.closed.make_mut().push_back(ClosedTab {
                 id: name,
                 pane: PaneId(0),
                 index: n,

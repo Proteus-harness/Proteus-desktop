@@ -13,6 +13,7 @@ use super::kit::{ButtonLabel as _, Hint as _};
 use super::{fade, prefs, selection};
 
 pub(super) const VISIBLE: usize = 8;
+const MIN_NARROW_OPTIONS: usize = 128;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Choice<T, S = SharedString> {
@@ -74,6 +75,7 @@ pub(super) struct Picker<T: Clone + PartialEq + 'static> {
     list_focus: FocusHandle,
     options: Vec<Choice<T>>,
     matches: Vec<MatchedChoice>,
+    matched_query: Option<String>,
     cursor: usize,
     empty: SharedString,
     placeholder: SharedString,
@@ -108,6 +110,7 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
             list_focus: cx.focus_handle(),
             options,
             matches: Vec::new(),
+            matched_query: None,
             cursor: 0,
             empty,
             placeholder,
@@ -189,6 +192,7 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
             .map(|item| old.swap_remove(item.option).value);
         drop(old);
         self.options = build();
+        self.matched_query = None;
         self.filter(cursor, cx);
     }
 
@@ -293,9 +297,18 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
 
     fn filter(&mut self, keep: Option<T>, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        // Only `keep` survives a rematch. Release old indices before building new ones.
-        self.matches = Vec::new();
-        self.matches = matching(&self.options, &query);
+        if self.options.len() < MIN_NARROW_OPTIONS {
+            // Short menus keep the ordinary contiguous scan.
+            self.matches = Vec::new();
+            self.matches = matching(&self.options, &query);
+        } else {
+            rematch(
+                &self.options,
+                &query,
+                self.matched_query.as_deref(),
+                &mut self.matches,
+            );
+        }
         self.cursor = keep
             .as_ref()
             .and_then(|value| {
@@ -314,6 +327,10 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
                     .flatten()
             })
             .unwrap_or(0);
+        // A pasted megabyte is still a valid search, but need not become
+        // a second retained search buffer merely to accelerate later typing.
+        self.matched_query =
+            (self.options.len() >= MIN_NARROW_OPTIONS && query.len() <= 256).then_some(query);
         self.reveal_cursor();
         cx.notify();
     }
@@ -384,7 +401,43 @@ fn clicked_match<T: PartialEq>(
     }
 }
 
+fn rematch<T>(
+    options: &[Choice<T>],
+    query: &str,
+    previous_query: Option<&str>,
+    matches: &mut Vec<MatchedChoice>,
+) {
+    if previous_query == Some(query) {
+        return;
+    }
+    // Query is already lowercased and trimmed. A literal extension can only
+    // add terms or lengthen the final term; every new match matched before.
+    // Recalculate section headings from the surviving original option order.
+    // For broad results, release the old index and keep the contiguous scan.
+    if previous_query.is_some_and(|previous| query.starts_with(previous))
+        && matches.len() <= options.len() / 2
+    {
+        let previous = std::mem::take(matches);
+        *matches = matching_choices(
+            query,
+            previous
+                .into_iter()
+                .map(|item| (item.option, &options[item.option])),
+        );
+    } else {
+        *matches = Vec::new();
+        *matches = matching(options, query);
+    }
+}
+
 fn matching<T>(options: &[Choice<T>], query: &str) -> Vec<MatchedChoice> {
+    matching_choices(query, options.iter().enumerate())
+}
+
+fn matching_choices<'a, T: 'a>(
+    query: &str,
+    choices: impl Iterator<Item = (usize, &'a Choice<T>)>,
+) -> Vec<MatchedChoice> {
     let terms: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
     let mut row = 0;
@@ -395,7 +448,7 @@ fn matching<T>(options: &[Choice<T>], query: &str) -> Vec<MatchedChoice> {
     // Consecutive model choices often share a provider name. Only normalize
     // it when a query term is missing from the choice's own label.
     let mut folded_group: Option<(&str, String)> = None;
-    for (index, option) in options.iter().enumerate() {
+    for (index, option) in choices {
         let group = option
             .group
             .as_ref()
@@ -857,6 +910,57 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn narrowing_search_recomputes_headings_and_replacement_discards_prior_indices() {
+        let labels = [
+            (Some("  ΟΣ  "), "Астра"),
+            (Some("OpenAI"), "Unrelated"),
+            (Some("  ΟΣ  "), "Астра local"),
+            (Some("   "), "ος астра"),
+            (Some("  ΟΣ  "), "Астра remote"),
+            (Some("  ΟΣ  "), "Rejected"),
+            (Some("OpenAI"), "Sol"),
+            (None, "ΟΣA"),
+            (None, "İ"),
+            (None, "branch"),
+            (None, "beta"),
+            (None, "gamma"),
+        ];
+        let mut options = labels.map(|(group, label)| Choice {
+            label: label.into(),
+            value: label,
+            selected: label.ends_with("remote"),
+            group: group.map(Into::into),
+        });
+        let mut previous = None;
+        let mut actual = Vec::new();
+        for raw in [
+            "",
+            "Ο",
+            "ΟΣ",
+            "ΟΣ ",
+            "ΟΣ А",
+            "ΟΣ Астр",
+            "ΟΣ Астра remote",
+            "ΟΣ Астра r",
+            "ΟΣ Астра",
+            "ΟΣA",
+            "İ",
+            "",
+            "branch",
+            "branchx",
+            "branchxy",
+        ] {
+            let query = raw.trim().to_lowercase();
+            rematch(&options, &query, previous.as_deref(), &mut actual);
+            assert_eq!(actual, matching(&options, &query), "{raw:?}");
+            previous = Some(query);
+        }
+        options.reverse();
+        rematch(&options, "branch", None, &mut actual);
+        assert_eq!(actual, matching(&options, "branch"));
+    }
+
+    #[::core::prelude::v1::test]
     fn virtual_ranges_keep_the_choice_index_at_group_boundaries() {
         let matches = [
             MatchedChoice { option: 0, row: 1 },
@@ -889,6 +993,69 @@ mod tests {
         assert_eq!(clicked_match(&options, &all, 1, &"removed"), None);
         let filtered = matching(&options, "other");
         assert_eq!(clicked_match(&options, &filtered, 0, &"retained"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn replaced_picker_options_refilter_even_when_the_query_did_not_change() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(gpui_kit::init);
+        let cx = app.add_empty_window();
+        cx.update(|window, cx| {
+            let choices = |labels: &[&str]| {
+                labels
+                    .iter()
+                    .enumerate()
+                    .map(|(value, label)| Choice {
+                        label: (*label).into(),
+                        value,
+                        selected: false,
+                        group: None,
+                    })
+                    .chain((labels.len()..MIN_NARROW_OPTIONS).map(|value| Choice {
+                        label: format!("unrelated-{value}").into(),
+                        value,
+                        selected: false,
+                        group: None,
+                    }))
+                    .collect::<Vec<_>>()
+            };
+            let picker = cx.new(|cx| {
+                Picker::new(
+                    choices(&["old", "other", "feature", "last"]),
+                    "".into(),
+                    "".into(),
+                    window,
+                    cx,
+                    |_, _, _| {},
+                )
+            });
+            picker.update(cx, |picker, cx| {
+                picker
+                    .search
+                    .update(cx, |input, cx| input.set_value("feature", window, cx));
+                picker.filter(None, cx);
+                assert_eq!(picker.current().unwrap().label.as_ref(), "feature");
+                let next = choices(&["feature-new", "old", "other", "last"]);
+                picker.set_borrowed_options(
+                    next.iter().map(Choice::borrowed),
+                    "".into(),
+                    "".into(),
+                    window,
+                    cx,
+                );
+                assert_eq!(picker.matches.len(), 1);
+                assert_eq!(picker.current().unwrap().label.as_ref(), "feature-new");
+                picker.set_options(
+                    choices(&["x", "feature-new", "feature-two", "y"]),
+                    "".into(),
+                    "".into(),
+                    window,
+                    cx,
+                );
+                assert_eq!(picker.matches.len(), 2);
+                assert_eq!(picker.current().unwrap().label.as_ref(), "feature-new");
+            });
+        });
     }
 
     #[::core::prelude::v1::test]

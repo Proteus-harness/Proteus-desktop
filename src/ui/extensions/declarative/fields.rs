@@ -673,7 +673,7 @@ impl DeclarativeView {
                         None => current == text.as_str(),
                     };
                     if !unchanged {
-                        editor.set_value(text.clone(), window, cx);
+                        editor.set_value(text.as_str().to_owned(), window, cx);
                     }
                 });
             }

@@ -236,7 +236,7 @@ pub(super) fn card(
                         .background_executor()
                         .spawn(async move {
                             archived_while_owned(&owner, row, end, &revision, |at, limit| {
-                                api.history_page_with_limit(&session, at, limit).ok()
+                                api.history_preview_page(&session, at, limit).ok()
                             })
                         })
                         .await;
@@ -519,4 +519,76 @@ fn short_archived_preview_accepts_the_requested_suffix_of_a_legacy_page() {
         .is_none()
     );
     assert_eq!(reads, [(91, 1)], "no identical one-row fallback");
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn archived_turn_preview_is_independent_of_large_tool_results() {
+    use proteus_contracts::app_protocol::{AppTranscriptMessage, AppTranscriptTool};
+
+    // Same named projection as Core provides. The two endpoint pages differ
+    // only by large tools' optional result field, never by display rows.
+    let fixture = |at: &AppTranscriptCursor, n: usize, omit: bool| {
+        let start = at.before - n;
+        Some(AppTranscriptPage {
+            revision: at.revision.clone(),
+            start,
+            total: 150,
+            base: None,
+            messages: (start..at.before)
+                .map(|i| {
+                    let role = match i {
+                        0 | 149 => "user",
+                        148 => "assistant",
+                        _ => "system",
+                    };
+                    let text = match i {
+                        0 => "Prompt",
+                        148 => "Final answer",
+                        149 => "Next turn",
+                        _ => "Tool row",
+                    };
+                    let large = i % 2 == 0;
+                    let tool = (role == "system").then(|| AppTranscriptTool {
+                        parent_call_id: None,
+                        terminal: None,
+                        call_id: format!("tool-{i}"),
+                        name: "read_file".into(),
+                        args: serde_json::Value::Null,
+                        effective_args: None,
+                        status: "done".into(),
+                        result: (!omit || !large)
+                            .then(|| "x".repeat(if large { 65537 } else { 65536 })),
+                        metadata: serde_json::Value::Null,
+                    });
+                    AppTranscriptMessage {
+                        message_id: Some(uuid::Uuid::from_u128((i + 1) as u128)),
+                        role: role.into(),
+                        text: text.into(),
+                        images: vec![],
+                        streaming: false,
+                        timestamp_ms: None,
+                        phase: None,
+                        tool,
+                        subagent: None,
+                        turn_metrics: None,
+                    }
+                })
+                .collect(),
+        })
+    };
+    let read = |omit| {
+        let mut requests = Vec::new();
+        let preview = archived(0, 149, "saved", |at, n| {
+            requests.push((at.before, n));
+            fixture(at, n, omit)
+        })
+        .unwrap();
+        ((preview.id, preview.prompt, preview.reply), requests)
+    };
+    let old = read(false);
+    assert_eq!(read(true), old);
+    assert_eq!(old.0.1, "Prompt");
+    assert_eq!(old.0.2.as_deref(), Some("Final answer"));
+    assert_eq!(old.1, [(50, 50), (149, 50)]);
 }

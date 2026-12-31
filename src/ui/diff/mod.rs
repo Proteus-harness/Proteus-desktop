@@ -7,6 +7,7 @@
 
 mod file;
 mod lines;
+mod prefix;
 mod row;
 mod syntax;
 mod widths;
@@ -445,10 +446,25 @@ impl DiffView {
             _ => None,
         };
         let input = shared.as_ref().map_or(input, PatchInput::Document);
+        let prefix = match (&self.patch, input) {
+            (PatchSource::Document(previous), PatchInput::Document(next)) => {
+                prefix::reuse(previous, next, &self.files, &self.info, info)
+            }
+            _ => None,
+        };
         // Drop any unrelated Copy All buffer before building the new rows.
         self.patch = PatchSource::Embedded(String::new());
         self.info = info.to_vec();
-        let mut files = input.files(info);
+        let mut files = if let Some(mut prefix) = prefix {
+            prefix.files.extend(
+                diff::parse(&input.text()[prefix.bytes..], &prefix.info)
+                    .into_iter()
+                    .map(Arc::new),
+            );
+            prefix.files
+        } else {
+            input.files(info)
+        };
         // Unchanged file order needs only the final resize. Only a splice
         // can move the anchor to a different index.
         if let Some(list) = &self.list

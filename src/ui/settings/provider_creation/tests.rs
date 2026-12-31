@@ -101,10 +101,7 @@ fn registration_ack_preserves_external_connections_and_newer_invalid_editor() {
             view.catalogs.operation = Some(Operation::Global);
 
             view.update_draft(cx, |draft| {
-                draft
-                    .config
-                    .get_mut("model")
-                    .unwrap()
+                std::sync::Arc::make_mut(draft.config.get_mut("model").unwrap())
                     .get_mut("original")
                     .unwrap()["local"] = json!(2);
                 draft.set_tool("late-tool", true);

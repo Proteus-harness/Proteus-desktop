@@ -690,15 +690,29 @@ impl ContentView {
         }
     }
 
-    pub(super) fn set_child_source(
-        &mut self,
+    /// A matching child observes the same routing snapshot without a write
+    /// lease when its accepted source is unchanged. Even a no-op entity
+    /// update can invalidate a retained presentation during parent layout.
+    pub(super) fn reuse_child(
+        entity: &Entity<Self>,
         language: &str,
         source: &str,
-        context: &Arc<serde_json::Value>,
-        cx: &mut Context<Self>,
-    ) {
-        let next = updated_content(&self.content, language, source, context, Arc::clone);
-        self.update_payload(next, cx);
+        renderer: Option<&str>,
+        parent: Option<&crate::ui::layout_readiness::Token>,
+        routes: &Routes,
+        placement: Placement,
+        cx: &mut App,
+    ) -> bool {
+        let view = entity.read_observed(cx);
+        if !view.matches_renderer(language, renderer) {
+            return false;
+        }
+        view.set_layout_parent(parent);
+        let context = routes.context(placement, Some(view), cx);
+        if let Some(next) = updated_content(&view.content, language, source, context, Arc::clone) {
+            entity.update(cx, |view, cx| view.update_payload(Some(next), cx));
+        }
+        true
     }
 
     fn update_payload(&mut self, content: Option<Arc<Content>>, cx: &mut Context<Self>) -> bool {

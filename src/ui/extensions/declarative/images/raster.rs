@@ -151,6 +151,8 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::SourceKey;
+    use crate::declarative::widget::SvgSource;
     use crate::ui::render_image::visible;
     use gpui_kit::base::ElementExt as _;
     use std::cell::Cell;
@@ -165,8 +167,9 @@ mod tests {
         // The raster is portrait, but the extension authored a landscape box.
         // A source-height aspect must not grow its canvas behind that box's clip.
         let source = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 720"><rect width="640" height="12" fill="#ff0000"/><rect y="708" width="640" height="12" fill="#00ff00"/></svg>"##;
+        let source = SvgSource::from(source);
         let node = crate::declarative::widget::Node::Svg {
-            source: source.into(),
+            source: source.clone(),
             width: 640.,
             height: 360.,
             baseline: None,
@@ -184,7 +187,7 @@ mod tests {
                 let actual_flow = flow_bounds.clone();
                 let actual_sibling = sibling_bounds.clone();
                 let element = images
-                    .get(source, 640., 360.)
+                    .get(&source, 640., 360.)
                     .unwrap()
                     .element_in_box("explicit-box-svg", view, size(640., 360.))
                     .w(px(640.))
@@ -266,8 +269,9 @@ mod tests {
         let view = window.update(|window, _| window.root::<Empty>().flatten().unwrap().entity_id());
         let renderer = SvgRenderer::new(Arc::new(()));
         let source = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 280"><rect width="1280" height="280" fill="red"/></svg>"#;
+        let source = SvgSource::from(source);
         let node = crate::declarative::widget::Node::Svg {
-            source: source.into(),
+            source: source.clone(),
             width: 1280.,
             height: 280.,
             baseline: None,
@@ -307,7 +311,7 @@ mod tests {
             images.sync_raster_owners(&node, dpi);
             let old = renderer
                 .render_parsed(
-                    &images.parsed.get(source).unwrap().svg,
+                    &images.parsed.get(&SourceKey(source.clone())).unwrap().svg,
                     SvgSize::ExactSize(size(
                         DevicePixels((1280. * dpi) as i32),
                         DevicePixels((280. * dpi) as i32),
@@ -329,7 +333,7 @@ mod tests {
                     window,
                     width,
                     images
-                        .get(source, 1280., 280.)
+                        .get(&source, 1280., 280.)
                         .unwrap()
                         .element("layout-svg", view)
                         .w(px(1280.))
@@ -357,7 +361,7 @@ mod tests {
                     window,
                     width,
                     images
-                        .get(source, 1280., 280.)
+                        .get(&source, 1280., 280.)
                         .unwrap()
                         .element("auto-height-svg", view)
                         .w(px(width))

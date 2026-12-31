@@ -22,6 +22,7 @@ impl EventListener for Listener {
 pub(super) struct Engine {
     term: Term<Listener>,
     parser: Processor,
+    frames: crate::alacritty_screen::Frames,
 }
 fn history_limit(columns: usize) -> usize {
     let line_bytes = columns
@@ -44,6 +45,7 @@ impl Engine {
                 Listener(signals),
             ),
             parser: Processor::new(),
+            frames: Default::default(),
         }
     }
     pub(super) fn feed(&mut self, bytes: &[u8]) {
@@ -69,8 +71,8 @@ impl Engine {
         self.term
             .scroll_display(lines.map_or(Scroll::Bottom, Scroll::Delta));
     }
-    pub(super) fn snapshot(&self, base: Base) -> Screen {
-        crate::alacritty_screen::snapshot(&self.term, base)
+    pub(super) fn snapshot(&mut self, base: Base) -> Screen {
+        self.frames.snapshot(&mut self.term, base)
     }
 }
 

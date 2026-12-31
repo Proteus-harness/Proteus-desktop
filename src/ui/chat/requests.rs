@@ -1,7 +1,7 @@
 use crate::ui::kit::ButtonLabel as _;
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -24,6 +24,7 @@ use crate::ui::prefs;
 
 const PREVIEW_LINES: usize = 24;
 const PREVIEW_CHARS: usize = 6_000;
+const DIFF_BYTES: usize = 64 * 1024;
 const JUSTIFICATION: &str = "justification";
 
 impl Chat {
@@ -40,11 +41,12 @@ impl Chat {
             return None;
         };
         let pending = self.session.pending.as_ref()?;
-        let request = pending
+        let index = pending
             .approvals
             .iter()
-            .find(|item| &item.approval_id == id)?;
-        let preview = preview_visible.then(|| render_approval_preview(request, window, cx));
+            .position(|item| &item.approval_id == id)?;
+        let request = &pending.approvals[index];
+        let preview = preview_visible.then(|| render_approval_preview(pending, index, window, cx));
         if self.approvals_in_flight.contains(id) || !self.session.connected {
             let actions = if self.approvals_in_flight.contains(id) {
                 sending("Передаю решение…", cx)
@@ -526,11 +528,78 @@ fn render_approval_actions(
         .into_any_element()
 }
 
+/// The full action and the displayed prefix already belong to the painted
+/// frame. Retain those exact strings between consecutive visible frames, not
+/// the whole pending-request snapshot. A replaced snapshot may reuse an ID.
+struct LargeApprovalBody {
+    pending: Weak<AppPendingRequests>,
+    index: usize,
+    full: SharedString,
+    preview: SharedString,
+}
+
+impl LargeApprovalBody {
+    fn new(pending: &Arc<AppPendingRequests>, index: usize, text: &str) -> Self {
+        let preview = format::clip_block(text, PREVIEW_LINES, PREVIEW_CHARS).into();
+        let full = text.into();
+        Self {
+            pending: Arc::downgrade(pending),
+            index,
+            full,
+            preview,
+        }
+    }
+
+    fn matches(&self, pending: &Arc<AppPendingRequests>, index: usize) -> bool {
+        self.index == index
+            && self
+                .pending
+                .upgrade()
+                .is_some_and(|old| Arc::ptr_eq(&old, pending))
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct ApprovalSmokeProbe {
+    cache: std::cell::RefCell<Option<WeakEntity<LargeApprovalBody>>>,
+    editor: std::cell::RefCell<Option<WeakEntity<gpui_kit::component::input::EditorState>>>,
+}
+#[cfg(test)]
+impl Global for ApprovalSmokeProbe {}
+
+fn cached_large_body(
+    pending: &Arc<AppPendingRequests>,
+    index: usize,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<LargeApprovalBody> {
+    let id = &pending.approvals[index].approval_id;
+    let state = window.use_keyed_state(
+        SharedString::from(format!("approval-large-body-{id}")),
+        cx,
+        |_, _| LargeApprovalBody::new(pending, index, text),
+    );
+    if !state.read(cx).matches(pending, index) {
+        state.update(cx, |state, _| {
+            *state = LargeApprovalBody::new(pending, index, text)
+        });
+    }
+    #[cfg(test)]
+    if let Some(probe) = cx.try_global::<ApprovalSmokeProbe>() {
+        *probe.cache.borrow_mut() = Some(state.downgrade());
+    }
+    state
+}
+
 fn render_approval_preview(
-    request: &AppApprovalRequest,
+    pending: &Arc<AppPendingRequests>,
+    index: usize,
     window: &mut Window,
     cx: &mut Context<Chat>,
 ) -> AnyElement {
+    let request = &pending.approvals[index];
     let theme = cx.theme().clone();
     let directory = command_directory(request);
     let summary = request
@@ -549,31 +618,45 @@ fn render_approval_preview(
         })
         .filter(|summary| !summary.trim().is_empty());
     let full_body = approval_body(request);
-    let truncated = full_body
-        .as_ref()
-        .is_some_and(|body| body.len() > PREVIEW_CHARS || body.lines().count() > PREVIEW_LINES);
-
     let id = request.approval_id.clone();
-    let patch = full_body.as_deref().filter(|patch| {
-        (request.call.name == tool_display::APPLY_PATCH
-            || request
-                .preview
-                .as_ref()
-                .is_some_and(|preview| preview.kind == "patch"))
-            && patch.len() <= 64 * 1024
-    });
-    let diff = patch.and_then(|patch| {
-        let diff = window.use_keyed_state(
-            SharedString::from(format!("approval-diff-{id}")),
-            cx,
-            |_, cx| crate::ui::diff::DiffView::new(Arc::new(patch.to_owned()), Vec::new(), cx),
-        );
-        diff.read(cx).has_files().then_some(diff)
-    });
-    let body = full_body
-        .as_deref()
-        .filter(|_| diff.is_none())
-        .map(|body| format::clip_block(body, PREVIEW_LINES, PREVIEW_CHARS));
+    let (body, full_body, diff) = if let Some(Cow::Borrowed(text)) = full_body.as_ref()
+        && text.len() > DIFF_BYTES
+    {
+        // Large borrowed bodies cannot enter the diff presentation. Both the
+        // clipped prefix and the full-action click use the same generation.
+        let state = cached_large_body(pending, index, text, window, cx);
+        let state = state.read(cx);
+        (Some(state.preview.clone()), Some(state.full.clone()), None)
+    } else {
+        let truncated = full_body
+            .as_ref()
+            .is_some_and(|body| body.len() > PREVIEW_CHARS || body.lines().count() > PREVIEW_LINES);
+        let patch = full_body.as_deref().filter(|patch| {
+            (request.call.name == tool_display::APPLY_PATCH
+                || request
+                    .preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.kind == "patch"))
+                && patch.len() <= DIFF_BYTES
+        });
+        let diff = patch.and_then(|patch| {
+            let diff = window.use_keyed_state(
+                SharedString::from(format!("approval-diff-{id}")),
+                cx,
+                |_, cx| crate::ui::diff::DiffView::new(Arc::new(patch.to_owned()), Vec::new(), cx),
+            );
+            diff.read(cx).has_files().then_some(diff)
+        });
+        let body = full_body
+            .as_deref()
+            .filter(|_| diff.is_none())
+            .map(|body| SharedString::from(format::clip_block(body, PREVIEW_LINES, PREVIEW_CHARS)));
+        let full_body = full_body.filter(|_| truncated).map(|body| match body {
+            Cow::Borrowed(text) => SharedString::from(text),
+            Cow::Owned(text) => SharedString::from(text),
+        });
+        (body, full_body, diff)
+    };
     panel_card(cx)
         .pb_0()
         .gap_2()
@@ -629,12 +712,11 @@ fn render_approval_preview(
                 .text_color(theme.muted_foreground)
                 .child(body)
         }))
-        .children(full_body.filter(|_| truncated).map(|body| {
-            let body: SharedString = match body {
-                Cow::Borrowed(text) => text.into(),
-                Cow::Owned(text) => text.into(),
-            };
-            kit::button(SharedString::from(format!("approval-full-{id}")))
+        .children(full_body.map(|body| {
+            let button = kit::button(SharedString::from(format!("approval-full-{id}")));
+            #[cfg(test)]
+            let button = button.debug_selector(|| format!("approval-full-smoke-{id}"));
+            button
                 .small()
                 .faded_label("Показать действие полностью…")
                 .on_click(move |_, window, cx| {
@@ -646,6 +728,10 @@ fn render_approval_preview(
                         editor.set_readonly(true, cx);
                         editor
                     });
+                    #[cfg(test)]
+                    if let Some(probe) = cx.try_global::<ApprovalSmokeProbe>() {
+                        *probe.editor.borrow_mut() = Some(editor.downgrade());
+                    }
                     let copy = body.clone();
                     window.open_dialog(cx, move |dialog, _, cx| {
                         let copy = copy.clone();
@@ -745,5 +831,340 @@ mod approval_scope_tests {
             request("c", "/other"),
         ];
         assert_eq!(grouped_approval_ids(&first, &others), ["a", "b"]);
+    }
+}
+
+#[cfg(test)]
+mod large_approval_body_tests {
+    use super::*;
+    use proteus_contracts::domain::ToolCall;
+
+    fn pending(text: &str) -> Arc<AppPendingRequests> {
+        let mut pending = AppPendingRequests::new(uuid::Uuid::from_u128(1), "fixture".into());
+        pending.approvals.push(AppApprovalRequest::new(
+            "same-id".into(),
+            ToolCall::new("call", "shell", serde_json::json!({"command": text})),
+            "/fixture".into(),
+            String::new(),
+            None,
+        ));
+        pending.into()
+    }
+
+    struct Fixture {
+        pending: Arc<AppPendingRequests>,
+        shown: bool,
+        observed: std::rc::Rc<std::cell::RefCell<Option<WeakEntity<LargeApprovalBody>>>>,
+    }
+
+    impl Render for Fixture {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            if self.shown {
+                let Cow::Borrowed(text) = approval_body(&self.pending.approvals[0]).unwrap() else {
+                    panic!("the actual shell approval should borrow its payload");
+                };
+                let state = cached_large_body(&self.pending, 0, text, window, cx);
+                *self.observed.borrow_mut() = Some(state.downgrade());
+                div().child(state.read(cx).preview.clone())
+            } else {
+                div()
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn exact_large_action_survives_a_repaint_and_is_released_after_fold() {
+        let old_text = "old\r\nя🦀\n".repeat(15_000);
+        let new_text = "new\n界\r\n".repeat(15_000);
+        let old_pending = pending(&old_text);
+        let next_pending = pending(&new_text);
+        let old_source = Arc::downgrade(&old_pending);
+        let observed = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut app = ::gpui::TestAppContext::single();
+        let window = app.add_empty_window();
+        let fixture = window.update(|window, cx| {
+            window.replace_root(cx, |_, _| Fixture {
+                pending: old_pending,
+                shown: true,
+                observed: observed.clone(),
+            })
+        });
+        let draw = |window: &mut ::gpui::VisualTestContext| {
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.run_until_parked();
+        };
+        draw(window);
+        let state = observed.borrow().as_ref().unwrap().clone();
+        let old_full = window.update(|_, cx| {
+            let state = state.upgrade().unwrap();
+            let value = state.read(cx);
+            assert_eq!(value.full.as_str(), old_text);
+            assert_eq!(
+                value.preview.as_str(),
+                format::clip_block(&old_text, PREVIEW_LINES, PREVIEW_CHARS)
+            );
+            value.full.clone()
+        });
+        window.update(|_, cx| fixture.update(cx, |_, cx| cx.notify()));
+        draw(window);
+        let same = observed.borrow().as_ref().unwrap().clone();
+        window.update(|_, cx| {
+            assert_eq!(
+                same.upgrade().unwrap().entity_id(),
+                state.upgrade().unwrap().entity_id()
+            );
+            assert_eq!(
+                same.upgrade().unwrap().read(cx).full.as_str().as_ptr(),
+                old_full.as_str().as_ptr()
+            );
+        });
+
+        window.update(|_, cx| {
+            fixture.update(cx, |fixture, cx| {
+                fixture.pending = next_pending;
+                cx.notify();
+            })
+        });
+        draw(window);
+        assert!(
+            old_source.upgrade().is_none(),
+            "the cache must not own the pending snapshot"
+        );
+        let state = observed.borrow().as_ref().unwrap().clone();
+        window.update(|_, cx| {
+            let state = state.upgrade().unwrap();
+            let value = state.read(cx);
+            assert_eq!(value.full.as_str(), new_text);
+            assert_eq!(
+                value.preview.as_str(),
+                format::clip_block(&new_text, PREVIEW_LINES, PREVIEW_CHARS)
+            );
+            assert_eq!(
+                old_full.as_str(),
+                old_text,
+                "a painted callback owns exact old action"
+            );
+        });
+        window.update(|_, cx| {
+            fixture.update(cx, |fixture, cx| {
+                fixture.shown = false;
+                cx.notify();
+            })
+        });
+        draw(window);
+        draw(window);
+        assert!(
+            state.upgrade().is_none(),
+            "folded presentation must release its cache"
+        );
+    }
+}
+
+#[cfg(test)]
+mod actual_approval_smoke_tests {
+    use super::*;
+    use crate::connection::PumpItem;
+    use crate::ui::chat::Session;
+    use proteus_contracts::app_protocol::{AppServerEvent, AppSessionSnapshot};
+    use proteus_contracts::domain::ToolCall;
+    use std::rc::Rc;
+
+    fn snapshot(seq: u64, text: Option<&str>) -> AppPendingRequests {
+        let mut pending = AppPendingRequests::new(uuid::Uuid::from_u128(1), "smoke".into());
+        pending.seq = seq;
+        if let Some(text) = text {
+            pending.approvals.push(AppApprovalRequest::new(
+                "same-id".into(),
+                ToolCall::new("call", "apply_patch", serde_json::json!({"patch": text})),
+                "/synthetic".into(),
+                String::new(),
+                None,
+            ));
+            pending.approvals.push(AppApprovalRequest::new(
+                "unrelated".into(),
+                ToolCall::new(
+                    "other",
+                    "shell",
+                    serde_json::json!({"command": "z".repeat(90_000)}),
+                ),
+                "/synthetic".into(),
+                String::new(),
+                None,
+            ));
+        }
+        pending
+    }
+
+    fn draw(visual: &mut ::gpui::VisualTestContext) {
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+    }
+
+    fn click(visual: &mut ::gpui::VisualTestContext, selector: &'static str) {
+        let bounds = visual.debug_bounds(selector).expect(selector);
+        visual.simulate_click(bounds.center(), Default::default());
+        draw(visual);
+    }
+
+    fn publish(
+        visual: &mut ::gpui::VisualTestContext,
+        chat: &Entity<Chat>,
+        pending: AppPendingRequests,
+    ) -> bool {
+        chat.update(visual, |chat, cx| {
+            let accepted = chat.apply(
+                PumpItem::Event(Box::new(AppServerEvent::PendingRequestsUpdated {
+                    snapshot: Box::new(pending),
+                })),
+                cx,
+            );
+            if accepted {
+                cx.notify();
+            }
+            accepted
+        })
+    }
+
+    fn expect_editor(visual: &mut ::gpui::VisualTestContext, text: &str) {
+        visual.update(|_, cx| {
+            let editor = cx
+                .global::<ApprovalSmokeProbe>()
+                .editor
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .upgrade()
+                .unwrap();
+            let editor = editor.read(cx);
+            assert!(editor.presentation().is_readonly());
+            assert_eq!(editor.value().as_str(), text);
+        });
+    }
+
+    fn expect_copy(visual: &mut ::gpui::VisualTestContext, text: &str) {
+        visual.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("synthetic sentinel".into()))
+        });
+        click(visual, "approval-copy-full-smoke");
+        assert_eq!(
+            visual.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+            text
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn actual_full_action_dialog_and_copy_follow_painted_generation_then_fold_releases_cache() {
+        let old_text = format!(
+            "*** Begin Patch\r\n*** Add File: old.txt\r\n{}*** End Patch\r\n",
+            "+старое 🦀\r\n".repeat(9000)
+        );
+        let new_text = format!(
+            "*** Begin Patch\n*** Add File: new.txt\n{}*** End Patch\n",
+            "+новое 界\n".repeat(9000)
+        );
+        assert!(old_text.len() > DIFF_BYTES && new_text.len() > DIFF_BYTES);
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+            cx.set_reduce_motion(true);
+            cx.set_global(ApprovalSmokeProbe::default());
+        });
+        let visual = app.add_empty_window();
+        visual.simulate_resize(size(px(1200.), px(1000.)));
+        let chat = visual.update(|window, cx| {
+            window.activate_window();
+            let mut session = Session::new("/synthetic/approval-smoke".into());
+            session.stream_connected();
+            let baseline = AppServerEvent::SessionSnapshot {
+                snapshot: Box::new(AppSessionSnapshot {
+                    session_id: uuid::Uuid::from_u128(1),
+                    stream_id: "smoke".into(),
+                    seq: 1,
+                    root_thread_id: None,
+                    transcript: Vec::new(),
+                    history: None,
+                    execution: Default::default(),
+                }),
+            };
+            assert!(session.cursor.accept(&baseline));
+            let chat = cx.new(|cx| {
+                Chat::base(
+                    None,
+                    WeakEntity::new_invalid(),
+                    session,
+                    Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                )
+            });
+            window.replace_root(cx, |window, cx| Root::new(chat.clone(), window, cx));
+            chat
+        });
+
+        assert!(publish(visual, &chat, snapshot(1, Some(&old_text))));
+        draw(visual);
+        let old_source =
+            visual.update(|_, cx| Arc::downgrade(chat.read(cx).session.pending.as_ref().unwrap()));
+        click(visual, "approval-full-smoke-same-id");
+        expect_editor(visual, &old_text);
+        expect_copy(visual, &old_text);
+
+        // A visible old modal owns exactly the action the user opened, even
+        // as the same ID receives a fresh pending generation underneath.
+        assert!(publish(visual, &chat, snapshot(2, Some(&new_text))));
+        assert!(!publish(
+            visual,
+            &chat,
+            snapshot(1, Some("rejected stale payload"))
+        ));
+        draw(visual);
+        assert!(old_source.upgrade().is_none());
+        expect_editor(visual, &old_text);
+        expect_copy(visual, &old_text);
+        visual.update(|window, cx| window.close_dialog(cx));
+        draw(visual);
+
+        click(visual, "approval-full-smoke-same-id");
+        expect_editor(visual, &new_text);
+        expect_copy(visual, &new_text);
+        visual.update(|window, cx| window.close_dialog(cx));
+        draw(visual);
+
+        let cache = visual.update(|_, cx| {
+            cx.global::<ApprovalSmokeProbe>()
+                .cache
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .clone()
+        });
+        assert!(cache.upgrade().is_some());
+        click(visual, "approval-trigger-smoke-same-id");
+        draw(visual);
+        assert!(visual.debug_bounds("approval-full-smoke-same-id").is_none());
+        assert!(
+            cache.upgrade().is_none(),
+            "settled actual fold must release the cache"
+        );
+
+        click(visual, "approval-trigger-smoke-same-id");
+        let mounted = visual.update(|_, cx| {
+            cx.global::<ApprovalSmokeProbe>()
+                .cache
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .clone()
+        });
+        assert!(mounted.upgrade().is_some());
+        assert!(publish(visual, &chat, snapshot(3, None)));
+        draw(visual);
+        draw(visual);
+        assert!(visual.debug_bounds("approval-full-smoke-same-id").is_none());
+        assert!(
+            mounted.upgrade().is_none(),
+            "removed request must release the cache"
+        );
     }
 }

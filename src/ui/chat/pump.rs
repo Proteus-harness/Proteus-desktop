@@ -595,13 +595,13 @@ impl Chat {
                     .map(|(row, entry)| (entry.key, row)),
             );
             if !self.replies.is_empty()
-                || !self.tool_diffs.is_empty()
+                || !self.tool_diffs.get_mut().is_empty()
                 || !self.expanded.is_empty()
                 || !self.full_blocks.is_empty()
                 || !self.open_chains.is_empty()
             {
                 self.replies.reconcile(entries, &self.row_positions, cx);
-                self.tool_diffs.retain(|key, diff| {
+                self.tool_diffs.get_mut().retain(|key, diff| {
                     self.row_positions
                         .get(key)
                         .is_some_and(|&row| diff.relevant_to(&entries[row]))
@@ -635,7 +635,7 @@ impl Chat {
                     }
                 },
             );
-            if self.sent_images.retain(entries) {
+            if self.sent_images.retain(entries, &self.row_positions) {
                 // Another visible row may be waiting for the released slot.
                 cx.defer(|cx| cx.refresh_windows());
             }
@@ -647,10 +647,11 @@ impl Chat {
                 self.replies.sync_entry(entry, cx);
                 if self
                     .tool_diffs
+                    .get_mut()
                     .get(&entry.key)
                     .is_some_and(|diff| !diff.relevant_to(entry))
                 {
-                    self.tool_diffs.remove(&entry.key);
+                    self.tool_diffs.get_mut().remove(&entry.key);
                 }
             }
             if let Some(key) = layout.fresh_key {

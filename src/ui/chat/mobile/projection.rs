@@ -520,8 +520,16 @@ pub(super) fn archived(
     {
         return Err(Error::Stale);
     }
+    let mut messages = page.messages;
+    // The continuation projects a single final row. Only its immediate
+    // predecessor can affect visibility (the manual compaction receipt).
+    // An older server may still return a full page; do not create shared
+    // transcript entries or copy large unrelated texts for that reply.
+    if cursor.text_end.is_some() && messages.len() > 2 {
+        messages.drain(..messages.len() - 2);
+    }
     let mut transcript = crate::transcript::Transcript::default();
-    transcript.replace_snapshot(page.messages);
+    transcript.replace_snapshot(messages);
     let entries = transcript.entries();
     older_page(entries, entries.len(), cursor, true, context, summaries)
 }
@@ -1904,6 +1912,103 @@ mod tests {
         assert!(m.outside_context && before.messages[0].outside_context);
         assert_eq!(before.messages[0].text.clone() + &m.text, text);
         assert!(read("reasoning", Some(8)).is_err());
+    }
+
+    #[test]
+    fn archived_text_continuations_do_not_depend_on_rows_before_the_predecessor() {
+        let context = ContextProjection {
+            revision: Uuid::new_v4(),
+            messages: [Uuid::from_u128(1)].into(),
+            ..Default::default()
+        };
+        let rows = |previous: &str, last_role: &str, last: &str| {
+            let mut rows: Vec<AppTranscriptMessage> = (0..98)
+                .map(|_| {
+                    serde_json::from_value(serde_json::json!({
+                        "role":"system", "text":"older unrelated", "images":[], "streaming":false
+                    }))
+                    .unwrap()
+                })
+                .collect();
+            rows.push(
+                serde_json::from_value(serde_json::json!({
+                    "role":"system", "text":previous, "images":[], "streaming":false
+                }))
+                .unwrap(),
+            );
+            rows.push(
+                serde_json::from_value(serde_json::json!({
+                    "role":last_role, "text":last, "message_id":Uuid::from_u128(1),
+                    "timestamp_ms":42, "images":[], "streaming":false
+                }))
+                .unwrap(),
+            );
+            rows
+        };
+        let large = "🌍Я_".repeat(TEXT_BUDGET / 3);
+        for (previous, role, last) in [
+            ("unrelated", "assistant", large.as_str()),
+            ("unrelated", "user", large.as_str()),
+            ("unrelated", "reasoning", large.as_str()),
+            (
+                "unrelated",
+                "system",
+                "AppServer canceled: hidden diagnostic",
+            ),
+            (
+                "Контекст сжат\nsummary",
+                "assistant",
+                "Контекст сжат и сохранён.",
+            ),
+            ("unrelated", "assistant", "Контекст сжат и сохранён."),
+        ] {
+            for stop in [0, 1, 4, 8, TEXT_BUDGET, last.len(), usize::MAX] {
+                let cursor = HistoryCursor {
+                    watch: Uuid::new_v4(),
+                    epoch: Uuid::new_v4(),
+                    before: 200,
+                    text_end: Some(stop),
+                };
+                let at = AppTranscriptCursor {
+                    revision: "r".into(),
+                    before: 200,
+                    base: None,
+                };
+                let all = rows(previous, role, last);
+                let mut reference = crate::transcript::Transcript::default();
+                reference.replace_snapshot(all.clone());
+                let expected = older_page(
+                    reference.entries(),
+                    all.len(),
+                    cursor,
+                    true,
+                    &context,
+                    false,
+                );
+                for count in [2, 100] {
+                    let messages = all[all.len() - count..].to_vec();
+                    let page = AppTranscriptPage {
+                        revision: "r".into(),
+                        start: 200 - count,
+                        total: 240,
+                        base: None,
+                        messages,
+                    };
+                    let actual = archived(page, &at, cursor, &context, false);
+                    match (&expected, actual) {
+                        (Ok((expected, offers)), Ok((actual, next_offers))) => {
+                            assert!(offers.is_empty() && next_offers.is_empty());
+                            assert_eq!(
+                                serde_json::to_value(expected).unwrap(),
+                                serde_json::to_value(actual).unwrap()
+                            );
+                        }
+                        (Err(Error::Stale), Err(Error::Stale)) => {}
+                        _ => panic!("{previous:?}/{role}/{stop}, count={count}"),
+                    }
+                }
+            }
+        }
     }
 
     #[test]

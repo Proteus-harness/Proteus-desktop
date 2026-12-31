@@ -6,29 +6,99 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Line;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::term::{Term, point_to_viewport};
+use alacritty_terminal::term::{Term, TermDamage, point_to_viewport};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 
 use super::screen::{Base, Run, Screen, Style, push_cell, trim};
 
+/// One cache belongs to one terminal. The VT damage receipt and the cached
+/// immutable rows are committed together, while the caller owns the term.
+#[derive(Default)]
+pub(super) struct Frames {
+    previous: Option<(Base, Screen)>,
+    dirty: Vec<usize>,
+}
+
+impl Frames {
+    pub(super) fn snapshot<T>(&mut self, term: &mut Term<T>, base: Base) -> Screen
+    where
+        T: alacritty_terminal::event::EventListener,
+    {
+        let reusable = self.previous.as_ref().filter(|(before, screen)| {
+            *before == base
+                && screen.columns == term.columns()
+                && screen.rows.len() == term.screen_lines()
+                && screen.scrolled == term.grid().display_offset()
+                && screen.history == term.history_size()
+        });
+        self.dirty.clear();
+        let full = match term.damage() {
+            TermDamage::Full => true,
+            TermDamage::Partial(rows) => {
+                if let Some((_, screen)) = reusable {
+                    for row in rows {
+                        // Term::write_at_cursor can clear a leading wide
+                        // spacer on the preceding row when overwriting a
+                        // wide cell at columns 0–1. Its damage marks only
+                        // the current row, so include that neighbour.
+                        if let Some(before) = row.line.checked_sub(1)
+                            && self.dirty.last() != Some(&before)
+                        {
+                            self.dirty.push(before);
+                        }
+                        if self.dirty.last() != Some(&row.line) {
+                            self.dirty.push(row.line);
+                        }
+                    }
+                    // While scrolled back, the iterator omits hidden live
+                    // rows. The first hidden row can clear a visible wide
+                    // spacer at the bottom boundary.
+                    if screen.scrolled > 0
+                        && let Some(last) = screen.rows.len().checked_sub(1)
+                        && self.dirty.last() != Some(&last)
+                    {
+                        self.dirty.push(last);
+                    }
+                }
+                false
+            }
+        };
+        // Reproject a whole dirty row: a wide or combining glyph and offsets
+        // can cross the damaged column range. Cursor geometry is always fresh.
+        let previous = reusable
+            .filter(|(_, screen)| !full && self.dirty.iter().all(|&row| row < screen.rows.len()));
+        let screen = snapshot_rows(
+            term,
+            base,
+            previous.map(|(_, screen)| (screen, self.dirty.as_slice())),
+        );
+        term.reset_damage();
+        self.previous = Some((base, screen.clone()));
+        screen
+    }
+}
+
+#[cfg(test)]
 pub(super) fn snapshot<T>(term: &Term<T>, base: Base) -> Screen
+where
+    T: alacritty_terminal::event::EventListener,
+{
+    snapshot_rows(term, base, None)
+}
+
+fn snapshot_rows<T>(term: &Term<T>, base: Base, previous: Option<(&Screen, &[usize])>) -> Screen
 where
     T: alacritty_terminal::event::EventListener,
 {
     let content = term.renderable_content();
     let columns = term.columns();
-    let mut rows = Vec::with_capacity(term.screen_lines());
     let empty = Arc::default();
     let grid = term.grid();
     let padding = Cell::default();
-    // Resolve the default color once per screen, including any current
-    // terminal palette override. Styled cells still take the normal path.
     let plain = style(padding.fg, padding.bg, padding.flags, content.colors, &base);
     let trim_padding = plain.background.is_none();
-    // The palette is fixed within a snapshot. Contiguous highlighted cells
-    // need not resolve the same RGB, inverse and dim flags independently.
     let mut previous_style = None;
-    for line in 0..term.screen_lines() {
+    let mut project = |line: usize| {
         let cells = &grid[Line(line as i32 - content.display_offset as i32)];
         // The ordinary blank suffix paints nothing. Do not build its text
         // or run allocations just to throw them away in trim. Leave all
@@ -85,12 +155,30 @@ where
             push_cell(&mut row, column, width, style, 0, append_cell);
         }
         trim(&mut row);
-        rows.push(if row.is_empty() {
+        if row.is_empty() {
             Arc::clone(&empty)
         } else {
             Arc::new(row)
-        });
-    }
+        }
+    };
+
+    let rows: Arc<[_]> = if let Some((previous, dirty)) = previous {
+        let mut rows = Arc::clone(&previous.rows);
+        for &line in dirty {
+            let next = project(line);
+            // Cursor damage is conservative. Leave the previous row and
+            // outer list shared when its actual paint data did not change.
+            if rows[line] != next {
+                Arc::make_mut(&mut rows)[line] = next;
+            }
+        }
+        rows
+    } else {
+        (0..term.screen_lines())
+            .map(project)
+            .collect::<Vec<_>>()
+            .into()
+    };
     let cursor = (content.cursor.shape != CursorShape::Hidden)
         .then(|| point_to_viewport(content.display_offset, content.cursor.point))
         .flatten()
@@ -100,7 +188,7 @@ where
         .map(|point| (point.line, point.column.0));
     Screen {
         columns,
-        rows: rows.into(),
+        rows,
         cursor,
         scrolled: content.display_offset,
         history: term.history_size(),
@@ -203,6 +291,55 @@ mod tests {
         );
         assert_eq!(style.foreground, [9, 9, 9]);
         assert_eq!(style.background, Some([1, 1, 1]));
+    }
+
+    #[test]
+    fn damage_frames_reuse_rows_and_preserve_cross_row_wide_spacers() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::grid::Scroll;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let base = Base::DEFAULT;
+        let mut term = Term::new(Default::default(), &crate::Grid::new(4, 4), VoidListener);
+        let mut parser: Processor = Processor::new();
+        let mut frames = Frames::default();
+        parser.advance(&mut term, "abc\x1b[41m界\x1b[0m".as_bytes());
+        let before = frames.snapshot(&mut term, base);
+        assert_eq!(before, snapshot(&term, base));
+        let same = frames.snapshot(&mut term, base);
+        assert!(Arc::ptr_eq(&before.rows, &same.rows));
+
+        // Overwriting the wide glyph also clears the leading spacer on
+        // the preceding row, even though damage reports the write row.
+        parser.advance(&mut term, b"\x1b[2;1HX");
+        let after = frames.snapshot(&mut term, base);
+        assert_eq!(after, snapshot(&term, base));
+        assert_ne!(before.rows[0], after.rows[0]);
+        assert!(Arc::ptr_eq(&before.rows[3], &after.rows[3]));
+
+        let changed = Base {
+            background: [1, 2, 3],
+            ..base
+        };
+        for bytes in [
+            b"\x1b]11;#334455\x07".as_slice(),
+            b"\x1b[?1049h\x1b[32mnew",
+            b"\x1b[?1049l",
+            b"\r\n1\r\n2\r\n3\r\n4",
+        ] {
+            parser.advance(&mut term, bytes);
+            assert_eq!(
+                frames.snapshot(&mut term, changed),
+                snapshot(&term, changed)
+            );
+        }
+        term.scroll_display(Scroll::Top);
+        assert_eq!(
+            frames.snapshot(&mut term, changed),
+            snapshot(&term, changed)
+        );
+        term.resize(crate::Grid::new(8, 3));
+        assert_eq!(frames.snapshot(&mut term, base), snapshot(&term, base));
     }
 
     #[test]

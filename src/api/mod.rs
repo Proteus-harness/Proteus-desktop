@@ -195,6 +195,16 @@ impl Api {
         )
     }
 
+    /// A phone text continuation reads its last row and its immediate
+    /// predecessor (needed to recognize a hidden compaction receipt).
+    pub(crate) fn mobile_archive_prefix(
+        &self,
+        session_dir: &Path,
+        cursor: &proteus_contracts::app_protocol::AppTranscriptCursor,
+    ) -> Result<proteus_contracts::app_protocol::AppTranscriptPage> {
+        self.named_history_page(session_dir, cursor, 2, Some("mobile_archive"))
+    }
+
     /// Browsing backwards accepts a shorter contiguous page. A seek or a
     /// forward read still needs its exact starting position.
     pub(crate) fn older_history_page(
@@ -223,6 +233,17 @@ impl Api {
             ],
             view.map(|view| ("x-proteus-history-view", view)),
         )
+    }
+
+    /// Read-only previews use the existing archive projection. Core omits
+    /// large tool results, which are never observed by the turn preview.
+    pub(crate) fn history_preview_page(
+        &self,
+        session_dir: &Path,
+        cursor: &proteus_contracts::app_protocol::AppTranscriptCursor,
+        limit: usize,
+    ) -> Result<proteus_contracts::app_protocol::AppTranscriptPage> {
+        self.named_history_page(session_dir, cursor, limit, Some("mobile_archive"))
     }
 
     pub(crate) fn history_turns(
@@ -1065,6 +1086,24 @@ mod saved_history_tests {
     }
 
     #[test]
+    fn phone_archived_text_continuation_only_requests_two_rows() {
+        let (request, mobile_archive) = page_request(|api| {
+            api.mobile_archive_prefix(
+                Path::new("/saved/child"),
+                &proteus_contracts::app_protocol::AppTranscriptCursor {
+                    before: 370,
+                    revision: "saved".into(),
+                    base: None,
+                },
+            )
+        });
+        assert!(request.starts_with("GET /history/page?"), "{request}");
+        assert!(request.contains("before=370") && request.contains("revision=saved"));
+        assert!(request.contains("limit=2") && !request.contains("view="));
+        assert!(mobile_archive);
+    }
+
+    #[test]
     fn initial_saved_history_is_a_readonly_get_without_resume_or_cursor() {
         let (request, mobile_archive) =
             page_request(|api| api.initial_history_page(Path::new("/saved/child")));
@@ -1074,6 +1113,24 @@ mod saved_history_tests {
         assert!(!request.contains("before=") && !request.contains("revision="));
         assert!(!request.contains("resume") && !request.contains("events"));
         assert!(!mobile_archive);
+    }
+    #[test]
+    fn archived_turn_preview_uses_the_existing_archive_view_with_exact_limit() {
+        let (request, mobile_archive) = page_request(|api| {
+            api.history_preview_page(
+                Path::new("/saved/chat"),
+                &proteus_contracts::app_protocol::AppTranscriptCursor {
+                    before: 370,
+                    revision: "saved".into(),
+                    base: None,
+                },
+                13,
+            )
+        });
+        assert!(request.starts_with("GET /history/page?"), "{request}");
+        assert!(request.contains("before=370") && request.contains("revision=saved"));
+        assert!(request.contains("limit=13") && !request.contains("view="));
+        assert!(mobile_archive);
     }
 }
 

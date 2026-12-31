@@ -65,10 +65,7 @@ fn delayed_reload_cannot_revert_a_saved_value_in_the_next_save_request() {
         view.accept(module_snapshot(1, 1));
         let (profile_revision, edit_revision) = pending_read(view);
         view.update_draft(cx, |draft| {
-            draft
-                .config
-                .get_mut("tool")
-                .unwrap()
+            std::sync::Arc::make_mut(draft.config.get_mut("tool").unwrap())
                 .get_mut("files")
                 .unwrap()["a"] = json!(2);
         });
@@ -90,10 +87,7 @@ fn delayed_reload_cannot_revert_a_saved_value_in_the_next_save_request() {
         assert!(!view.reloading);
         assert!(!view.dirty());
         view.update_draft(cx, |draft| {
-            draft
-                .config
-                .get_mut("tool")
-                .unwrap()
+            std::sync::Arc::make_mut(draft.config.get_mut("tool").unwrap())
                 .get_mut("files")
                 .unwrap()["b"] = json!(2);
         });

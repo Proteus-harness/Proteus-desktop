@@ -48,6 +48,7 @@ mod turn_footer;
 mod user_input;
 mod view;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -263,8 +264,9 @@ pub(super) struct Chat {
     expanded: HashSet<u64>,
     /// Individual result/argument blocks the user asked to see in full.
     full_blocks: HashMap<u64, HashMap<tool_row::BlockPart, tool_row::Pages>>,
-    /// Shared diff state survives folding and virtualized chat rows.
-    tool_diffs: HashMap<u64, patch::PreparedDiff>,
+    /// Row-mounted presentation state survives folding and virtualization.
+    /// Preparing a visible member needs no mutable transcript borrow.
+    tool_diffs: RefCell<HashMap<u64, patch::PreparedDiff>>,
     patch_stats: patch::PatchStats,
     tool_command_syntax: tool_row::CommandSyntax,
     /// Resident calls in open runs; a page can evict the current header.
@@ -568,7 +570,7 @@ impl Chat {
             row_positions,
             expanded: HashSet::new(),
             full_blocks: HashMap::new(),
-            tool_diffs: HashMap::new(),
+            tool_diffs: RefCell::default(),
             patch_stats: patch::PatchStats::default(),
             tool_command_syntax: tool_row::CommandSyntax::default(),
             open_chains: HashSet::new(),

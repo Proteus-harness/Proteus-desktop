@@ -461,7 +461,7 @@ impl Chat {
         #[cfg(debug_assertions)]
         let trace_chain = chain.map(|chain| (chain.key, chain.moving.is_some()));
         if !missing.is_empty() {
-            self.fetch_images(missing, image_edge, cx);
+            self.fetch_images(missing, image_edge, key, cx);
         }
         let row = h_flex()
             .on_prepaint(move |bounds, window, _| {

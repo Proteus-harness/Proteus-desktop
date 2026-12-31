@@ -463,7 +463,9 @@ impl SettingsView {
         let message = if let Some(id) = removed {
             if accepted && self.edit_revision != submitted_revision {
                 if let Some(config) = self.draft.config.get_mut("model") {
-                    config.remove(id);
+                    if config.contains_key(id) {
+                        std::sync::Arc::make_mut(config).remove(id);
+                    }
                 }
                 self.editors
                     .fields

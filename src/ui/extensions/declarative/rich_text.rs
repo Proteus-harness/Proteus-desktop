@@ -11,6 +11,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::sync::Arc;
 
+/// A pending native text state, never a new owner of its parsed document.
+pub(super) type ReadinessWitness = WeakEntity<TextViewState>;
+
 pub(super) struct RichText {
     state: Entity<TextViewState>,
     html: Arc<String>,
@@ -22,6 +25,10 @@ pub(super) struct RichText {
 impl RichText {
     pub(super) fn ready(&self, cx: &App) -> bool {
         self.state.read(cx).is_ready()
+    }
+
+    pub(super) fn readiness_witness(&self) -> ReadinessWitness {
+        self.state.downgrade()
     }
 
     fn new(
@@ -198,13 +205,10 @@ impl DeclarativeView {
         let renderer = routes.renderer(language, placement, cx);
         let retained = self.fields.contents.get(id);
         if let Some(Content::Rendered { view, .. }) = retained
-            && view.read_observed(cx).matches_renderer(language, renderer.as_deref())
+            && ContentView::reuse_child(
+                view, language, source, renderer.as_deref(), layout_parent, routes, placement, cx,
+            )
         {
-            view.update(cx, |view, cx| {
-                view.set_layout_parent(layout_parent);
-                let context = routes.context(placement, Some(view), cx);
-                view.set_child_source(language, source, context, cx);
-            });
             return;
         }
         let view = renderer.and_then(|extension| {

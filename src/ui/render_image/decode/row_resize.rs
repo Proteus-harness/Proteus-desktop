@@ -210,6 +210,46 @@ where
     }
 }
 
+// Adjacent Triangle output windows often share a source row. Convert each
+// native sample once, while preserving the contribution order of each row.
+#[inline]
+fn add_two_rows<S: Copy, const N: usize>(
+    a: &mut [[f32; N]],
+    b: &mut [[f32; N]],
+    raw: &[[S; N]],
+    weights: [f32; 2],
+) where
+    f32: From<S>,
+{
+    for ((a, b), &src) in a.iter_mut().zip(b).zip(raw) {
+        for i in 0..N {
+            let v = f32::from(src[i]);
+            a[i] += v * weights[0];
+            b[i] += v * weights[1];
+        }
+    }
+}
+
+#[inline]
+fn add_three_rows<S: Copy, const N: usize>(
+    a: &mut [[f32; N]],
+    b: &mut [[f32; N]],
+    c: &mut [[f32; N]],
+    raw: &[[S; N]],
+    weights: [f32; 3],
+) where
+    f32: From<S>,
+{
+    for (((a, b), c), &src) in a.iter_mut().zip(b).zip(c).zip(raw) {
+        for i in 0..N {
+            let v = f32::from(src[i]);
+            a[i] += v * weights[0];
+            b[i] += v * weights[1];
+            c[i] += v * weights[2];
+        }
+    }
+}
+
 // Keep reduced native samples for grayscale and 16-bit PNGs. Their final
 // CICP-aware conversion remains in the existing display path.
 pub(super) fn try_downfit_native(image: &DynamicImage, edge: u32) -> Option<DynamicImage> {
@@ -582,6 +622,38 @@ where
     })
 }
 
+// Plan without mutating rows. If a window exceeds the three-slot ring or
+// completes out of order, defer to the existing sequential accumulator.
+#[inline]
+fn rgb_windows(
+    vertical: &Axis,
+    first: usize,
+    y: usize,
+    th: usize,
+) -> Option<(usize, [f32; 3], usize)> {
+    let mut out = first;
+    let mut weights = [0.; 3];
+    let mut completed = first;
+    while out < th {
+        let (start, taps) = vertical.weights(out);
+        if start > y {
+            break;
+        }
+        if out - first >= weights.len() || y - start >= taps.len() {
+            return None;
+        }
+        weights[out - first] = taps[y - start];
+        if y - start + 1 == taps.len() {
+            if out != completed {
+                return None;
+            }
+            completed += 1;
+        }
+        out += 1;
+    }
+    Some((out, weights, completed))
+}
+
 #[inline(never)]
 fn stream_sampled<S: Copy, D: Copy, const N: usize, const O: usize>(
     reader: &mut impl RowSource<S>,
@@ -606,27 +678,59 @@ where
         if raw.len() != sw || !tail.is_empty() {
             return Ok(None);
         }
-        let mut out = first;
-        while out < th {
-            let (start, taps) = vertical.weights(out);
-            if start > y {
-                break;
-            }
-            if out - first >= rows.len() || y - start >= taps.len() {
-                return Ok(None);
-            }
-            let row = &mut rows[out % 3];
-            add_row(row.iter_mut(), raw, taps[y - start]);
-            if y - start + 1 == taps.len() {
-                // Output rows are completed in their original order.
-                if out != first {
-                    return Ok(None);
+        // RGB8 has a three-byte pixel stride, making two or three separate
+        // passes over the same decoded row expensive. Reuse each conversion
+        // for all overlapping windows. Keep the other channel layouts and
+        // any upfit on their existing accumulator.
+        if N == 3
+            && std::mem::size_of::<S>() == 1
+            && sh >= th
+            && let Some((out, weights, completed)) = rgb_windows(&vertical, first, y, th)
+        {
+            match out - first {
+                0 => {}
+                1 => add_row(rows[first % 3].iter_mut(), raw, weights[0]),
+                2 => {
+                    let [a, b] = rows.get_disjoint_mut([first % 3, (first + 1) % 3]).unwrap();
+                    add_two_rows(a, b, raw, [weights[0], weights[1]]);
                 }
+                3 => {
+                    let [a, b, c] = rows
+                        .get_disjoint_mut([first % 3, (first + 1) % 3, (first + 2) % 3])
+                        .unwrap();
+                    add_three_rows(a, b, c, raw, weights);
+                }
+                _ => unreachable!(),
+            }
+            for out in first..completed {
+                let row = &mut rows[out % 3];
                 append(row, &horizontal, tw, &mut output);
                 row.fill([0.; N]);
-                first += 1;
             }
-            out += 1;
+            first = completed;
+        } else {
+            let mut out = first;
+            while out < th {
+                let (start, taps) = vertical.weights(out);
+                if start > y {
+                    break;
+                }
+                if out - first >= rows.len() || y - start >= taps.len() {
+                    return Ok(None);
+                }
+                let row = &mut rows[out % 3];
+                add_row(row.iter_mut(), raw, taps[y - start]);
+                if y - start + 1 == taps.len() {
+                    // Output rows are completed in their original order.
+                    if out != first {
+                        return Ok(None);
+                    }
+                    append(row, &horizontal, tw, &mut output);
+                    row.fill([0.; N]);
+                    first += 1;
+                }
+                out += 1;
+            }
         }
     }
     if first != th {
@@ -635,7 +739,12 @@ where
     Ok(Some(output.into_flattened()))
 }
 
-pub(super) fn stream_gif(bytes: &[u8], edge: u32) -> anyhow::Result<Option<Vec<image::Frame>>> {
+pub(super) fn stream_gif(
+    bytes: &[u8],
+    edge: u32,
+    owner: super::OwnerCheck<'_>,
+) -> anyhow::Result<Option<Vec<image::Frame>>> {
+    super::check_owner(owner)?;
     use std::io::Cursor;
     let Some(header) = bytes.get(6..10) else {
         return Ok(None);
@@ -677,6 +786,7 @@ pub(super) fn stream_gif(bytes: &[u8], edge: u32) -> anyhow::Result<Option<Vec<i
     };
     let mut count = 0;
     loop {
+        super::check_owner(owner)?;
         match probe.next_frame_info() {
             Ok(Some(frame)) if admitted(frame) && count < super::MAX_FRAMES => count += 1,
             Ok(None) if count > 0 => break,
@@ -693,6 +803,7 @@ pub(super) fn stream_gif(bytes: &[u8], edge: u32) -> anyhow::Result<Option<Vec<i
     let mut frames: Vec<image::Frame> = Vec::new();
     let mut actual_edge = edge.min(width.max(height));
     for count in 1..=count {
+        super::check_owner(owner)?;
         let Some(frame) = reader.next_frame_info().map_err(gif_error)? else {
             return Ok(None);
         };
@@ -706,6 +817,7 @@ pub(super) fn stream_gif(bytes: &[u8], edge: u32) -> anyhow::Result<Option<Vec<i
             actual_edge = next_edge;
             let (w, h) = super::fit(width, height, actual_edge);
             super::resize_previous_frames(&mut frames, w, h, true);
+            super::check_owner(owner)?;
         }
         let (w, h) = super::fit(width, height, actual_edge);
         let mut source = GifRows {
@@ -726,6 +838,7 @@ pub(super) fn stream_gif(bytes: &[u8], edge: u32) -> anyhow::Result<Option<Vec<i
         };
         frames.push(image::Frame::from_parts(image, 0, 0, delay));
     }
+    super::check_owner(owner)?;
     if reader.next_frame_info().map_err(gif_error)?.is_some() {
         return Ok(None);
     }
@@ -765,6 +878,39 @@ fn gif_error(err: gif::DecodingError) -> image::ImageError {
 #[cfg(test)]
 mod viewer_cast_test {
     use super::*;
+
+    #[test]
+    fn rgb_stream_accumulates_overlapping_windows_exactly() {
+        struct Rows<'a> {
+            rows: std::slice::Chunks<'a, u8>,
+        }
+        impl RowSource<u8> for Rows<'_> {
+            fn next(&mut self) -> anyhow::Result<Option<&[u8]>> {
+                Ok(self.rows.next())
+            }
+        }
+        for (sw, sh, tw, th) in [
+            (5, 7, 3, 3), (31, 89, 17, 7), (64, 29, 63, 28),
+            (37, 31, 37, 31), (8, 8, 1, 1),
+        ] {
+            let pixels: Vec<u8> = (0..sw * sh * 3)
+                .map(|i| ((i * 37 + i / 7) % 256) as u8)
+                .collect();
+            let expected = banded::<3, false, true>(
+                &pixels, (sw, sh), (tw, th), None, (false, false),
+            );
+            let mut source = Rows { rows: pixels.chunks(sw * 3) };
+            assert_eq!(
+                stream_rows::<3>(&mut source, (sw, sh), (tw, th)).unwrap(),
+                Some(expected),
+            );
+            let mut short = Rows { rows: pixels[..pixels.len() - 1].chunks(sw * 3) };
+            assert_eq!(
+                stream_rows::<3>(&mut short, (sw, sh), (tw, th)).unwrap(),
+                None,
+            );
+        }
+    }
 
     #[test]
     fn all_native_values_match_display_conversion() {

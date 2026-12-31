@@ -191,6 +191,9 @@ pub(super) struct DeclarativeView {
     pub(super) root_revision: u64,
     /// Positive mountability of this accepted tree, not its layout or source revision.
     ready_tree: Cell<bool>,
+    /// One unready text in this root. Its live state, not a cached negative,
+    /// lets repeated pending polls avoid rescanning already ready siblings.
+    pending_tree: Cell<Option<super::rich_text::ReadinessWitness>>,
     action_sequence: u64,
     pub(super) root_action_sequence: u64,
     resize_on_reply: bool,
@@ -315,6 +318,7 @@ impl DeclarativeView {
             images: super::images::Images::default(),
             root_revision: 0,
             ready_tree: Cell::default(),
+            pending_tree: Cell::default(),
             action_sequence: 0,
             root_action_sequence: 0,
             resize_on_reply: false,
@@ -508,8 +512,14 @@ impl DeclarativeView {
             cx.emit(WillResize);
         }
         self.failure = None;
-        let frame = frame();
-        self.images.prepare(&frame.node, cx);
+        let mut frame = frame();
+        // A fresh accepted reply owns its tree. Seeded popup snapshots may
+        // still belong to another view: never clone or mutate those trees.
+        let root = match Rc::get_mut(&mut frame) {
+            Some(frame) => super::images::Root::Unique(&mut frame.node),
+            None => super::images::Root::Shared(&frame.node),
+        };
+        self.images.prepare(root, cx);
         self.advance_root_revision();
         if let (
             Some(Node::Stack {
@@ -580,6 +590,7 @@ impl DeclarativeView {
     fn advance_root_revision(&mut self) {
         self.root_revision = self.root_revision.wrapping_add(1);
         self.ready_tree.set(false);
+        self.pending_tree.set(None);
     }
 
     pub(super) fn text_readiness_changed(&self, ready: impl FnOnce() -> bool) {
@@ -595,19 +606,36 @@ impl DeclarativeView {
         if self.ready_tree.get() {
             return true;
         }
+        if let Some(witness) = self.pending_tree.take()
+            && witness
+                .upgrade()
+                .is_some_and(|state| !state.read(cx).is_ready())
+        {
+            self.pending_tree.set(Some(witness));
+            return false;
+        }
         let ready = self.root_node().is_some_and(|root| {
-            !self.empty_root()
-                && !root.any(&mut |node| match node {
-                    Node::Unknown => true,
-                    Node::RichText { id, .. } => self
-                        .fields
-                        .rich_text
-                        .get(id)
-                        .is_none_or(|text| !text.ready(cx)),
-                    _ => false,
-                })
+            if self.empty_root() {
+                return false;
+            }
+            let blocked = root.first_matching(&mut |node| match node {
+                Node::Unknown => true,
+                Node::RichText { id, .. } => self
+                    .fields
+                    .rich_text
+                    .get(id)
+                    .is_none_or(|text| !text.ready(cx)),
+                _ => false,
+            });
+            if let Some(Node::RichText { id, .. }) = blocked
+                && let Some(text) = self.fields.rich_text.get(id)
+            {
+                self.pending_tree.set(Some(text.readiness_witness()));
+            }
+            blocked.is_none()
         });
-        // Readiness can arrive after this layout: never remember a negative.
+        // A missing field or unknown node has no live witness. Readiness
+        // still rechecks the tree until its actual states can render.
         self.ready_tree.set(ready);
         ready
     }
@@ -635,6 +663,7 @@ impl DeclarativeView {
             // An unprepared root may have borrowed ready controls from the
             // previous one. Preparing can replace them or change their source.
             self.ready_tree.set(false);
+            self.pending_tree.set(None);
             self.prune_fields(&frame.node);
             self.prepare_fields(&frame.node, window, cx);
         }
@@ -793,10 +822,9 @@ impl Render for DeclarativeView {
         if !self.keep_root_focus && self.focus.is_focused(window) {
             // Follow visible tree order, not a HashMap of controls that also
             // contains hidden tabs and collapsed disclosures.
-            let focus = self.root_node().and_then(|root| {
-                let mut path = String::new();
-                (0..3).find_map(|priority| self.first_control(root, &mut path, priority, cx))
-            });
+            let focus = self
+                .root_node()
+                .and_then(|root| self.first_automatic_control(root, cx));
             if let Some(focus) = focus {
                 let container = self.focus.clone();
                 cx.defer_in(window, move |this, window, cx| {
@@ -963,6 +991,32 @@ enum FocusTarget<'a> {
 }
 
 impl DeclarativeView {
+    fn first_automatic_control(&self, root: &Node, cx: &App) -> Option<FocusHandle> {
+        let fields = &self.fields;
+        // Each target lookup below can only resolve a native field. An
+        // empty group cannot acquire focus, even in a retained hidden
+        // subtree. A nonempty group still searches the visible tree in
+        // exactly the original priority and declaration order.
+        let possible = [
+            !fields.pickers.is_empty(),
+            !fields.trees.is_empty()
+                || !fields.lanes.is_empty()
+                || !fields.lists.is_empty()
+                || !fields.diffs.is_empty()
+                || !fields.terminals.is_empty()
+                || !fields.codes.is_empty(),
+            !fields.inputs.is_empty(),
+        ];
+        let mut path = String::new();
+        possible.into_iter().enumerate().find_map(|(priority, possible)| {
+            if possible {
+                self.first_control(root, &mut path, priority as u8, cx)
+            } else {
+                None
+            }
+        })
+    }
+
     fn first_control(
         &self,
         node: &Node,
@@ -1080,5 +1134,90 @@ impl DeclarativeView {
         if let Some(focus) = focus {
             focus.focus(window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod focus_priority_tests {
+    use super::*;
+    use crate::declarative::manifest::Installed;
+    use crate::ui::extensions::{Host, host::Lifetime};
+    use serde_json::json;
+
+    #[::core::prelude::v1::test]
+    fn automatic_focus_skips_empty_groups_but_searches_visible_retained_controls() {
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let visual = app.add_empty_window();
+        visual.update(|window, cx| {
+            let installed = Arc::new(Installed {
+                dir: "/synthetic-focus-priorities".into(),
+                revision: 0,
+                manifest: serde_json::from_value(json!({
+                    "protocol":1, "id":"focus-fixture", "title":"Fixture",
+                    "command":["never-start"], "surfaces":{"page":{}}
+                }))
+                .unwrap(),
+            });
+            let host =
+                Host::new(WeakEntity::new_invalid(), "focus-fixture").isolated(Lifetime::Preview);
+            let runtime = cx.new(|cx| Runtime::new(&installed, host.clone(), window, cx));
+            runtime.update(cx, |runtime, _| runtime.error = Some("hold startup".into()));
+            let view =
+                cx.new(|cx| DeclarativeView::new(runtime, host, SurfaceKind::Page, None, window, cx));
+            let picker = |id| json!({
+                "type":"picker","id":id,"search":true,"action":"pick",
+                "options":[{"label":"one","value":"one","selected":true}]
+            });
+            let root: Node = serde_json::from_value(json!({
+                "type":"stack","children":[
+                    {"type":"input","id":"edit","value":"","placeholder":"","action":"edit"},
+                    {"type":"disclosure","id":"closed","label":"closed","open":false,
+                     "children":[picker("hidden")]},
+                    {"type":"tabs","tabs":[
+                       {"label":"visible","children":[{"type":"tree","id":"tree","rows":[],"action":"row"}]},
+                       {"label":"picker","children":[picker("selected")]}
+                    ]},
+                    {"type":"input","id":"search","value":"","placeholder":"","search":true,"action":"search"}
+                ]
+            }))
+            .unwrap();
+            let pure: Node = serde_json::from_value(json!({
+                "type":"stack","children":[{"type":"text","text":"display"}]
+            }))
+            .unwrap();
+            let search: Node = serde_json::from_value(json!({
+                "type":"input","id":"search","value":"","placeholder":"","search":true,"action":"search"
+            }))
+            .unwrap();
+            view.update(cx, |view, cx| {
+                let baseline = |view: &DeclarativeView, node: &Node, cx: &App| {
+                    let mut path = String::new();
+                    (0..3).find_map(|priority| view.first_control(node, &mut path, priority, cx))
+                };
+                view.prepare_fields(&pure, window, cx);
+                assert!(view.first_automatic_control(&pure, cx).is_none());
+                view.prune_fields(&root);
+                view.prepare_fields(&root, window, cx);
+                assert!(!view.fields.pickers.is_empty());
+                assert!(view.first_automatic_control(&root, cx) == baseline(view, &root, cx));
+                assert!(view.first_automatic_control(&root, cx)
+                    == view.target_focus(FocusTarget::Tree("tree"), cx));
+                // Hidden controls are retained, but selection changes visible
+                // priority without rebuilding or replacing their handles.
+                view.tabs.insert("root.2".into(), 1);
+                assert!(view.first_automatic_control(&root, cx) == baseline(view, &root, cx));
+                assert!(view.first_automatic_control(&root, cx)
+                    == view.target_focus(FocusTarget::Picker { id: "selected", search: false }, cx));
+                view.prune_fields(&search);
+                view.prepare_fields(&search, window, cx);
+                // A search input is not an automatic focus target.
+                assert!(view.first_automatic_control(&search, cx).is_none());
+                assert!(view.first_control(&search, &mut String::new(), 3, cx).is_some());
+            });
+        });
     }
 }

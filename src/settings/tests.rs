@@ -73,10 +73,7 @@ fn numeric_fields_preserve_json_integer_spellings_beyond_binary64_precision() {
 fn changes_send_only_changed_sections() {
     let mut baseline = Draft::default();
     baseline.modules.insert("context".into(), "a".into());
-    baseline
-        .config
-        .entry("context".into())
-        .or_default()
+    std::sync::Arc::make_mut(baseline.config.entry("context".into()).or_default())
         .insert("a".into(), json!({"limit": 1, "keep": true}));
     baseline.hooks = vec!["hook.one".into()];
     baseline.mode = "normal".into();
@@ -127,10 +124,7 @@ fn changes_send_only_changed_sections() {
 #[test]
 fn reset_leaves_an_empty_module_object_out_of_the_request() {
     let mut baseline = Draft::default();
-    baseline
-        .config
-        .entry("tool".into())
-        .or_default()
+    std::sync::Arc::make_mut(baseline.config.entry("tool".into()).or_default())
         .insert("persisted".into(), json!({}));
     let mut draft = baseline.clone();
     let path = FieldPath::new("tool", "memory", "path");
@@ -661,4 +655,51 @@ fn canonical_pack_uses_the_owner_and_keeps_unplaced_and_missing_tools() {
         missing_tools(&snapshot, &draft).collect::<Vec<_>>(),
         ["missing"]
     );
+}
+
+#[test]
+fn unchanged_config_slots_share_storage_until_a_real_edit() {
+    use std::sync::Arc;
+
+    let mut baseline = Draft::default();
+    baseline.set_module_config(
+        "tool",
+        "files",
+        json!({"limit": 1}).as_object().unwrap().clone(),
+    );
+    baseline.set_module_config(
+        "context",
+        "provider",
+        json!({"text": "saved"}).as_object().unwrap().clone(),
+    );
+    let mut draft = baseline.clone();
+    assert!(Arc::ptr_eq(&draft.config["tool"], &baseline.config["tool"]));
+    assert!(Arc::ptr_eq(
+        &draft.config["context"],
+        &baseline.config["context"]
+    ));
+    assert!(!draft.is_dirty(&baseline));
+
+    let key = FieldPath::new("tool", "files", "limit");
+    draft.set_value(&key, Some(json!(2)));
+    assert!(!Arc::ptr_eq(
+        &draft.config["tool"],
+        &baseline.config["tool"]
+    ));
+    assert!(Arc::ptr_eq(
+        &draft.config["context"],
+        &baseline.config["context"]
+    ));
+    assert_eq!(baseline.value(&key), Some(&json!(1)));
+
+    let submitted = draft.clone();
+    draft.set_value(&key, Some(json!(3)));
+    assert_eq!(submitted.value(&key), Some(&json!(2)));
+    assert_eq!(draft.value(&key), Some(&json!(3)));
+    let request = submitted.changes(&baseline);
+    assert_eq!(request.module_config["tool"]["files"], json!({"limit": 2}));
+    assert!(!request.module_config.contains_key("context"));
+
+    draft.reset_value(&key, &baseline);
+    assert!(!draft.is_dirty(&baseline));
 }

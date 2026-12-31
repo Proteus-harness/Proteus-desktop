@@ -13,7 +13,7 @@ use gpui_kit::*;
 use super::button::Fit;
 use super::tone::{icon_tone, tone_color};
 use super::view::DeclarativeView;
-use crate::declarative::widget::{Direction, Gap, Node, TextSize, Tone};
+use crate::declarative::widget::{Direction, Gap, Node, TextSize, TextSource, Tone};
 use crate::ui::fade::faded;
 use crate::ui::kit;
 use crate::ui::kit::ButtonLabel as _;
@@ -647,7 +647,7 @@ impl DeclarativeView {
                     .min_w_0()
                     .text_color(tone_color(*tone, cx))
                     .map(|node| {
-                        let text = SharedString::from(text.as_str());
+                        let text = native_text(text);
                         if *single_line {
                             node.child(faded(text))
                         } else {
@@ -931,14 +931,19 @@ fn number(value: f64) -> String {
     }
 }
 
+fn native_text(text: &TextSource) -> SharedString {
+    match text {
+        TextSource::Owned(text) => SharedString::from(text.as_str()),
+        TextSource::Shared(text) => SharedString::from(Arc::clone(text)),
+    }
+}
+
 /// The face of a compact icon: short text and its color taken from a badge,
 /// text, metric or progress at the top of the tree.
 pub(super) fn compact(node: &Node, cx: &App) -> Option<(SharedString, Hsla)> {
     match node {
-        Node::Badge { label, tone }
-        | Node::Text {
-            text: label, tone, ..
-        } => Some((label.as_str().into(), tone_color(*tone, cx))),
+        Node::Badge { label, tone } => Some((label.as_str().into(), tone_color(*tone, cx))),
+        Node::Text { text, tone, .. } => Some((native_text(text), tone_color(*tone, cx))),
         Node::Metric { value, tone, .. } => Some((value.as_str().into(), tone_color(*tone, cx))),
         Node::Progress { value, max, .. } => Some((
             format!("{:.0}%", (value / max).clamp(0., 1.) * 100.).into(),
@@ -961,4 +966,18 @@ mod bar_number_tests {
         assert_eq!(number(0.005), "0.01");
         assert_eq!(number(12.5), "12.50");
     }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn borrowed_native_text_shares_the_wire_owner_without_changing_bytes() {
+    let text: Arc<str> = Arc::from("native text ".repeat(4096));
+    let source = TextSource::Shared(Arc::clone(&text));
+    let first = native_text(&source);
+    let next = native_text(&source);
+    assert_eq!(first.as_str(), text.as_ref());
+    assert_eq!(first.as_ptr(), text.as_ptr());
+    assert_eq!(first.as_ptr(), next.as_ptr());
+    let owned = TextSource::Owned("line\r\n🦀".repeat(4096));
+    assert_eq!(native_text(&owned).as_str(), owned.as_str());
 }

@@ -87,6 +87,16 @@ impl Queue {
         Some(request)
     }
 
+    /// A finished worker still owns its active reservation. An exact waiter
+    /// can use that already decoded bitmap without acquiring another worker.
+    fn take_waiter(&mut self, key: &Key) -> Option<Request> {
+        let index = self
+            .pending
+            .iter()
+            .position(|request| request.owner.strong_count() > 0 && &request.key == key)?;
+        self.pending.remove(index)
+    }
+
     fn finish(&mut self, ticket: u64) {
         let slot = self
             .active
@@ -109,6 +119,89 @@ fn fetch_preview(
     }
     let bytes = read();
     (owner.strong_count() != 0).then(|| bytes.and_then(|bytes| super::decode::prepare(bytes, edge)))
+}
+
+type Completion = (Key, anyhow::Result<super::decode::Preview>);
+
+fn publish(
+    chat: &WeakEntity<Chat>,
+    ticket: u64,
+    waiter_owner: Option<&Weak<()>>,
+    completion: &mut Option<Completion>,
+    cx: &mut App,
+) {
+    chat.update(cx, |chat, cx| {
+        let Some((key, _)) = completion.as_ref() else {
+            return;
+        };
+        if waiter_owner.is_some()
+            && (chat
+                .api
+                .as_ref()
+                .is_none_or(|api| api.connection_id() != key.connection)
+                || chat.session.dir() != key.dir.as_path())
+        {
+            return;
+        }
+        let Some(slot) = chat.sent_images.by_id.get_mut(&key.id) else {
+            return;
+        };
+        if !slot.matches(key, ticket)
+            || waiter_owner
+                .is_some_and(|owner| owner.as_ptr() != std::sync::Arc::as_ptr(&slot.owner))
+        {
+            return;
+        }
+        let (key, result) = completion.take().expect("checked completion");
+        let result = result
+            .map(|preview| {
+                let image = SHARED.with(|shared| {
+                    shared
+                        .borrow_mut()
+                        .cache
+                        .insert(key, preview, &slot.owner, Some(cx))
+                });
+                std::sync::Arc::downgrade(&image)
+            })
+            .map_err(|error| format!("{error:#}").into());
+        slot.complete(result);
+        cx.notify();
+    })
+    .ok();
+}
+
+fn complete_worker(
+    chat: &WeakEntity<Chat>,
+    owner: &Weak<()>,
+    ticket: u64,
+    key: Key,
+    result: Option<anyhow::Result<super::decode::Preview>>,
+    cx: &mut App,
+) {
+    let Some(result) = result else { return };
+    let mut completion = Some((key, result));
+    publish(chat, ticket, None, &mut completion, cx);
+    // Do not transfer errors or override an owner that is still alive. A
+    // read/decoder can finish just after its original row was retired; an
+    // exact queued request would otherwise fetch and decode the same bytes.
+    if completion.is_none() || owner.strong_count() != 0 {
+        return;
+    }
+    while let Some((key, Ok(_))) = completion.as_ref() {
+        let Some(waiter) = SHARED.with(|shared| shared.borrow_mut().queue.take_waiter(key)) else {
+            break;
+        };
+        // The same checks as normal admission, plus matching the exact owner
+        // of this queued ticket. Publishing creates the normal cache lease;
+        // nothing is retained for stale or unowned data.
+        publish(
+            &waiter.chat,
+            waiter.ticket,
+            Some(&waiter.owner),
+            &mut completion,
+            cx,
+        );
+    }
 }
 
 pub(super) fn after_render(cx: &mut App) {
@@ -151,41 +244,15 @@ pub(super) fn drain(cx: &mut App) {
         cx.spawn(async move |cx| {
             let key = request.key;
             let owner = request.owner;
-            let (key, result) = cx
+            let (key, owner, result) = cx
                 .background_executor()
                 .spawn(async move {
                     let result = fetch_preview(&owner, key.edge, || api.image(&key.dir, &key.id));
-                    (key, result)
+                    (key, owner, result)
                 })
                 .await;
             cx.update(|cx| {
-                request
-                    .chat
-                    .update(cx, |chat, cx| {
-                        let Some(result) = result else { return };
-                        let Some(slot) = chat.sent_images.by_id.get_mut(&key.id) else {
-                            return;
-                        };
-                        if !slot.matches(&key, request.ticket) {
-                            return;
-                        }
-                        let result = result
-                            .map(|preview| {
-                                let image = SHARED.with(|shared| {
-                                    shared.borrow_mut().cache.insert(
-                                        key,
-                                        preview,
-                                        &slot.owner,
-                                        Some(cx),
-                                    )
-                                });
-                                std::sync::Arc::downgrade(&image)
-                            })
-                            .map_err(|error| format!("{error:#}").into());
-                        slot.complete(result);
-                        cx.notify();
-                    })
-                    .ok();
+                complete_worker(&request.chat, &owner, request.ticket, key, result, cx);
                 // Retain the reservation through HTTP, decode, completed result
                 // and owner validation. Cancellation never frees an active worker.
                 SHARED.with(|shared| shared.borrow_mut().queue.finish(request.ticket));
@@ -275,6 +342,275 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn completed_preview_moves_to_replacement_owner_without_another_fetch() {
+        use super::super::{Slot, Stored};
+        use crate::api::Api;
+        use crate::ui::chat::{ComposerExtras, Session};
+        use std::rc::Rc;
+        use std::sync::Arc;
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let window = app.add_empty_window();
+        let chat = window.update(|window, cx| {
+            cx.new(|cx| {
+                let extras: ComposerExtras = Rc::new(|_, _, _| None);
+                Chat::base(
+                    None,
+                    WeakEntity::new_invalid(),
+                    Session::new("preview-referral".into()),
+                    extras,
+                    window,
+                    cx,
+                )
+            })
+        });
+        let api = Api::new("http://127.0.0.1:1", "synthetic-unused-preview-token");
+        let key = Key {
+            connection: api.connection_id(),
+            dir: "preview-referral".into(),
+            id: "same-image".into(),
+            edge: 96,
+        };
+        let slot = |ticket| Slot {
+            row_key: 0,
+            key: Rc::new(key.clone()),
+            ticket,
+            owner: Arc::new(()),
+            rearm_on_failure: false,
+            state: Stored::Loading,
+        };
+        let old = slot(1);
+        let original = Request {
+            chat: chat.downgrade(),
+            owner: Arc::downgrade(&old.owner),
+            key: key.clone(),
+            ticket: old.ticket,
+        };
+        chat.update(&mut app, |chat, _| {
+            chat.api = Some(api.clone());
+            chat.sent_images.by_id.insert(key.id.clone(), old);
+        });
+        let previous = SHARED.with_borrow_mut(|shared| {
+            let previous = std::mem::take(&mut shared.queue);
+            assert!(shared.queue.push(original));
+            previous
+        });
+        let active = SHARED.with_borrow_mut(|shared| shared.queue.next().unwrap());
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            12,
+            8,
+            image::Rgba([11, 37, 101, 255]),
+        ))
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+        let mut reads = 0;
+        let preview = fetch_preview(&active.owner, key.edge, || {
+            reads += 1;
+            Ok(encoded.into_inner())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(reads, 1);
+        let rendered = Arc::downgrade(&preview.image);
+        // Retiring and recreating the row while the worker owns its completed
+        // decode creates a fresh ticket, not an authorization to write old state.
+        let replacement = slot(2);
+        let waiting = Request {
+            chat: chat.downgrade(),
+            owner: Arc::downgrade(&replacement.owner),
+            key: key.clone(),
+            ticket: replacement.ticket,
+        };
+        chat.update(&mut app, |chat, _| {
+            chat.sent_images.by_id.insert(key.id.clone(), replacement);
+        });
+        assert_eq!(active.owner.strong_count(), 0);
+        // A same-key queue entry is not enough: authenticate the live API
+        // and exact owner of the replacement before taking the payload.
+        let mut rejected = Some((
+            key.clone(),
+            Ok(super::super::decode::Preview {
+                image: preview.image.clone(),
+                pixels: preview.pixels,
+            }),
+        ));
+        chat.update(&mut app, |chat, _| {
+            chat.api = Some(Api::new(
+                "http://127.0.0.1:1",
+                "different-fixture-connection",
+            ));
+        });
+        app.update(|cx| {
+            publish(
+                &waiting.chat,
+                waiting.ticket,
+                Some(&waiting.owner),
+                &mut rejected,
+                cx,
+            );
+        });
+        assert!(rejected.is_some());
+        chat.update(&mut app, |chat, _| chat.api = Some(api));
+        let unrelated_owner = Arc::new(());
+        app.update(|cx| {
+            publish(
+                &waiting.chat,
+                waiting.ticket,
+                Some(&Arc::downgrade(&unrelated_owner)),
+                &mut rejected,
+                cx,
+            );
+        });
+        assert!(rejected.is_some());
+        drop(rejected);
+        let stale_ticket = Request {
+            chat: waiting.chat.clone(),
+            key: waiting.key.clone(),
+            owner: waiting.owner.clone(),
+            ticket: 99,
+        };
+        SHARED.with_borrow_mut(|shared| {
+            assert!(shared.queue.push(queued(&unrelated_owner, "unrelated", 3)));
+            assert!(shared.queue.push(stale_ticket));
+            assert!(shared.queue.push(waiting));
+        });
+        app.update(|cx| {
+            complete_worker(
+                &active.chat,
+                &active.owner,
+                active.ticket,
+                key.clone(),
+                Some(Ok(preview)),
+                cx,
+            );
+        });
+        let published = chat.read_with(&app, |chat, _| {
+            let slot = &chat.sent_images.by_id[&key.id];
+            assert_eq!(slot.ticket, 2);
+            let Stored::Ready(bitmap) = &slot.state else {
+                panic!("the replacement receives the completed preview")
+            };
+            assert!(Arc::ptr_eq(
+                &bitmap.upgrade().unwrap().image(),
+                &rendered.upgrade().unwrap()
+            ));
+            bitmap.clone()
+        });
+        SHARED.with_borrow_mut(|shared| {
+            // The original reservation, not ticket 2, stayed active until
+            // completion. The live exact waiter never acquires a worker.
+            assert_eq!(
+                shared
+                    .queue
+                    .active
+                    .iter()
+                    .flatten()
+                    .map(|(ticket, _)| *ticket)
+                    .collect::<Vec<_>>(),
+                [1]
+            );
+            shared.queue.finish(active.ticket);
+            assert_eq!(shared.queue.next().unwrap().ticket, 3);
+            shared.queue.finish(3);
+            assert!(shared.queue.next().is_none());
+            shared.queue = previous;
+        });
+        chat.update(&mut app, |chat, _| chat.sent_images.by_id.clear());
+        SHARED.with_borrow_mut(|shared| shared.cache.prune());
+        assert!(published.upgrade().is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn stale_failures_and_live_initiators_never_consume_an_exact_waiter() {
+        use std::sync::Arc;
+        let mut app = ::gpui::TestAppContext::single();
+        let owner = Arc::new(());
+        let waiting = Arc::new(());
+        let previous = SHARED.with_borrow_mut(|shared| {
+            let previous = std::mem::take(&mut shared.queue);
+            assert!(shared.queue.push(queued(&owner, "referral", 1)));
+            previous
+        });
+        let active = SHARED.with_borrow_mut(|shared| shared.queue.next().unwrap());
+        SHARED.with_borrow_mut(|shared| {
+            assert!(shared.queue.push(queued(&waiting, "referral", 2)));
+        });
+        let preview = || super::super::decode::Preview {
+            image: Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )])),
+            pixels: 1,
+        };
+        // An invalid initiating entity with a still-live owner is not proof
+        // that its result is orphaned. Leave pending admission unchanged.
+        app.update(|cx| {
+            complete_worker(
+                &active.chat,
+                &active.owner,
+                1,
+                active.key.clone(),
+                Some(Ok(preview())),
+                cx,
+            );
+        });
+        drop(owner);
+        app.update(|cx| {
+            complete_worker(
+                &active.chat,
+                &active.owner,
+                1,
+                active.key.clone(),
+                Some(Err(anyhow::anyhow!("fixture error"))),
+                cx,
+            );
+        });
+        SHARED.with_borrow_mut(|shared| {
+            shared.queue.finish(1);
+            assert_eq!(shared.queue.next().unwrap().ticket, 2);
+            shared.queue.finish(2);
+            assert!(shared.queue.next().is_none());
+            shared.queue = previous;
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn referral_selects_only_exact_live_waiters_and_preserves_fifo() {
+        use std::sync::Arc;
+        let owner = Arc::new(());
+        let dead = Arc::new(());
+        let mut queue = Queue::default();
+        assert!(queue.push(queued(&owner, "exact", 1)));
+        let active = queue.next().unwrap();
+        for variant in 0..4 {
+            let mut request = queued(&owner, "exact", variant + 2);
+            match variant {
+                0 => request.key.connection += 1,
+                1 => request.key.dir.push("other-session"),
+                2 => request.key.id.push('x'),
+                _ => request.key.edge += 1,
+            }
+            assert!(queue.push(request));
+        }
+        assert!(queue.push(queued(&dead, "exact", 6)));
+        assert!(queue.push(queued(&owner, "exact", 7)));
+        drop(dead);
+        assert_eq!(queue.take_waiter(&active.key).unwrap().ticket, 7);
+        assert!(queue.take_waiter(&active.key).is_none());
+        assert!(queue.pending.iter().map(|request| request.ticket).eq(2..=6));
+        queue.finish(active.ticket);
+        for ticket in 2..=5 {
+            assert_eq!(queue.next().unwrap().ticket, ticket);
+            queue.finish(ticket);
+        }
+        assert!(queue.next().is_none());
+    }
+
+    #[::core::prelude::v1::test]
     fn identical_image_ids_at_different_connections_paths_or_scales_are_independent() {
         let owner = std::sync::Arc::new(());
         for change in 0..3 {
@@ -316,6 +652,7 @@ mod tests {
                     edge: 96,
                 };
                 let slot = Slot {
+                    row_key: 0,
                     key: Rc::new(key.clone()),
                     ticket,
                     owner: Arc::new(()),
@@ -364,6 +701,7 @@ mod tests {
             images.by_id.insert(
                 request.key.id.clone(),
                 Slot {
+                    row_key: 0,
                     key: Rc::new(request.key.clone()),
                     ticket: request.ticket,
                     owner,
@@ -379,7 +717,7 @@ mod tests {
             assert!(!queue.push(queued(&retained, "retry later", u64::MAX)));
             previous
         });
-        let wake_waiter = images.retain(&[]);
+        let wake_waiter = images.retain(&[], &std::collections::HashMap::new());
         let (pending, active, double_wake) = SHARED.with_borrow_mut(|shared| {
             let mut queue = std::mem::replace(&mut shared.queue, previous);
             let double_wake = queue.take_capacity_wakeup();

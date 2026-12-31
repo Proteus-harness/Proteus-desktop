@@ -969,10 +969,11 @@ impl Chat {
     }
 
     fn disclosed_height_rows(&self) -> Vec<Range<usize>> {
+        let tool_diffs = self.tool_diffs.borrow();
         if self.expanded.is_empty()
             && self.full_blocks.is_empty()
             && self.open_chains.is_empty()
-            && self.tool_diffs.is_empty()
+            && tool_diffs.is_empty()
         {
             return Vec::new();
         }
@@ -980,7 +981,7 @@ impl Chat {
             self.expanded.contains(&key)
                 || self.full_blocks.contains_key(&key)
                 || self.open_chains.contains(&key)
-                || self.tool_diffs.contains_key(&key)
+                || tool_diffs.contains_key(&key)
         })
     }
 

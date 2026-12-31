@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::settings::addons::LiveAddons;
 use gpui_kit::*;
-use proteus_contracts::app_protocol::config_builder::ConfigBuilderSnapshot;
-use proteus_contracts::domain::{ConfigField, ConfigValueSchema};
+use proteus_contracts::app_protocol::config_builder::{ConfigBuilderModule, ConfigBuilderSnapshot};
+use proteus_contracts::domain::{ConfigField, ConfigValueSchema, ModuleConfigSchema};
 
 use super::SettingsView;
 use super::client::{APPEARANCE_ROWS, CHAT_ROWS, TURN_INFO_ROWS, TURN_INFO_SECTION};
@@ -392,6 +392,23 @@ fn search_pages(snapshot: Option<&ConfigBuilderSnapshot>, finder: &mut Finder) {
     }
 }
 
+/// Model/hook cards already visit the exact module list in source order.
+/// For a long list, resolve each schema once rather than search it again
+/// for every card. The first occurrence still owns parameters, even if its
+/// schema is absent and a later duplicate has one.
+fn module_schemas(
+    modules: &[ConfigBuilderModule],
+) -> impl Iterator<Item = (&ConfigBuilderModule, Option<&ModuleConfigSchema>)> {
+    let mut first = (modules.len() >= 64).then(|| HashMap::with_capacity(modules.len()));
+    modules.iter().map(move |module| {
+        let owner = match &mut first {
+            Some(first) => *first.entry(module.id.as_str()).or_insert(module),
+            None => modules.iter().find(|row| row.id == module.id).unwrap(),
+        };
+        (module, owner.config_schema.as_ref())
+    })
+}
+
 impl SettingsView {
     pub(super) fn search(&self, query: &str, cx: &App) -> Vec<Hit> {
         let mut finder = Finder::new(query);
@@ -442,7 +459,7 @@ impl SettingsView {
         }
         search_models(&self.draft, snapshot, finder);
         let providers = page_title(None, &PageId::Providers);
-        for module in &snapshot.model_modules {
+        for (module, schema) in module_schemas(&snapshot.model_modules) {
             let kind = module
                 .config_schema
                 .as_ref()
@@ -455,7 +472,7 @@ impl SettingsView {
                 &[&fold(kind.unwrap_or_default())],
                 &[module.description.as_deref().unwrap_or("")],
             );
-            self.search_params(snapshot, finder, MODEL_SLOT, &module.id, &providers);
+            self.search_params(schema, finder, MODEL_SLOT, &module.id, &providers);
         }
         for slot in ordered_page_slots(Some(snapshot)) {
             // Hooks are indexed below from their dedicated module list.
@@ -489,7 +506,13 @@ impl SettingsView {
                 );
             }
             if let Some(module) = selected_module(snapshot, &self.draft, slot) {
-                self.search_params(snapshot, finder, slot, module, &name);
+                self.search_params(
+                    module_info(snapshot, slot, module).and_then(|info| info.schema),
+                    finder,
+                    slot,
+                    module,
+                    &name,
+                );
             }
             if slot != CONTEXT_SLOT {
                 continue;
@@ -507,17 +530,24 @@ impl SettingsView {
                         &plugin.id,
                     ],
                 );
-                self.search_params(snapshot, finder, CONTEXT_PROVIDER_SLOT, &export.id, &name);
+                self.search_params(
+                    module_info(snapshot, CONTEXT_PROVIDER_SLOT, &export.id)
+                        .and_then(|info| info.schema),
+                    finder,
+                    CONTEXT_PROVIDER_SLOT,
+                    &export.id,
+                    &name,
+                );
             }
         }
         search_tools(snapshot, &self.draft, finder);
         let hooks = page_title(None, &PageId::Hooks);
-        for module in &snapshot.hook_modules {
+        for (module, schema) in module_schemas(&snapshot.hook_modules) {
             finder.add(
                 Hit::new(&module.id, &hooks, PageId::Hooks).spot(spot::hook(&module.id)),
                 &[module.description.as_deref().unwrap_or_default()],
             );
-            self.search_params(snapshot, finder, HOOK_SLOT, &module.id, &hooks);
+            self.search_params(schema, finder, HOOK_SLOT, &module.id, &hooks);
         }
         let modules = page_title(None, &PageId::Modules);
         let tools = page_title(None, &PageId::Tools);
@@ -537,20 +567,26 @@ impl SettingsView {
                     .spot(pack_key(&plugin.id, &pack.id)),
                     &[about.unwrap_or_default()],
                 );
-                self.search_params(snapshot, finder, TOOL_SLOT, &pack.id, &tools);
+                self.search_params(
+                    module_info(snapshot, TOOL_SLOT, &pack.id).and_then(|info| info.schema),
+                    finder,
+                    TOOL_SLOT,
+                    &pack.id,
+                    &tools,
+                );
             }
         }
     }
 
     fn search_params(
         &self,
-        snapshot: &ConfigBuilderSnapshot,
+        schema: Option<&ModuleConfigSchema>,
         finder: &mut Finder,
         slot: &str,
         module: &str,
         page_title: &str,
     ) {
-        let Some(schema) = module_info(snapshot, slot, module).and_then(|info| info.schema) else {
+        let Some(schema) = schema else {
             return;
         };
         if schema.fields.is_empty() {

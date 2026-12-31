@@ -48,7 +48,16 @@ impl<F: Fn(&mut App) -> Option<String> + 'static> RenderOnce for CopyButton<F> {
             None::<Task<()>>
         });
         let copied = feedback.read(cx).is_some();
+        #[cfg(test)]
+        let is_approval_copy =
+            matches!(&self.id, ElementId::Name(name) if name.as_ref() == "approval-copy-full");
         let button = super::button(self.id).disabled(self.disabled);
+        #[cfg(test)]
+        let button = if is_approval_copy {
+            button.debug_selector(|| "approval-copy-full-smoke".into())
+        } else {
+            button
+        };
         let button = if let Some(label) = self.label {
             button
                 .faded_label(if copied {

@@ -151,10 +151,63 @@ fn row_matches(row: &[String], query: &str) -> bool {
                     .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
             {
                 cell.contains(query)
+            } else if cell.len() >= 128 * 1024 {
+                large_ascii_match(cell, query)
+                    .unwrap_or_else(|| cell.to_lowercase().contains(query))
             } else {
                 cell.to_lowercase().contains(query)
             }
         })
+}
+
+// An ASCII case-insensitive hit remains a hit under Unicode lowercase.
+// A full miss is conclusive only for an entirely ASCII source. Start with
+// the cheap prefix, preserve the single failed-comparison budget and use
+// the existing Unicode lowercase fallback if that proof is unavailable.
+#[inline(never)]
+fn large_ascii_match(cell: &str, query: &str) -> Option<bool> {
+    const PREFIX: usize = 4096;
+    const MAX_QUERY: usize = 1024;
+    const VERIFY_BYTES: usize = 1024;
+    if query.is_empty()
+        || query.len() > MAX_QUERY
+        || !query.is_ascii()
+        || query.bytes().any(|b| b.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let needle = query.as_bytes();
+    let end = (PREFIX + needle.len() - 1).min(cell.len());
+    let bytes = cell.as_bytes();
+    let mut budget = VERIFY_BYTES;
+    match ascii_probe(&bytes[..end], needle, &mut budget)? {
+        true => Some(true),
+        // Keep Unicode fallback for contextual lowercase and expansions.
+        false if !cell.is_ascii() => None,
+        false if end == cell.len() => Some(false),
+        false => ascii_probe(&bytes[PREFIX..], needle, &mut budget),
+    }
+}
+
+fn ascii_probe(source: &[u8], needle: &[u8], budget: &mut usize) -> Option<bool> {
+    if source.len() < needle.len() {
+        return Some(false);
+    }
+    let anchor = needle[needle.len() - 1];
+    for start in memchr::memchr2_iter(
+        anchor,
+        anchor.to_ascii_uppercase(),
+        &source[needle.len() - 1..],
+    ) {
+        if source[start..start + needle.len()].eq_ignore_ascii_case(needle) {
+            return Some(true);
+        }
+        *budget = budget.saturating_sub(needle.len());
+        if *budget == 0 {
+            return None;
+        }
+    }
+    Some(false)
 }
 
 pub(super) fn render<'a>(
@@ -189,7 +242,7 @@ pub(super) fn render<'a>(
 mod tests {
     use std::sync::Arc;
 
-    use super::{MatchingRows, row_matches};
+    use super::{MatchingRows, large_ascii_match, row_matches};
 
     #[test]
     fn matching_rows_follow_the_query_and_the_current_snapshot() {
@@ -251,6 +304,64 @@ mod tests {
         let replacement = Arc::new(vec![vec!["not found? now yes".into()]]);
         matches.prepare(&replacement, "not found?".into());
         assert_eq!(matches.indices.as_ref(), &[0]);
+    }
+
+    #[test]
+    fn large_cell_ascii_probe_preserves_budget_and_unicode_fallback() {
+        let base = "x".repeat(256 * 1024);
+        for start in [0, 4095, 4096, 128 * 1024] {
+            let mut cell = base.clone();
+            cell.insert_str(start, "NEEDLE");
+            assert_eq!(large_ascii_match(&cell, "needle"), Some(true));
+            assert_eq!(large_ascii_match(&cell, "missing"), Some(false));
+            assert_eq!(large_ascii_match(&cell, "NEEDLE"), None);
+            assert!(row_matches(std::slice::from_ref(&cell), "needle"));
+            assert!(!row_matches(std::slice::from_ref(&cell), "NEEDLE"));
+        }
+        let mut cell = base.clone();
+        cell.insert_str(4095, &format!("{}B", "A".repeat(1023)));
+        assert_eq!(
+            large_ascii_match(&cell, &format!("{}b", "a".repeat(1023))),
+            Some(true)
+        );
+        let mut unicode = base.clone();
+        unicode.insert_str(1, "Key İ ΟΣ");
+        assert_eq!(large_ascii_match(&unicode, "key"), None);
+        assert_eq!(large_ascii_match(&unicode, "missing"), None);
+        for query in ["key", "i", "ος", "οσ", "missing"] {
+            assert_eq!(
+                row_matches(std::slice::from_ref(&unicode), query),
+                unicode.to_lowercase().contains(query),
+            );
+        }
+        // The last-byte anchor is dense and the match is deliberately past
+        // the bounded failed-comparison budget. Full lowercase still finds it.
+        let mut repeated = "a".repeat(256 * 1024);
+        repeated.insert_str(3000, "BAAAAAAA");
+        assert_eq!(large_ascii_match(&repeated, "baaaaaaa"), None);
+        assert!(row_matches(&[repeated], "baaaaaaa"));
+    }
+
+    #[test]
+    fn ascii_miss_proof_checks_late_unicode_and_budget_across_prefix() {
+        let mut unicode = "x".repeat(256 * 1024);
+        unicode.push_str("Key İ ΟΣ");
+        assert_eq!(large_ascii_match(&unicode, "key"), None);
+        assert!(row_matches(std::slice::from_ref(&unicode), "key"));
+
+        // Both searches share one failed-comparison budget. The second
+        // anchor run must fall back instead of claiming a complete miss.
+        let mut dense_tail = "a".repeat(80);
+        dense_tail.push_str(&"x".repeat(4096 - 80));
+        dense_tail.push_str(&"a".repeat(80));
+        dense_tail.push_str("BAAAAAAA");
+        dense_tail.push_str(&"x".repeat(256 * 1024));
+        assert_eq!(large_ascii_match(&dense_tail, "baaaaaaa"), None);
+        assert!(row_matches(&[dense_tail], "baaaaaaa"));
+
+        let pure_ascii = "X".repeat(256 * 1024);
+        assert_eq!(large_ascii_match(&pure_ascii, "missing"), Some(false));
+        assert!(!row_matches(&[pure_ascii], "missing"));
     }
 
     #[test]

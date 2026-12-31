@@ -387,7 +387,7 @@ impl Chat {
         if self.workspace.entity_id() != owner {
             return true;
         }
-        for diff in self.tool_diffs.values() {
+        for diff in self.tool_diffs.get_mut().values() {
             diff.release_syntax(cx);
         }
         if self.replies.mounted.len() <= NEARBY_REPLIES {

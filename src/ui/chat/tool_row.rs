@@ -149,7 +149,9 @@ pub(super) fn render_tool(
     cx: &mut Context<Chat>,
 ) -> AnyElement {
     let key = entry.key;
-    let diff = chat.tool_diffs.get(&key);
+    if expanded {
+        chat.prepare_tool_diff(key, tool, cx);
+    }
     let muted = cx.theme().chat_secondary_foreground;
     let reveal_id = reveal_key(cx.entity_id(), key);
     let fold = Fold {
@@ -165,7 +167,10 @@ pub(super) fn render_tool(
     // The gap above the details is part of them, so it opens and closes
     // with them instead of jumping at the end.
     let details = reveal(reveal_id, expanded, app, || {
-        tool_details(&fold, tool, diff, app)
+        // Closing disclosures can use the old view only if it still
+        // matches the patch. Do not start new work while closing.
+        let diffs = chat.tool_diffs.borrow();
+        tool_details(&fold, tool, diffs.get(&key), app)
             .pt_1()
             .into_any_element()
     });

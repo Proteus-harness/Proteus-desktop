@@ -364,6 +364,68 @@ fn project_style_rows<const SPARSE: bool>(
 pub(super) fn code(
     id: gpui_kit::ElementId,
     text: SharedString,
+    mut highlights: impl Iterator<Item = Span>,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::IntoElement as _;
+    if let Some(first) = highlights.next() {
+        // Highlight runs can change font metrics, not just color. Preserve the
+        // independent selection layout for every highlighted line.
+        return overlay(id, text, std::iter::once(first).chain(highlights)).into_any_element();
+    }
+    PlainCode { id, text }.into_any_element()
+}
+
+#[derive(gpui_kit::IntoElement)]
+struct PlainCode {
+    id: gpui_kit::ElementId,
+    text: SharedString,
+}
+
+impl gpui_kit::RenderOnce for PlainCode {
+    fn render(self, window: &mut gpui_kit::Window, _: &mut App) -> impl gpui_kit::IntoElement {
+        use gpui_kit::base::SelectableText;
+        use gpui_kit::*;
+        // Resolve the inherited style at layout, not when constructing the row.
+        // The old overlay duplicates decorations, and overflow/alignment can
+        // make an absolute child differ from the selection's normal flow.
+        let style = window.text_style();
+        let shared = style.background_color.is_none()
+            && style.underline.is_none()
+            && style.strikethrough.is_none()
+            && style.text_align == TextAlign::Left
+            && style.white_space == WhiteSpace::Nowrap
+            && style.text_overflow.is_none()
+            && style.line_clamp.is_none()
+            && !self.text.contains('\n')
+            && {
+                // A transparent text run still paints color glyphs. Consult the
+                // actual font layout, rather than guessing from codepoints. This
+                // cached line uses the same font run as the painting element.
+                let layout = window.text_system().layout_line(
+                    self.text.clone(),
+                    style.font_size.to_pixels(window.rem_size()),
+                    &[style.to_run(self.text.len())],
+                    None,
+                );
+                !layout
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.glyphs.iter())
+                    .any(|glyph| glyph.is_emoji)
+            };
+        if shared {
+            div()
+                .relative()
+                .child(SelectableText::new(self.id, self.text))
+        } else {
+            overlay(self.id, self.text, std::iter::empty())
+        }
+    }
+}
+
+fn overlay(
+    id: gpui_kit::ElementId,
+    text: SharedString,
     highlights: impl Iterator<Item = Span>,
 ) -> gpui_kit::Div {
     use gpui_kit::base::SelectableText;

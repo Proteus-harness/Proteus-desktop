@@ -6,11 +6,10 @@ use std::sync::{Arc, Weak};
 use gpui_kit::*;
 use proteus_contracts::app_protocol::AppTranscriptTool;
 
-use super::{Chat, chain_reveal_key};
+use super::Chat;
 use crate::tool_display::{self, patch_line_stats};
-use crate::transcript::{Entry, tool_args, tool_chain_key};
+use crate::transcript::{Entry, tool_args};
 use crate::ui::diff::{DiffHeightChanged, DiffView};
-use crate::ui::{motion, prefs};
 
 /// The single eligibility rule for rendering and retaining embedded diffs.
 pub(super) fn displayed_patch(tool: &AppTranscriptTool) -> Option<&str> {
@@ -58,65 +57,55 @@ impl PreparedDiff {
 }
 
 impl Chat {
-    pub(super) fn prepare_tool_diffs(&mut self, cx: &mut Context<Self>) {
-        // Folding retains diff entities, but needs no source preparation.
-        if self.expanded.is_empty() {
+    /// Prepare only a tool body requested by the virtual list. The group
+    /// renderer has already handled folded members, hidden progress aliases
+    /// and the moving disclosure's mounted prefix.
+    pub(super) fn prepare_tool_diff(
+        &self,
+        key: u64,
+        tool: &Arc<AppTranscriptTool>,
+        cx: &mut Context<Self>,
+    ) {
+        if tool.name != tool_display::APPLY_PATCH {
             return;
         }
-        let compact = prefs::visual(cx).view.compact_tools;
-        let entries = super::displayed(self.codex.as_ref(), &self.history, &self.session).entries();
-        let mut patches: Vec<_> = self
-            .expanded
-            .iter()
-            .filter_map(|&key| {
-                let row = self.row_of(key)?;
-                let tool = entries[row].tool.as_ref()?;
-                let prepared = self.tool_diffs.get(&key);
-                if prepared.is_some_and(|diff| diff.matches_source(tool)) {
-                    return None;
+        let existing = {
+            let diffs = self.tool_diffs.borrow();
+            if let Some(diff) = diffs.get(&key) {
+                if diff.matches_source(tool) {
+                    return;
                 }
-                let patch = displayed_patch(tool)?;
-                Some((row, key, patch, tool))
-            })
-            .collect();
-        patches.sort_unstable_by_key(|&(row, ..)| row);
-        let mut group_end = 0;
-        let mut group_visible = true;
-        for (row, key, patch, tool) in patches {
-            // Inspect each relevant run once. Closing motion still draws
-            // the bodies through render_run.
-            if row >= group_end {
-                let chain = self.chain_at(row, compact);
-                group_end = chain.as_ref().map_or(row + 1, |chain| chain.end);
-                group_visible = chain.is_none_or(|chain| {
-                    let head = tool_chain_key(entries, &chain);
-                    let open = self.chain_open(head);
-                    open || motion::moving(&chain_reveal_key(cx.entity_id(), head), open, cx)
-                });
-            }
-            if !group_visible {
-                continue;
-            }
-            if let Some(diff) = self.tool_diffs.get_mut(&key) {
-                diff.view
-                    .update(cx, |view, cx| view.set_patch(patch, &[], cx));
-                diff.source = Arc::downgrade(tool);
+                Some(diff.view.clone())
             } else {
-                let view = cx.new(|cx| DiffView::embedded(patch, Vec::new(), cx));
-                cx.subscribe(
-                    &view,
-                    move |this, _, event: &DiffHeightChanged, cx| match event {
-                        DiffHeightChanged::Layout => this.remeasure_row(key, cx),
-                        DiffHeightChanged::UserChange { animated } => {
-                            this.toggled_row(key, *animated, cx)
-                        }
-                    },
-                )
-                .detach();
-                let source = Arc::downgrade(tool);
-                self.tool_diffs.insert(key, PreparedDiff { view, source });
+                None
             }
-        }
+        };
+        let Some(patch) = displayed_patch(tool) else {
+            return;
+        };
+        // The presentation cache is not borrowed while GPUI mutates the
+        // child entity or installs its height subscription.
+        let view = if let Some(view) = existing {
+            view.update(cx, |view, cx| view.set_patch(patch, &[], cx));
+            view
+        } else {
+            let view = cx.new(|cx| DiffView::embedded(patch, Vec::new(), cx));
+            cx.subscribe(
+                &view,
+                move |this, _, event: &DiffHeightChanged, cx| match event {
+                    DiffHeightChanged::Layout => this.remeasure_row(key, cx),
+                    DiffHeightChanged::UserChange { animated } => {
+                        this.toggled_row(key, *animated, cx)
+                    }
+                },
+            )
+            .detach();
+            view
+        };
+        let source = Arc::downgrade(tool);
+        self.tool_diffs
+            .borrow_mut()
+            .insert(key, PreparedDiff { view, source });
     }
 }
 

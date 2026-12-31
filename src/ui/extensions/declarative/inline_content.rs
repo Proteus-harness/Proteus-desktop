@@ -71,21 +71,17 @@ impl Slots {
         for specification in specifications {
             let renderer = routes.renderer(&specification.language, Placement::Inline, cx);
             if let Some(slot) = self.slots.get(&specification.id)
-                && slot
-                    .view
-                    .read_observed(cx)
-                    .matches_renderer(&specification.language, renderer.as_deref())
+                && ContentView::reuse_child(
+                    &slot.view,
+                    &specification.language,
+                    &specification.source,
+                    renderer.as_deref(),
+                    parent,
+                    routes,
+                    Placement::Inline,
+                    cx,
+                )
             {
-                slot.view.update(cx, |view, cx| {
-                    view.set_layout_parent(parent);
-                    let context = routes.context(Placement::Inline, Some(view), cx);
-                    view.set_child_source(
-                        &specification.language,
-                        &specification.source,
-                        context,
-                        cx,
-                    );
-                });
                 continue;
             }
             let view = host.as_ref().zip(renderer).and_then(|(host, renderer)| {

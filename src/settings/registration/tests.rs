@@ -30,15 +30,13 @@ fn registration_rebases_untouched_fields_and_json_siblings_before_the_next_save(
             json!({
                 "nested": {"local": 1, "external": 1, "removed": 1}, "untouched": true
             }),
-        )]),
+        )])
+        .into(),
     );
     let mut local = old.clone();
     local.models.get_mut("main").unwrap().reasoning.effort = Some("high".into());
     local.modes.get_mut("review").unwrap().instructions = Some("Local instructions".into());
-    local
-        .config
-        .get_mut("model")
-        .unwrap()
+    Arc::make_mut(local.config.get_mut("model").unwrap())
         .get_mut("original")
         .unwrap()["nested"]["local"] = json!(2);
     local.tools.insert("local-tool".into());
@@ -49,7 +47,7 @@ fn registration_rebases_untouched_fields_and_json_siblings_before_the_next_save(
     saved.modules.insert("context".into(), "new".into());
     saved.models.get_mut("main").unwrap().model = "updated-model".into();
     saved.modes.get_mut("review").unwrap().title = Some("Updated title".into());
-    let connections = saved.config.get_mut("model").unwrap();
+    let connections = Arc::make_mut(saved.config.get_mut("model").unwrap());
     connections.insert(
         "created-here".into(),
         json!({"provider": "go", "required": true}),
@@ -119,7 +117,8 @@ fn absent_base_maps_keep_accepted_seeds_and_actual_local_additions() {
         BTreeMap::from([
             ("new".into(), json!({"nested": {"local": true}})),
             ("local-only".into(), json!({"keep": true})),
-        ]),
+        ])
+        .into(),
     );
     let mut saved = old.clone();
     saved.config.insert(
@@ -130,7 +129,8 @@ fn absent_base_maps_keep_accepted_seeds_and_actual_local_additions() {
                 json!({"provider": "required", "nested": {"seed": true}}),
             ),
             ("external".into(), json!({"provider": "external"})),
-        ]),
+        ])
+        .into(),
     );
     local.rebase_registration(&old, &saved);
     let next = local.changes(&saved);
@@ -160,15 +160,16 @@ fn local_deletions_and_scalar_conflicts_survive_registration() {
             json!({
                 "removed-locally": 1, "changed-locally": 1, "external": 1
             }),
-        )]),
+        )])
+        .into(),
     );
     let mut local = old.clone();
-    local.config.get_mut("tool").unwrap().insert(
+    Arc::make_mut(local.config.get_mut("tool").unwrap()).insert(
         "files".into(),
         json!({"changed-locally": null, "external": 1}),
     );
     let mut saved = old.clone();
-    saved.config.get_mut("tool").unwrap().insert(
+    Arc::make_mut(saved.config.get_mut("tool").unwrap()).insert(
         "files".into(),
         json!({"removed-locally": 2, "changed-locally": 2, "external": 2}),
     );

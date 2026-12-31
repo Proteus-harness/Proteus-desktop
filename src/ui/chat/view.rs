@@ -28,7 +28,6 @@ impl Render for Chat {
                 crate::startup_trace::first("chat.saved_tail.rendered");
             }
         }
-        self.prepare_tool_diffs(cx);
         let compact_tools = prefs::visual(cx).view.compact_tools;
         let last_visible = self.last_visible_row();
         let tail_chain = last_visible.and_then(|row| self.chain_at(row, compact_tools));
@@ -506,6 +505,131 @@ mod tests {
     };
 
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn expanded_patch_views_are_prepared_only_when_their_members_mount() {
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::init_in_memory(cx);
+            prefs::update_settings(cx, |prefs| prefs.view.compact_tools = false);
+            cx.set_reduce_motion(true);
+        });
+        let visual = app.add_empty_window();
+        let first_patch = "*** Begin Patch\n*** Update File: file\n@@\n-old\n+new\n*** End Patch";
+        let next_patch = "*** Begin Patch\n*** Update File: file\n@@\n-old\n+next\n*** End Patch";
+        let chat = visual.update(|window, cx| {
+            let mut session = crate::ui::chat::Session::new("/synthetic/mounted-diffs".into());
+            let change = session.transcript.reset(
+                (0..100)
+                    .map(|index| AppTranscriptMessage {
+                        timestamp_ms: None,
+                        message_id: None,
+                        phase: None,
+                        role: "tool".into(),
+                        text: String::new(),
+                        images: vec![],
+                        subagent: None,
+                        turn_metrics: None,
+                        streaming: false,
+                        tool: Some(AppTranscriptTool {
+                            parent_call_id: None,
+                            call_id: format!("patch-{index}"),
+                            name: "apply_patch".into(),
+                            args: serde_json::json!({"patch": first_patch}),
+                            effective_args: None,
+                            status: "done".into(),
+                            result: None,
+                            metadata: serde_json::Value::Null,
+                            terminal: None,
+                        }),
+                    })
+                    .collect(),
+            );
+            cx.new(|cx| {
+                let mut chat = Chat::base(
+                    None,
+                    WeakEntity::new_invalid(),
+                    session,
+                    Rc::new(|_, _, _| None),
+                    window,
+                    cx,
+                );
+                chat.apply_change(change, cx);
+                chat.expanded.extend(
+                    chat.session
+                        .transcript
+                        .entries()
+                        .iter()
+                        .map(|entry| entry.key),
+                );
+                chat
+            })
+        });
+        visual.update(|window, cx| {
+            chat.update(cx, |chat, cx| {
+                let _ = chat.render(window, cx);
+                assert!(
+                    chat.tool_diffs.borrow().is_empty(),
+                    "shell paint is not a patch mount"
+                );
+            });
+            let mut render_row =
+                super::super::thread::thread_renderer(chat.clone(), Instant::now(), None, None);
+            let _ = render_row(10, window, cx);
+            let _ = render_row(20, window, cx);
+            let (key, source, identity) = {
+                let chat = chat.read(cx);
+                let first = &chat.session.transcript.entries()[10];
+                let second = &chat.session.transcript.entries()[20];
+                let diffs = chat.tool_diffs.borrow();
+                assert_eq!(diffs.len(), 2);
+                assert!(diffs.contains_key(&second.key));
+                let source = first.tool.as_ref().unwrap();
+                let view = diffs[&first.key]
+                    .view_for_patch(source, first_patch, cx)
+                    .unwrap();
+                assert!(view.read(cx).has_files());
+                (first.key, source.clone(), view.entity_id())
+            };
+            let _ = render_row(10, window, cx);
+            chat.update(cx, |chat, cx| {
+                let diffs = chat.tool_diffs.borrow();
+                assert_eq!(
+                    diffs[&key]
+                        .view_for_patch(&source, first_patch, cx)
+                        .unwrap()
+                        .entity_id(),
+                    identity
+                );
+                drop(diffs);
+                chat.expanded.remove(&key);
+            });
+            let _ = render_row(10, window, cx);
+            chat.update(cx, |chat, cx| {
+                let mut replacement = source.clone();
+                std::sync::Arc::make_mut(&mut replacement).args =
+                    serde_json::json!({"patch": next_patch});
+                // Reopening a changed tool revision refreshes the existing
+                // diff instead of discarding its fold/scroll identity.
+                chat.expanded.insert(key);
+                chat.prepare_tool_diff(key, &replacement, cx);
+                let diffs = chat.tool_diffs.borrow();
+                let view = diffs[&key]
+                    .view_for_patch(&replacement, next_patch, cx)
+                    .unwrap();
+                assert_eq!(view.entity_id(), identity);
+                assert!(view.read(cx).matches_patch_source(next_patch));
+                assert!(
+                    diffs[&key]
+                        .view_for_patch(&source, first_patch, cx)
+                        .is_none()
+                );
+                assert_eq!(diffs.len(), 2);
+            });
+        });
+        visual.run_until_parked();
+    }
 
     #[::core::prelude::v1::test]
     fn thumb_chrome_stays_local_but_drag_input_reaches_the_list_once() {

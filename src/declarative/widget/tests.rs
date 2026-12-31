@@ -919,3 +919,39 @@ fn selected_children_exclude_hidden_tabs_but_validation_never_does() {
     root["tabs"][0]["children"][0] = json!({"type":"steps","id":"s","action":"go","options":[]});
     assert!(parse(root).is_err());
 }
+
+#[test]
+fn long_text_shares_borrowed_wire_but_moves_already_owned_text() {
+    use crate::declarative::protocol::{self, Incoming};
+    let plain = "plain 🦀 ".repeat(4096);
+    let escaped = "line\r\n\"quoted\" 🦀".repeat(4096);
+    let wire = json!({
+        "type": "view",
+        "view": "text",
+        "root": {"type":"stack", "children":[
+            {"type":"text", "text": plain},
+            {"type":"text", "text": escaped},
+            {"type":"text", "text": "small label"}
+        ]}
+    });
+    let Incoming::View { root: Node::Stack { children, .. }, .. } =
+        protocol::parse(&wire.to_string()).unwrap()
+    else {
+        panic!("widget fixture");
+    };
+    let Node::Text { text: TextSource::Shared(first), .. } = &children[0] else {
+        panic!("long borrowed text should share the native owner");
+    };
+    assert_eq!(first.as_ref(), plain);
+    let Node::Text { text: TextSource::Owned(second), .. } = &children[1] else {
+        panic!("already decoded escaped text must move");
+    };
+    assert_eq!(second, &escaped);
+    assert!(matches!(&children[2], Node::Text { text: TextSource::Owned(text), .. } if text == "small label"));
+    let owned: Node = serde_json::from_value(wire["root"].clone()).unwrap();
+    let Node::Stack { children: owned, .. } = owned else {
+        panic!("owned fixture");
+    };
+    assert!(matches!(&owned[0], Node::Text { text: TextSource::Owned(text), .. } if text == &plain));
+    assert_eq!(children, owned, "source representation is not widget identity");
+}

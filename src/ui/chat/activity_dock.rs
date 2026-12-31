@@ -287,6 +287,12 @@ impl Chat {
                     this.focus(window, cx);
                     cx.notify();
                 }));
+            #[cfg(test)]
+            let trigger = if let ActivityId::Approval(id) = &activity.id {
+                trigger.debug_selector(|| format!("approval-trigger-smoke-{id}"))
+            } else {
+                trigger
+            };
             triggers.push(
                 motion::rise_in_if(
                     div().child(trigger),

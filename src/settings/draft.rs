@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use proteus_contracts::app_protocol::addons::AppAddonsUpdate;
 use proteus_contracts::app_protocol::config_builder::{
@@ -50,7 +51,9 @@ impl FieldPath {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {
     pub modules: BTreeMap<String, String>,
-    pub config: BTreeMap<String, BTreeMap<String, Value>>,
+    /// Share unchanged slot data across baseline, draft and submitted snapshots.
+    /// A real slot edit detaches only that slot; wire requests still own full maps.
+    pub config: BTreeMap<String, Arc<SlotConfig>>,
     pub hooks: Vec<String>,
     pub tools: BTreeSet<String>,
     pub model: Option<String>,
@@ -70,7 +73,11 @@ impl Draft {
                 .iter()
                 .map(|selection| (selection.slot.clone(), selection.id.clone()))
                 .collect(),
-            config: snapshot.module_config.clone(),
+            config: snapshot
+                .module_config
+                .iter()
+                .map(|(slot, modules)| (slot.clone(), Arc::new(modules.clone())))
+                .collect(),
             hooks: snapshot.hooks.clone(),
             tools: snapshot.tools_enabled.iter().cloned().collect(),
             model: snapshot.model.clone(),
@@ -128,10 +135,7 @@ impl Draft {
             return;
         };
         if let Some(value) = value {
-            let mut object = self
-                .config
-                .entry(path.slot.clone())
-                .or_default()
+            let mut object = Arc::make_mut(self.config.entry(path.slot.clone()).or_default())
                 .entry(path.module.clone())
                 .or_insert_with(|| Value::Object(Map::new()));
             for key in parents {
@@ -143,7 +147,8 @@ impl Draft {
         } else if let Some(module) = self
             .config
             .get_mut(&path.slot)
-            .and_then(|modules| modules.get_mut(&path.module))
+            .filter(|modules| modules.contains_key(&path.module))
+            .and_then(|modules| Arc::make_mut(modules).get_mut(&path.module))
         {
             remove_nested(
                 module,
@@ -181,9 +186,7 @@ impl Draft {
     }
 
     pub fn set_module_config(&mut self, slot: &str, module: &str, value: Map<String, Value>) {
-        self.config
-            .entry(slot.to_string())
-            .or_default()
+        Arc::make_mut(self.config.entry(slot.to_string()).or_default())
             .insert(module.to_string(), Value::Object(value));
     }
 
@@ -212,6 +215,10 @@ impl Draft {
         });
         let configs = self.config.iter().filter_map(|(slot, modules)| {
             let before = baseline.config.get(slot);
+            if before.is_some_and(|saved| Arc::ptr_eq(saved, modules)) {
+                return None;
+            }
+            let before = before.map(Arc::as_ref);
             effective_modules(modules, before)
                 .ne(before.into_iter().flatten())
                 .then_some(Edit::Config(slot, modules, before))

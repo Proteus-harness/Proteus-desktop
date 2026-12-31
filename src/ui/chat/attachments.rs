@@ -90,8 +90,7 @@ impl DraftImage {
                 .cursor_pointer()
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    let source = source.clone();
-                    render_image::open(name.clone(), move || Ok((*source).clone()), window, cx);
+                    render_image::open_shared(name.clone(), source.clone(), window, cx);
                 });
         match self.preview.get() {
             Some(Some(bitmap)) => {

@@ -3,6 +3,7 @@
 //! submitted draft, so reversing a submitted change is still a new edit.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use proteus_contracts::{
     app_protocol::config_builder::ConfigBuilderModelPreset, domain::BehaviorModeDefinition,
@@ -51,12 +52,12 @@ impl Draft {
             }
             for (slot, module, current) in raw {
                 if let Some(value) = current {
-                    self.config
-                        .entry(slot.to_owned())
-                        .or_default()
+                    Arc::make_mut(self.config.entry(slot.to_owned()).or_default())
                         .insert(module.to_owned(), value);
                 } else if let Some(values) = self.config.get_mut(slot) {
-                    values.remove(module);
+                    if values.contains_key(module) {
+                        Arc::make_mut(values).remove(module);
+                    }
                 }
             }
         }
@@ -118,8 +119,8 @@ impl Draft {
             &accepted.config,
             |_, local, old, saved| {
                 map(
-                    local,
-                    old.unwrap_or(&BTreeMap::new()),
+                    Arc::make_mut(local),
+                    old.map(Arc::as_ref).unwrap_or(&BTreeMap::new()),
                     saved,
                     |_, local, old, saved| json(local, old, saved),
                 )

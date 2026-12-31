@@ -573,40 +573,69 @@ fn native_inline_snapshot_reuses_payload_for_equal_source_and_routing() {
         )
     });
     window.update(|window, cx| {
-        slot.update(cx, |slot, cx| {
-            let initial = Arc::clone(&slot.content);
-            let routes = Routes::default();
-            routes.languages.set(first.to_vec()).unwrap();
-            let inline = routes.context(Placement::Inline, Some(slot), cx);
-            let block = routes.context(Placement::Block, None, cx);
-            assert!(Arc::ptr_eq(inline, &context));
-            assert!(Arc::ptr_eq(
-                block,
-                routes.context(Placement::Document, None, cx)
-            ));
-            assert_eq!(block["contributors"]["math"], "first");
-            assert!(block.get("presentation").is_none());
-            assert_eq!(inline["presentation"], "inline");
-            assert_eq!(slot.child_routes(&rerouted), changed);
-            for _ in 0..20 {
-                // Measurement and paint use the same view; accepted output
-                // may also rebuild its parent's inline definitions unchanged.
-                let _ = slot.render(window, cx);
-                slot.set_child_source("math", "α + β", &context, cx);
-                assert!(Arc::ptr_eq(&slot.content, &initial));
-            }
-            slot.set_child_source("math", "α + β", &changed, cx);
-            assert_eq!(slot.content.source_revision, Some(1));
-            assert_eq!(slot.content.source.as_ref(), "α + β");
-            assert!(Arc::ptr_eq(&slot.content.context, &changed));
-            let routed = Arc::clone(&slot.content);
-            slot.set_child_source("math", "α + β", &changed, cx);
-            assert!(Arc::ptr_eq(&slot.content, &routed));
-            slot.set_child_source("math", "α + γ", &changed, cx);
-            assert_eq!(slot.content.source_revision, Some(2));
-            assert_eq!(slot.content.source.as_ref(), "α + γ");
-            assert!(Arc::ptr_eq(&slot.content.context, &changed));
-        });
+        let initial = Arc::clone(&slot.read(cx).content);
+        let routes = Routes::default();
+        routes.languages.set(first.to_vec()).unwrap();
+        let inline = routes.context(Placement::Inline, Some(slot.read(cx)), cx);
+        let block = routes.context(Placement::Block, None, cx);
+        assert!(Arc::ptr_eq(inline, &context));
+        assert!(Arc::ptr_eq(
+            block,
+            routes.context(Placement::Document, None, cx)
+        ));
+        assert_eq!(block["contributors"]["math"], "first");
+        assert!(block.get("presentation").is_none());
+        assert_eq!(slot.read(cx).child_routes(&rerouted), changed);
+        let parent = crate::ui::layout_readiness::Token::default();
+        let sync = |source, renderer, routes, cx: &mut App| {
+            ContentView::reuse_child(&slot, "math", source, renderer, Some(&parent),
+                routes, Placement::Inline, cx)
+        };
+        for _ in 0..20 {
+            // Measurement and paint use the same view; accepted output
+            // may also rebuild its parent's inline definitions unchanged.
+            slot.update(cx, |slot, cx| { let _ = slot.render(window, cx); });
+            assert!(sync("α + β", Some("readiness-fixture"), &routes, cx));
+            assert!(Arc::ptr_eq(&slot.read(cx).content, &initial));
+        }
+        assert!(!sync("α + γ", None, &routes, cx));
+        assert!(Arc::ptr_eq(&slot.read(cx).content, &initial));
+        let routes = Routes::default();
+        routes.languages.set(rerouted.to_vec()).unwrap();
+        assert!(sync("α + β", Some("readiness-fixture"), &routes, cx));
+        assert_eq!(slot.read(cx).content.source_revision, Some(1));
+        assert_eq!(slot.read(cx).content.source.as_ref(), "α + β");
+        assert_eq!(slot.read(cx).content.context.as_ref(), changed.as_ref());
+        assert!(Arc::ptr_eq(&slot.read(cx).content.context,
+            routes.context(Placement::Inline, None, cx)));
+        let routed = Arc::clone(&slot.read(cx).content);
+        assert!(sync("α + β", Some("readiness-fixture"), &routes, cx));
+        assert!(Arc::ptr_eq(&slot.read(cx).content, &routed));
+        assert!(sync("α + γ", Some("readiness-fixture"), &routes, cx));
+        assert_eq!(slot.read(cx).content.source_revision, Some(2));
+        assert_eq!(slot.read(cx).content.source.as_ref(), "α + γ");
+        assert!(Arc::ptr_eq(&slot.read(cx).content.context, &routed.context));
+
+        // Equal source still rebinds the layout branch; observing hidden
+        // pending content must be equivalent to the old update path.
+        use crate::ui::layout_readiness::{Token, observe, track};
+        let active = Token::branch();
+        active.set_descendants_active(true);
+        let hidden = Token::branch();
+        slot.read(cx).layout_ready.set_ready(false);
+        let unchanged = Arc::clone(&slot.read(cx).content);
+        assert!(ContentView::reuse_child(
+            &slot, "math", "α + γ", Some("readiness-fixture"), Some(&active),
+            &routes, Placement::Inline, cx,
+        ));
+        let (_, observed) = observe(Default::default(), || track(&slot.read(cx).layout_ready));
+        assert!(!observed.is_ready());
+        assert!(ContentView::reuse_child(
+            &slot, "math", "α + γ", Some("readiness-fixture"), Some(&hidden),
+            &routes, Placement::Inline, cx,
+        ));
+        assert!(observed.is_ready());
+        assert!(Arc::ptr_eq(&slot.read(cx).content, &unchanged));
     });
 }
 
@@ -903,6 +932,23 @@ fn native_rich_text_prepares_behind_fallback_and_keeps_ready_replacements_visibl
                 !view.ready(cx),
                 "an unparsed native document must keep the source fallback"
             );
+            assert!(!view.ready(cx));
+            // Keep the old native document alive while replacing its root.
+            // A weak pending witness must not block this new ready root.
+            let previous = view.fields.rich_text["initial"]
+                .readiness_witness()
+                .upgrade()
+                .unwrap();
+            show(content, "brief", "<p>Ready replacement</p>", cx);
+            let _ = content.render(window, cx);
+            assert!(!previous.read(cx).is_ready());
+            assert!(content.rendered.read(cx).ready(cx));
+            drop(previous);
+
+            // A new unparsed document must still establish its own fallback.
+            show(content, "initial", &html, cx);
+            let _ = content.render(window, cx);
+            assert!(!content.rendered.read(cx).ready(cx));
         });
     });
     window.run_until_parked();

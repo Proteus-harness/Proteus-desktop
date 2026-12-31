@@ -156,6 +156,13 @@ fn oriented_thumbnail(
     orientation: Orientation,
     edge: u32,
 ) -> image::RgbaImage {
+    if matches!(orientation, Orientation::FlipHorizontal | Orientation::Rotate180)
+        && let DynamicImage::ImageRgb8(source) = &image
+        && reuse_rgb_dimensions(source.width(), source.height(), edge)
+        && source.color_space() == image::metadata::Cicp::SRGB
+    {
+        return reflected_rgb_bgra(source, orientation == Orientation::Rotate180);
+    }
     if let Some((reverse_x, reverse_y)) = quarter_turn(orientation) {
         if let DynamicImage::ImageRgba8(source) = &mut image
             && source.width() == source.height()
@@ -274,6 +281,27 @@ fn quarter_turn_rgb_bgra(view: &QuarterTurn<'_, image::RgbImage>) -> image::Rgba
         .expect("one BGRA pixel per oriented RGB pixel")
 }
 
+// A same-size reflection has no filtering. Read each source pixel in its
+// display order and write BGRA directly, without first mutating the RGB image.
+#[inline(never)]
+fn reflected_rgb_bgra(source: &image::RgbImage, reverse_rows: bool) -> image::RgbaImage {
+    let (width, height) = source.dimensions();
+    let count = width as usize * height as usize;
+    let (pixels, _) = source.as_raw()[..count * 3].as_chunks::<3>();
+    let color = |&[r, g, b]: &[u8; 3]| [b, g, r, 255];
+    let output: Vec<[u8; 4]> = if reverse_rows {
+        pixels.iter().rev().map(color).collect()
+    } else {
+        let mut output = Vec::with_capacity(count);
+        for row in pixels.chunks_exact(width as usize) {
+            output.extend(row.iter().rev().map(color));
+        }
+        output
+    };
+    image::RgbaImage::from_raw(width, height, output.into_flattened())
+        .expect("one BGRA pixel per oriented RGB pixel")
+}
+
 // The long edge bounds both dimensions. Round the other one only once, even
 // for animated frames that must be rescaled again as the budget shrinks.
 fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
@@ -350,12 +378,88 @@ fn bgra(mut rgba: image::RgbaImage) -> image::RgbaImage {
 }
 
 pub(in crate::ui) fn prepare<'a>(bytes: impl Into<Cow<'a, [u8]>>, edge: u32) -> Result<Preview> {
-    decode(bytes.into(), edge.clamp(1, 384))
+    decode(Encoded::from(bytes.into()), edge.clamp(1, 384), None)
 }
 
+#[cfg(test)]
 pub(super) fn large(bytes: Vec<u8>) -> Result<Preview> {
+    decode(Encoded::Owned(bytes), 4096, None)
+}
+
+pub(super) fn large_while_owned(bytes: Vec<u8>, owner: &std::sync::Weak<()>) -> Result<Preview> {
     // Keep a single foreground texture under 64 MiB even on a HiDPI screen.
-    decode(Cow::Owned(bytes), 4096)
+    // A dead dialog's worker still holds its reservation until it returns.
+    decode(
+        Encoded::Owned(bytes),
+        4096,
+        Some(&|| owner.strong_count() != 0),
+    )
+}
+
+pub(super) fn large_shared_while_owned(
+    bytes: Arc<Vec<u8>>,
+    owner: &std::sync::Weak<()>,
+) -> Result<Preview> {
+    decode(
+        Encoded::Shared(bytes),
+        4096,
+        Some(&|| owner.strong_count() != 0),
+    )
+}
+
+// The decoder owns this input token. Shared drafts lend the same bytes and
+// release their Arc at the same decoder boundary as a formerly owned Vec.
+enum Encoded<'a> {
+    Borrowed(&'a [u8]),
+    Owned(Vec<u8>),
+    Shared(Arc<Vec<u8>>),
+}
+
+impl<'a> From<Cow<'a, [u8]>> for Encoded<'a> {
+    fn from(bytes: Cow<'a, [u8]>) -> Self {
+        match bytes {
+            Cow::Borrowed(bytes) => Self::Borrowed(bytes),
+            Cow::Owned(bytes) => Self::Owned(bytes),
+        }
+    }
+}
+
+impl AsRef<[u8]> for Encoded<'_> {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+            Self::Shared(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
+impl std::ops::Deref for Encoded<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.as_ref()
+    }
+}
+
+impl Encoded<'_> {
+    fn into_owned(self) -> Vec<u8> {
+        match self {
+            Self::Borrowed(bytes) => bytes.to_vec(),
+            Self::Owned(bytes) => bytes,
+            // The owned JPEG handoff is preserved. Transfer the allocation if
+            // there is no other owner, otherwise the decoder needs one copy.
+            Self::Shared(bytes) => Arc::unwrap_or_clone(bytes),
+        }
+    }
+}
+
+type OwnerCheck<'a> = Option<&'a dyn Fn() -> bool>;
+
+fn check_owner(owner: OwnerCheck<'_>) -> Result<()> {
+    if owner.is_some_and(|live| !live()) {
+        bail!("image viewer was closed");
+    }
+    Ok(())
 }
 
 /// The pinned JPEG decoder reads the entire input into a new empty Vec
@@ -405,7 +509,8 @@ impl Seek for OwnedJpeg {
     }
 }
 
-fn decode(bytes: Cow<'_, [u8]>, edge: u32) -> Result<Preview> {
+fn decode(bytes: Encoded<'_>, edge: u32, owner: OwnerCheck<'_>) -> Result<Preview> {
+    check_owner(owner)?;
     let format = image::guess_format(&bytes)?;
     if !matches!(
         format,
@@ -424,13 +529,14 @@ fn decode(bytes: Cow<'_, [u8]>, edge: u32) -> Result<Preview> {
             }
         }
         ImageFormat::Gif => {
-            if let Some(frames) = row_resize::stream_gif(&bytes, edge)? {
+            if let Some(frames) = row_resize::stream_gif(&bytes, edge, owner)? {
                 frames
             } else {
                 animation(
                     image::codecs::gif::GifDecoder::new(Cursor::new(&bytes))?,
                     edge,
                     "GIF",
+                    owner,
                 )?
             }
         }
@@ -438,12 +544,11 @@ fn decode(bytes: Cow<'_, [u8]>, edge: u32) -> Result<Preview> {
             let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(&bytes))?;
             if decoder.has_animation() {
                 decoder.set_background_color(image::Rgba([0, 0, 0, 0]))?;
-                animation(decoder, edge, "WebP")?
+                animation(decoder, edge, "WebP", owner)?
             } else {
                 let (width, height) = decoder.dimensions();
                 if reuse_rgb_dimensions(width, height, edge)
-                    && u64::from(width) * u64::from(height)
-                        >= (16 * 1024 * 1024u64).div_ceil(3)
+                    && u64::from(width) * u64::from(height) >= (16 * 1024 * 1024u64).div_ceil(3)
                 {
                     still_impl::<true>(decoder, edge, format)?
                 } else {
@@ -451,7 +556,10 @@ fn decode(bytes: Cow<'_, [u8]>, edge: u32) -> Result<Preview> {
                 }
             }
         }
-        ImageFormat::Jpeg if matches!(bytes, Cow::Owned(_)) && bytes.len() >= 64 * 1024 => {
+        ImageFormat::Jpeg
+            if matches!(bytes, Encoded::Owned(_) | Encoded::Shared(_))
+                && bytes.len() >= 64 * 1024 =>
+        {
             // Keep the same reader/decoder limits and orientation path.
             let mut reader =
                 ImageReader::with_format(OwnedJpeg(Cursor::new(bytes.into_owned())), format);
@@ -472,6 +580,7 @@ fn decode(bytes: Cow<'_, [u8]>, edge: u32) -> Result<Preview> {
             still(reader.into_decoder()?, edge, format)?
         }
     };
+    check_owner(owner)?;
     let pixels = frames
         .iter()
         .map(|frame| u64::from(frame.buffer().width()) * u64::from(frame.buffer().height()))
@@ -559,6 +668,7 @@ fn animation<'a>(
     mut decoder: impl ImageDecoder + AnimationDecoder<'a>,
     edge: u32,
     format: &str,
+    owner: OwnerCheck<'_>,
 ) -> Result<Vec<Frame>> {
     let (width, height) = decoder.dimensions();
     check_dimensions(width, height, decoder.total_bytes())?;
@@ -576,17 +686,26 @@ fn animation<'a>(
     // Iterate, never collect full-size frames. The decoder's disposal canvas
     // remains bounded by source dimensions; each returned full frame is moved
     // into resizing and freed before the following frame is requested.
-    for frame in decoder.into_frames() {
+    let mut source = decoder.into_frames();
+    loop {
+        // No stale viewer should pull another full-size frame just to throw
+        // its pixels away. Check before the iterator performs decoding.
+        check_owner(owner)?;
+        let Some(frame) = source.next() else {
+            break;
+        };
         if frames.len() == MAX_FRAMES {
             bail!("{format} превышает лимит 256 кадров; анимация не усечена");
         }
         let frame = frame?;
+        check_owner(owner)?;
         let count = frames.len() as u64 + 1;
         let next_edge = animation_edge(actual_edge, count);
         if next_edge < actual_edge {
             actual_edge = next_edge;
             let (w, h) = fit(width, height, actual_edge);
             resize_previous_frames(&mut frames, w, h, row_resize);
+            check_owner(owner)?;
         }
         let delay = frame.delay();
         let image = DynamicImage::ImageRgba8(frame.into_buffer());

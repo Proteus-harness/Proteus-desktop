@@ -1,10 +1,7 @@
 //! The layout as a whole: the tree, which pane has the focus, the preview
 //! tab, and what can be read from them.
 
-use std::{
-    collections::{HashSet, VecDeque},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +25,7 @@ pub struct TabLayout {
     pub next_id: u32,
     /// Closed regular tabs in this window; navigation state is not persisted.
     #[serde(skip)]
-    pub(super) closed: VecDeque<super::ClosedTab>,
+    pub(super) closed: super::history::ClosedHistory,
 }
 
 /// A fresh layout: one empty pane for chats and documents.
@@ -40,7 +37,7 @@ impl Default for TabLayout {
             preview: None,
             last_chat: None,
             next_id: 1,
-            closed: VecDeque::new(),
+            closed: Default::default(),
         }
     }
 }
@@ -123,7 +120,7 @@ impl TabLayout {
             root: self.root.clone(),
             preview: self.preview.clone(),
             last_chat: self.last_chat.clone(),
-            closed: VecDeque::new(),
+            closed: Default::default(),
             ..*self
         }
     }

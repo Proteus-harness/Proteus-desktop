@@ -3,7 +3,10 @@
 
 use anyhow::{Result, bail};
 
-const ASPECT_CACHE_MIN_BYTES: usize = 32 * 1024;
+// A moderate accepted SVG already owns the XML tree needed to resolve
+// dimensions. Keep that scalar result rather than parsing the document again
+// on first preparation, while leaving tiny validation-only icons cheap.
+const ASPECT_CACHE_MIN_BYTES: usize = 4 * 1024;
 
 pub fn validate(source: &str) -> Result<()> {
     validated_document(source).map(|_| ())
@@ -51,15 +54,15 @@ fn root_aspect(root: roxmltree::Node<'_, '_>) -> Option<f64> {
     ) {
         return Some(width / height);
     }
-    let values: Vec<_> = root
+    let mut parts = root
         .attribute("viewBox")?
         .split(|ch: char| ch.is_whitespace() || ch == ',')
-        .filter(|part| !part.is_empty())
-        .take(5) // Four coordinates plus a sentinel for extra arguments.
-        .map(str::parse::<f64>)
-        .collect::<Result<_, _>>()
-        .ok()?;
-    if values.len() == 4
+        .filter(|part| !part.is_empty());
+    let mut values = [0.; 4];
+    for value in &mut values {
+        *value = parts.next()?.parse::<f64>().ok()?;
+    }
+    if parts.next().is_none()
         && values.iter().all(|value| value.is_finite())
         && values[2] > 0.
         && values[3] > 0.
@@ -104,6 +107,32 @@ mod tests {
         for value in ["", "0", "-1px", "NaN", "inf", "100%", "1em", "1rem"] {
             assert_eq!(physical_length(value), None, "{value}");
         }
+    }
+
+    #[test]
+    fn moderate_svg_records_the_validated_aspect_but_rejects_the_same_bad_sources() {
+        use super::super::widget::SvgSource;
+        for (attributes, expected) in [
+            ("viewBox=\"0,0,20,10\"", Some(2.)),
+            ("viewBox=\"0 0 30 10 extra\"", None),
+            ("viewBox=\"0 0 NaN 10\"", None),
+            ("viewBox=\"0 0 30\"", None),
+            ("viewBox=\"0 0 30 0\"", None),
+            (
+                "width=\"2in\" height=\"96px\" viewBox=\"0 0 1 1\"",
+                Some(2.),
+            ),
+        ] {
+            let text = format!("<svg {attributes}>{}</svg>", "<g/>".repeat(1200));
+            assert!((ASPECT_CACHE_MIN_BYTES..32 * 1024).contains(&text.len()));
+            let source = SvgSource::from(text.clone());
+            validate_and_record_aspect(&source).unwrap();
+            source.remember_intrinsic_aspect(|| panic!("validated aspect must already exist"));
+            assert_eq!(source.intrinsic_aspect(), expected);
+            assert_eq!(intrinsic_aspect(&text), expected);
+        }
+        let bad = SvgSource::from(format!("<svg><script/>{}</svg>", "<g/>".repeat(1200)));
+        assert!(validate_and_record_aspect(&bad).is_err());
     }
 
     #[test]

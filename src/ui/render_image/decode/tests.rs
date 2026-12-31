@@ -257,6 +257,122 @@ fn small_rasters_and_animations_are_never_upscaled() {
 }
 
 #[::core::prelude::v1::test]
+fn closed_viewer_does_not_pull_another_decoded_animation_frame() {
+    use std::cell::{Cell, RefCell};
+    struct Counted<'a> {
+        gif: image::codecs::gif::GifDecoder<Cursor<&'a [u8]>>,
+        pulls: &'a Cell<usize>,
+        owner: &'a RefCell<Option<Arc<()>>>,
+    }
+    impl ImageDecoder for Counted<'_> {
+        fn dimensions(&self) -> (u32, u32) {
+            self.gif.dimensions()
+        }
+        fn color_type(&self) -> image::ColorType {
+            self.gif.color_type()
+        }
+        fn set_limits(&mut self, limits: Limits) -> image::ImageResult<()> {
+            self.gif.set_limits(limits)
+        }
+        fn orientation(&mut self) -> image::ImageResult<Orientation> {
+            self.gif.orientation()
+        }
+        fn read_image(self, bytes: &mut [u8]) -> image::ImageResult<()> {
+            self.gif.read_image(bytes)
+        }
+        fn read_image_boxed(self: Box<Self>, bytes: &mut [u8]) -> image::ImageResult<()> {
+            (*self).read_image(bytes)
+        }
+    }
+    impl<'a> AnimationDecoder<'a> for Counted<'a> {
+        fn into_frames(self) -> image::Frames<'a> {
+            let pulls = self.pulls;
+            let owner = self.owner;
+            image::Frames::new(Box::new(self.gif.into_frames().inspect(move |_| {
+                pulls.set(pulls.get() + 1);
+                owner.borrow_mut().take();
+            })))
+        }
+    }
+    let bytes = gif(12, 64, 48);
+    let owner = Arc::new(());
+    let alive = Arc::downgrade(&owner);
+    let owner = RefCell::new(Some(owner));
+    let pulls = Cell::new(0);
+    let result = animation(
+        Counted {
+            gif: image::codecs::gif::GifDecoder::new(Cursor::new(bytes.as_slice())).unwrap(),
+            pulls: &pulls,
+            owner: &owner,
+        },
+        4096,
+        "GIF",
+        Some(&|| alive.strong_count() != 0),
+    );
+    assert_eq!(result.err().unwrap().to_string(), "image viewer was closed");
+    assert_eq!(pulls.get(), 1);
+    assert_eq!(alive.strong_count(), 0);
+}
+
+#[::core::prelude::v1::test]
+fn live_viewer_animation_matches_normal_frame_pixels_and_delay() {
+    let owner = Arc::new(());
+    let alive = Arc::downgrade(&owner);
+    for bytes in [
+        gif(12, 64, 48),
+        include_bytes!("testdata/animated-40.webp").to_vec(),
+    ] {
+        let source = Arc::new(bytes);
+        let expected = large((*source).clone()).unwrap();
+        for actual in [
+            large_while_owned((*source).clone(), &alive).unwrap(),
+            large_shared_while_owned(source.clone(), &alive).unwrap(),
+        ] {
+            assert_eq!(actual.pixels, expected.pixels);
+            assert_eq!(actual.image.frame_count(), expected.image.frame_count());
+            for index in 0..actual.image.frame_count() {
+                assert_eq!(actual.image.as_bytes(index), expected.image.as_bytes(index));
+                assert_eq!(actual.image.delay(index), expected.image.delay(index));
+                assert_eq!(actual.image.size(index), expected.image.size(index));
+            }
+        }
+        assert_eq!(Arc::strong_count(&source), 1);
+    }
+    for invalid in [
+        vec![0; 8],
+        include_bytes!("testdata/overlong-257.webp").to_vec(),
+    ] {
+        let source = Arc::new(invalid);
+        let expected = large((*source).clone()).err().unwrap().to_string();
+        assert_eq!(
+            large_while_owned((*source).clone(), &alive)
+                .err()
+                .unwrap()
+                .to_string(),
+            expected
+        );
+        assert_eq!(
+            large_shared_while_owned(source.clone(), &alive)
+                .err()
+                .unwrap()
+                .to_string(),
+            expected
+        );
+        assert_eq!(Arc::strong_count(&source), 1);
+    }
+    drop(owner);
+    let source = Arc::new(vec![0; 8]);
+    assert_eq!(
+        large_shared_while_owned(source.clone(), &alive)
+            .err()
+            .unwrap()
+            .to_string(),
+        "image viewer was closed"
+    );
+    assert_eq!(Arc::strong_count(&source), 1);
+}
+
+#[::core::prelude::v1::test]
 fn animated_webp_preserves_frames_delays_colors_and_shared_pixel_budget() {
     let bytes = include_bytes!("testdata/animated-40.webp");
     let preview = prepare(bytes.to_vec(), 384).unwrap();
@@ -578,13 +694,14 @@ fn streamed_opaque_gif_keeps_frame_pixels_disposal_and_delays() {
         }
     }
     for edge in [384, 4096] {
-        let actual = row_resize::stream_gif(&bytes, edge)
+        let actual = row_resize::stream_gif(&bytes, edge, None)
             .unwrap()
             .expect("full opaque frames can stream");
         let expected = animation(
             image::codecs::gif::GifDecoder::new(Cursor::new(&bytes)).unwrap(),
             edge,
             "GIF",
+            None,
         )
         .unwrap();
         assert_eq!(actual.len(), expected.len());
@@ -595,6 +712,22 @@ fn streamed_opaque_gif_keeps_frame_pixels_disposal_and_delays() {
             assert!(actual.buffer().as_raw() == expected.buffer().as_raw());
         }
     }
+    // The streaming path checks once before its metadata probe, once per
+    // metadata record including EOF, and before every raster frame. On
+    // closure after frame one, frame two must not be admitted.
+    let owner = Arc::new(());
+    let alive = Arc::downgrade(&owner);
+    let owner = std::cell::RefCell::new(Some(owner));
+    let checks = std::cell::Cell::new(0);
+    let result = row_resize::stream_gif(&bytes, 384, Some(&|| {
+        checks.set(checks.get() + 1);
+        if checks.get() == 7 {
+            owner.borrow_mut().take();
+        }
+        alive.strong_count() != 0
+    }));
+    assert_eq!(result.err().unwrap().to_string(), "image viewer was closed");
+    assert_eq!(checks.get(), 7);
 }
 
 #[::core::prelude::v1::test]
@@ -978,4 +1111,38 @@ fn identity_static_webp_reuses_rgb_allocation_without_changing_display_samples()
     let actual = large(bytes).unwrap();
     assert_eq!(actual.pixels, u64::from(width) * u64::from(height));
     assert_eq!(actual.image.as_bytes(0).unwrap(), expected[0].buffer().as_raw());
+}
+
+#[test]
+fn reflected_identity_rgb_jpeg_viewer_matches_unfused_orientation() {
+    let (w, h) = (2049, 1537);
+    let source = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([(x * 13) as u8, (y * 29) as u8, ((x + y) * 11) as u8])
+    });
+    let mut encoded = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 82)
+        .encode(source.as_raw(), w, h, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    drop(source);
+    for (tag, orientation) in [
+        (2, Orientation::FlipHorizontal),
+        (3, Orientation::Rotate180),
+        (4, Orientation::FlipVertical),
+    ] {
+        let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+        exif[24] = tag;
+        let mut tagged = encoded[..2].to_vec();
+        tagged.extend_from_slice(&[0xff, 0xe1]);
+        tagged.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        tagged.extend_from_slice(&exif);
+        tagged.extend_from_slice(&encoded[2..]);
+        let mut baseline = image::load_from_memory(&encoded).unwrap();
+        baseline.apply_orientation(orientation);
+        let expected = dynamic_bgra(baseline);
+        let actual = large(tagged).unwrap();
+        assert_eq!(actual.pixels, u64::from(w) * u64::from(h));
+        let size = actual.image.size(0);
+        assert_eq!((size.width.0 as u32, size.height.0 as u32), (w, h));
+        assert_eq!(actual.image.as_bytes(0).unwrap(), expected.as_raw());
+    }
 }
