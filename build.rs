@@ -73,7 +73,10 @@ fn main() {
     {
         println!("cargo:rustc-link-arg-bin=proteus-native=-Wl,-z,pack-relative-relocs,--icf=safe");
         // Pass the script directly to the driver: -Wl, would split paths containing commas.
-        let layout = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/text-layout.ld");
+        // A cached build script may have been compiled in a different checkout.
+        // Read the active manifest directory when the script actually runs.
+        let root = std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory");
+        let layout = Path::new(&root).join("scripts/text-layout.ld");
         println!("cargo:rerun-if-changed={}", layout.display());
         println!(
             "cargo:rustc-link-arg-bin=proteus-native=-T{}",

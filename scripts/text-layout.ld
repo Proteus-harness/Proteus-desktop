@@ -26,6 +26,23 @@ SECTIONS {
     *(.text.*zbus*)
     *(.text.*object_server*)
 
+    /* Remote pairing, network discovery, TLS and the remote transport. */
+    *(.text.*proteus_remote*)
+    *(.text.*iroh*)
+    *(.text.*noq_*)
+    *(.text.*n0_dns*)
+    *(.text.*netlink*)
+    *(.text.*rustls*)
+    *(.text.*reqwest*)
+    *(.text.*hyper*)
+    *(.text.*_2h2*)
+
+    /* Keep rich views and image codecs off the plain chat path. */
+    *(.text.*declarative*)
+    *(.text.*render_image*)
+    *(.text.*markdown*)
+    *(.text.*html5ever*)
+    *(.text.*_3exr*)
     *(.text.*image_webp*)
     *(.text.*tiff*)
     *(.text.*zune_jpeg*)

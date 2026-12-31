@@ -92,6 +92,21 @@ class BuildCommitIntegrationTests(unittest.TestCase):
         path = Path(self.git("rev-parse", "--git-path", name))
         return (self.checkout / path).resolve()
 
+    def test_cached_build_script_uses_running_checkout_for_layout(self):
+        # A shared target may reuse a build script compiled before moving the tree.
+        binary = self.root / "build-script"
+        compile_env = dict(self.env, CARGO_PKG_NAME="proteus-native",
+                           CARGO_MANIFEST_DIR=str(self.root / "old checkout"))
+        subprocess.run(["rustc", "--edition=2024", "build.rs", "-o", binary],
+                       cwd=self.checkout, env=compile_env, check=True)
+        run_env = dict(compile_env, CARGO_MANIFEST_DIR=str(self.checkout),
+                       PROFILE="release", TARGET="x86_64-unknown-linux-gnu")
+        lines = subprocess.check_output([binary], cwd=self.checkout, env=run_env,
+                                        text=True).splitlines()
+        layout = self.checkout / "scripts/text-layout.ld"
+        self.assertIn(f"cargo:rerun-if-changed={layout}", lines)
+        self.assertIn(f"cargo:rustc-link-arg-bin=proteus-native=-T{layout}", lines)
+
     def test_linux_native_relinks_when_only_the_text_layout_changes(self):
         host = subprocess.check_output(["rustc", "-vV"], env=self.env, text=True)
         if "host: x86_64-unknown-linux-gnu" not in host:
