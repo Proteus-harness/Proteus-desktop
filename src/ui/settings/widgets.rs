@@ -106,30 +106,8 @@ pub(super) fn section(
     body: impl IntoElement,
     cx: &App,
 ) -> Div {
-    let theme = cx.theme();
     crate::ui::shared::section()
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap_x_3()
-                .gap_y_1p5()
-                .items_end()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .flex_basis(prefs::scaled(200.))
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(div().text_sm().font_semibold().child(title.into()))
-                        .children(hint.map(|hint| {
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(hint)
-                        })),
-                )
-                .children(action.map(|action| div().ml_auto().max_w_full().child(action))),
-        )
+        .child(crate::ui::shared::section_header(title, hint, action, cx.theme().muted_foreground))
         .child(body)
 }
 

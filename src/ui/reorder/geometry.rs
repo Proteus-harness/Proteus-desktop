@@ -2,7 +2,6 @@
 use crate::ui::motion;
 use gpui_kit::{Pixels, SharedString};
 use std::borrow::Cow;
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use std::time::Instant;
@@ -13,63 +12,9 @@ pub(super) struct Pending {
     pub revision: Option<u64>,
 }
 
-struct Position {
-    from: Pixels,
-    target: Pixels,
-    tween: motion::Tween,
-}
-
-/// Animate a visual offset without changing a virtual row's measured slot.
-#[derive(Default)]
-pub(super) struct Shift(Option<Position>);
-
-impl Shift {
-    pub fn update(&mut self, target: Pixels, now: Instant, animate: bool) -> (Pixels, bool) {
-        if !animate {
-            self.0 = (target != Pixels::default()).then(|| Position {
-                from: target,
-                target,
-                tween: motion::Tween::start_at(Duration::ZERO, now),
-            });
-            return (target, false);
-        }
-        let current = self
-            .0
-            .as_ref()
-            .map_or(Pixels::default(), |shift| shift.sample(now));
-        if self
-            .0
-            .as_ref()
-            .map_or(Pixels::default(), |shift| shift.target)
-            != target
-        {
-            self.0 = Some(Position {
-                from: current,
-                target,
-                tween: motion::Tween::start_at(motion::FAST, now),
-            });
-        }
-        (current, current != target)
-    }
-}
-
-/// Which measured sibling slot this row fills during a virtual drag. Ranks
-/// come from the settled list, so moving the rendered row cannot change the
-/// insertion point under the pointer.
-pub(super) fn virtual_displacement(
-    source: usize,
-    target: usize,
-    after: bool,
-    row: usize,
-) -> Ordering {
-    if row > source && (row < target || row == target && after) {
-        Ordering::Less
-    } else if row < source && (row > target || row == target && !after) {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
-    }
-}
+pub(super) use crate::primitives::geometry::virtual_displacement;
+use crate::ui::surfaces::reorder::Position;
+pub(super) use crate::ui::surfaces::reorder::Shift;
 
 /// Only changes of relative row order start a FLIP transition. Ordinary
 /// layout (a disclosure opening, wrapping text, an inserted row) owns its
@@ -196,18 +141,6 @@ pub(super) fn keyboard_target(
         Some(Some(ids[at - 1].clone()))
     } else {
         None
-    }
-}
-
-impl Position {
-    pub fn sample(&self, now: Instant) -> Pixels {
-        let progress = self.tween.linear(now);
-        if progress == 1. {
-            // Interpolation can round away from a fractional endpoint and keep
-            // requesting frames even after the tween has finished.
-            return self.target;
-        }
-        self.from + (self.target - self.from) * motion::ease_enter(progress)
     }
 }
 

@@ -62,6 +62,29 @@ pub(crate) fn tool_count(count: usize, reasoning: usize) -> String {
 pub(crate) const BAR_HEIGHT: f32 = 38.;
 pub(crate) const SURFACE_INSET_Y: f32 = 4.;
 
+pub(crate) const TAB_MAX_WIDTH: f32 = 240.;
+
+pub(crate) fn tab_strip<T: Styled>(strip: T, fill: Hsla) -> T {
+    strip
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .h(scaled(BAR_HEIGHT))
+        .px_1()
+        .bg(fill)
+}
+
+pub(crate) fn tab_target<T: Styled>(tab: T, pinned: bool, ink: Hsla) -> T {
+    tab.relative()
+        .h_full()
+        .flex_none()
+        .max_w(scaled(if pinned { 140. } else { TAB_MAX_WIDTH }))
+        .px_3()
+        .gap_2()
+        .text_sm()
+        .text_color(ink)
+}
+
 pub(crate) fn tab_surface(radius: gpui_kit::Pixels) -> Div {
     let inset = gpui_kit::rems(SURFACE_INSET_Y / 16.);
     div()
@@ -75,6 +98,36 @@ pub(crate) fn tab_surface(radius: gpui_kit::Pixels) -> Div {
 
 pub(crate) fn section() -> Div {
     div().flex().flex_col().gap_1p5()
+}
+
+pub(crate) fn section_header(
+    title: impl Into<SharedString>,
+    hint: Option<SharedString>,
+    action: Option<impl IntoElement>,
+    muted: Hsla,
+) -> Div {
+    horizontal()
+        .flex_wrap()
+        .gap_x_3()
+        .gap_y_1p5()
+        .items_end()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .flex_basis(scaled(200.))
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.into()),
+                )
+                .children(hint.map(|text| div().text_xs().text_color(muted).child(text))),
+        )
+        .children(action.map(|a| div().ml_auto().max_w_full().child(a)))
 }
 
 pub(crate) fn card(radius: gpui_kit::Pixels) -> Div {

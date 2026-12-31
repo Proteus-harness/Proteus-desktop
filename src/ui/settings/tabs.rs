@@ -6,8 +6,8 @@ use gpui_kit::*;
 
 use super::{SettingsView, nav::page_icon, widgets::hashed_id};
 use crate::settings::catalog::{MODEL_SLOT, PageId};
-use crate::ui::tabs::{BAR_HEIGHT, StripTab};
-use crate::ui::{extensions, prefs};
+use crate::ui::tabs::StripTab;
+use crate::ui::extensions;
 
 #[derive(Default)]
 pub(super) struct Tabs {
@@ -148,14 +148,7 @@ impl SettingsView {
     }
 
     pub(super) fn tab_strip(&self, cx: &App) -> Stateful<Div> {
-        h_flex()
-            .id("settings-tabs")
-            .w_full()
-            .min_w_0()
-            .flex_none()
-            .h(prefs::scaled(BAR_HEIGHT))
-            .px_1()
-            .bg(cx.theme().sidebar)
+        crate::ui::shared::tab_strip(h_flex().id("settings-tabs"), cx.theme().sidebar)
             .overflow_x_scroll()
             .track_scroll(&self.tabs.strip)
     }

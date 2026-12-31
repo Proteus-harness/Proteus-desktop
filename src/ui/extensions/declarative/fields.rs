@@ -328,12 +328,9 @@ impl DeclarativeView {
             } => {
                 // A searchable picker uses the header line as the input, with
                 // the page title as its resting caption (e.g. Model · provider).
-                let hint: SharedString = title
-                    .as_ref()
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or(placeholder)
-                    .clone()
-                    .into();
+                let hint: SharedString = crate::ui::surfaces::model_picker::hint(
+                    title.as_deref(), placeholder,
+                ).into();
                 let options = options.iter().map(|option| crate::ui::picker::ChoiceRef {
                     label: option.label.as_str(),
                     value: &option.value,

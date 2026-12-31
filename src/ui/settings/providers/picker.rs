@@ -2,7 +2,7 @@
 //! The extension reads the same window-scoped values under picker[provider].
 use super::*;
 use crate::ui::settings::widgets::selector_menu;
-use crate::ui::{prefs, reorder};
+use crate::ui::{prefs, reorder, surfaces::providers as shared};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -233,54 +233,39 @@ impl SettingsView {
                 let copy = id.to_owned();
                 let provider = provider.to_owned();
                 let name = id.to_owned();
-                let controls = h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(kit::copy_button(
+                let controls = shared::model_controls(
+                    kit::copy_button(
                         hashed_id("copy-provider-model", &key),
-                        "Скопировать ID модели",
+                        shared::COPY,
                         move |_| Some(copy.clone()),
-                    ))
-                    .when(!levels.is_empty(), |row| {
-                        row.child(effort_menu(&provider, id, levels, hidden))
-                    })
-                    .child(
-                        kit::switch(hashed_id("model-visible", &key))
-                            .checked(visible)
-                            .hint("Показывать в списке моделей чата", cx)
-                            .on_click(move |checked, _, cx| {
-                                Picker::update(&provider, cx, |prefs| {
-                                    if *checked {
-                                        prefs.hidden.remove(&name);
-                                    } else {
-                                        prefs.hidden.insert(name.clone());
-                                    }
-                                })
-                            }),
-                    );
-                let row = h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .px_4()
-                    .py_1p5()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        mono_line(id.to_owned(), cx)
-                            .flex_1()
-                            .text_sm()
-                            .when(!visible, |label| {
-                                label.text_color(cx.theme().muted_foreground)
-                            }),
-                    )
-                    .child(reorder::controls(controls));
+                    ),
+                    (!levels.is_empty()).then(|| effort_menu(&provider, id, levels, hidden)),
+                    kit::switch(hashed_id("model-visible", &key))
+                        .checked(visible)
+                        .hint(shared::VISIBLE, cx)
+                        .on_click(move |checked, _, cx| {
+                            Picker::update(&provider, cx, |prefs| {
+                                if *checked {
+                                    prefs.hidden.remove(&name);
+                                } else {
+                                    prefs.hidden.insert(name.clone());
+                                }
+                            })
+                        }),
+                );
+                let row = shared::model_row(
+                    mono_line(id.to_owned(), cx),
+                    reorder::controls(controls),
+                    visible,
+                    cx.theme().muted_foreground,
+                );
                 reorder::Row::new(id.to_owned(), id.to_owned(), row)
             })
             .collect();
         let (hint, body) = if ids.is_empty() {
             (
                 None,
-                note("Для этого подключения пока нет известных моделей.", cx).into_any_element(),
+                note(shared::EMPTY, cx).into_any_element(),
             )
         } else {
             let owner = provider.to_owned();
@@ -298,9 +283,9 @@ impl SettingsView {
             )
             .drag_on_move()
             .revision(prefs::visual_revision(cx));
-            (Some("Перетащите строку, чтобы изменить порядок. Переключатели меняют только список в чате.".into()),list.into_any_element())
+            (Some(shared::HINT.into()), list.into_any_element())
         };
-        crate::ui::settings::widgets::section("Модели провайдера", hint, None, card([body], cx), cx)
+        crate::ui::settings::widgets::section(shared::TITLE, hint, None, card([body], cx), cx)
             .into_any_element()
     }
 }
@@ -316,7 +301,7 @@ fn effort_menu(
         .iter()
         .filter(|level| !hidden.is_some_and(|set| set.contains(**level)))
         .count();
-    let label = format!("Effort · {visible}/{}", levels.len());
+    let label = shared::effort_label(visible, levels.len());
     let levels: Vec<_> = levels.into_iter().map(str::to_owned).collect();
     let (provider, model) = (provider.to_owned(), model.to_owned());
     selector_menu(id, label, move |mut menu, _, _| {
@@ -358,30 +343,25 @@ fn effort_item(provider: String, model: String, level: String) -> PopupMenuItem 
         // The menu item itself handles keyboard activation and the outer inset.
         let toggle = toggle.clone();
         let switch = toggle.clone();
-        h_flex()
-            .id((id.clone(), "row"))
-            .aria_label(level.clone())
-            .aria_selected(!hidden)
-            .w(prefs::scaled(176.))
-            .gap_3()
-            .items_center()
-            .min_h(prefs::scaled(crate::ui::control_metrics::OPTION_HEIGHT))
-            .cursor_pointer()
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                toggle(cx);
-                window.refresh();
-            })
-            .child(mono_line(level.clone(), cx).min_w_0().flex_1().text_sm())
-            .child(
-                kit::switch(id.clone())
-                    .checked(!hidden)
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        switch(cx);
-                        window.refresh();
-                    }),
-            )
+        shared::effort_row(
+            mono_line(level.clone(), cx),
+            kit::switch(id.clone())
+                .checked(!hidden)
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    switch(cx);
+                    window.refresh();
+                }),
+        )
+        .id((id.clone(), "row"))
+        .aria_label(level.clone())
+        .aria_selected(!hidden)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            toggle(cx);
+            window.refresh();
+        })
     })
     .on_click(move |_, _, cx| activate(cx))
 }
