@@ -269,20 +269,11 @@ impl Chat {
                     .hint("Закрыть уведомление", cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.dismiss_notice(sequence, cx))),
             );
-        Some(
-            v_flex()
-                .absolute()
-                .bottom_2()
-                .left_0()
-                .right_0()
-                .px_6()
-                .items_center()
-                .child(motion::fade_in_if(
-                    note,
-                    ("info", sequence),
-                    message.shown_at.elapsed() < motion::BASE * 2,
-                )),
-        )
+        Some(motion::fade_in_if(
+            note,
+            ("info", sequence),
+            message.shown_at.elapsed() < motion::BASE * 2,
+        ))
     }
 }
 

@@ -15,7 +15,7 @@ use crate::ui::{motion, prefs};
 impl Render for Chat {
     /// The conversation: thread, pending requests and composer.
     /// Files dropped anywhere on it attach to the draft.
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_readonly_history(cx);
         let thread_entering = self
             .transcript_entered_at
@@ -217,7 +217,9 @@ impl Render for Chat {
                     .flex_1()
                     .min_h_0()
                     .child(self.thread_view.clone())
-                    .children(self.render_notice(cx)),
+                    .children(self.render_notice(cx).map(|note| {
+                        super::shared::chat_toast(window).child(note)
+                    })),
                 "thread-enter",
                 thread_entering,
             ))
@@ -271,7 +273,9 @@ impl Render for Chat {
                     cx.stop_propagation();
                 }
             }))
-            .children(self.render_status(cx))
+            .children(self.render_status(cx).map(|status| {
+                super::shared::chat_status(window).child(status)
+            }))
             .children(self.composer_host.as_ref().map(|host| host.view.clone()))
             .child(self.scrollbar.clone())
     }
@@ -405,9 +409,9 @@ impl Render for ChatListView {
             })
             .row_context(self.row_context.clone())
             .copy_source(self.copy_source.clone())
-            .footer(self.footer.clone(), move |_, cx| {
+            .footer(self.footer.clone(), move |window, cx| {
                 chat.render_part(cx, |chat, cx| {
-                    chat.render_feedback(thinking, reserve_stamp, indent_activity, cx)
+                    chat.render_feedback(thinking, reserve_stamp, indent_activity, window, cx)
                 })
             })
             .running(self.running)
@@ -430,6 +434,7 @@ impl Chat {
         thinking: bool,
         reserve_stamp: bool,
         indent_activity: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         if self.archived() {
@@ -447,10 +452,8 @@ impl Chat {
             return Empty.into_any_element();
         }
         let theme = cx.theme();
-        h_flex()
-            .w_full()
+        super::shared::chat_column(h_flex(), window)
             .justify_center()
-            .px_6()
             .child(
                 v_flex()
                     .w_full()

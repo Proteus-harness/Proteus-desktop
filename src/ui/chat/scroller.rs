@@ -1612,7 +1612,7 @@ impl RenderOnce for ChatList {
             None => (FooterState::default(), None),
         };
         let reading_gap =
-            crate::ui::prefs::scaled(super::composer::INPUT_GAP).to_pixels(window.rem_size());
+            crate::ui::prefs::scaled(super::spacing::INPUT_GAP).to_pixels(window.rem_size());
         let owner = self.step_on_frame.then(|| window.current_view());
         let selection_focus = window.use_keyed_state(
             ("chat-selection-scroll", self.state.entity_id()),

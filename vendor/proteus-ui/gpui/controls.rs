@@ -27,6 +27,52 @@ pub(crate) fn user_surface(
         .max_w(relative(0.85))
 }
 
+/// Transcript, live tail and composer share one column. The host owns only
+/// window safe areas, keyboard insets and the column's optional maximum width.
+pub(crate) fn chat_column<T: Styled>(body: T, window: &Window) -> T {
+    let body = body.w_full();
+    if window.viewport_size().width < window.rem_size() * 30. {
+        body.px_3()
+    } else {
+        body.px_6()
+    }
+}
+
+/// Short-lived confirmations float above the tail instead of changing the
+/// viewport height or making the scroll anchor follow the notification.
+pub(crate) fn chat_toast(window: &Window) -> Div {
+    chat_column(div().flex().flex_col(), window)
+        .absolute()
+        .bottom_2()
+        .left_0()
+        .right_0()
+        .items_center()
+}
+
+pub(crate) fn chat_status(window: &Window) -> Div {
+    chat_column(horizontal(), window).flex_none().justify_center()
+}
+
+pub(crate) fn panel_header() -> Div {
+    horizontal().flex_none().h_10().pl_4().pr_2().gap_1().text_sm()
+}
+
+pub(crate) fn tool_details() -> Div {
+    div().flex().flex_col().w_full().min_w_0().pl_5().gap_2()
+}
+
+pub(crate) fn code_header() -> Div {
+    horizontal().w_full().min_w_0().px_1p5().py_0p5().gap_1()
+}
+
+pub(crate) fn code_body() -> Div {
+    div().w_full().min_w_0().px_1p5().pb_1p5()
+}
+
+pub(crate) fn composer_frame(window: &Window) -> Div {
+    chat_column(horizontal().justify_center(), window).pb_4()
+}
+
 /// The recessed strip slides under the top edge of the editor.
 pub(crate) fn dock(background: Hsla, radius: gpui_kit::Pixels) -> Div {
     div()
@@ -185,6 +231,20 @@ pub(crate) fn activity_strip() -> Div {
 
 pub(crate) fn input_body() -> Div {
     div().flex().flex_col().w_full().gap_1().p_2()
+}
+
+/// Set gaps between controls and between wrapped rows, never inside a
+/// widget strip: each WidgetBar::slot already owns half that interval.
+pub(crate) fn input_controls() -> Div {
+    horizontal().gap_x_2().gap_y_1()
+}
+
+pub(crate) fn trailing_controls() -> Div {
+    horizontal().ml_auto().min_w_0().max_w_full().gap_2()
+}
+
+pub(crate) fn turn_line() -> Div {
+    horizontal().h_5().gap_1()
 }
 
 pub(crate) fn dock_color(background: Hsla, field: Hsla) -> Hsla {

@@ -13,11 +13,8 @@ use std::{
 };
 
 fn footer_row(always: bool, cx: &App) -> Div {
-    h_flex()
+    super::shared::turn_line()
         .font_family(cx.theme().font_family.clone())
-        .h_5()
-        .gap_1()
-        .items_center()
         .when(!always, |row| {
             // Keep the reserved line, but reveal it only over its own controls.
             row.opacity(0.).hover(|style| style.opacity(1.))

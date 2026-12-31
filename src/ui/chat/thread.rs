@@ -463,7 +463,7 @@ impl Chat {
         if !missing.is_empty() {
             self.fetch_images(missing, image_edge, cx);
         }
-        let row = h_flex()
+        let row = super::shared::chat_column(h_flex(), window)
             .on_prepaint(move |bounds, window, _| {
                 #[cfg(debug_assertions)]
                 if let Some((head, chain_moving)) = trace_chain {
@@ -479,9 +479,7 @@ impl Chat {
                     crate::startup_trace::first("chat.transcript.layout");
                 }
             })
-            .w_full()
             .justify_center()
-            .px_6()
             .pt(prefs::scaled(
                 spacing.top_px(ix == 0 && self.history.window_start() == 0),
             ))

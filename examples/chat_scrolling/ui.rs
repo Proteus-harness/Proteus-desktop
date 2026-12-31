@@ -12,6 +12,17 @@ mod wheel;
 
 pub(super) mod chat;
 
+#[path = "../../vendor/proteus-ui/gpui/controls.rs"]
+mod controls;
+
+mod surfaces {
+    use super::controls;
+
+    pub(super) mod fades {
+        include!("../../vendor/proteus-ui/gpui/fades.rs");
+    }
+}
+
 mod extensions {
     // This fixture has static native rows and no replaceable renderer packages.
     pub fn render_generation(_: &gpui_kit::App) -> u64 {

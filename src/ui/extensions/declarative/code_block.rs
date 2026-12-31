@@ -7,7 +7,7 @@
 use super::code_geometry::Width;
 use crate::ui::kit::{self, Frame as _, Hint as _};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -164,13 +164,7 @@ impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> RenderOnce for Shel
             .overflow_hidden()
             .gap_0p5()
             .children(header.then(|| {
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .px_1p5()
-                    .py_0p5()
-                    .gap_1()
+                crate::ui::shared::code_header()
                     .when(named, |header| {
                         header.child(
                             div()
@@ -196,11 +190,7 @@ impl<F: Fn(&mut Window, &mut App) -> SharedString + 'static> RenderOnce for Shel
                     .children(self.controls)
             }))
             .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .px_1p5()
-                    .pb_1p5()
+                crate::ui::shared::code_body()
                     .when(!header, |body| body.pt_1p5())
                     .child(self.body),
             )

@@ -20,9 +20,6 @@ use crate::ui::kit::Hint as _;
 use crate::ui::motion::Spinner;
 use crate::ui::{format, prefs};
 
-mod gap;
-pub(super) use gap::INPUT_GAP;
-
 /// Keep input controls and extension badges outside the scrolling subtree.
 /// The chat owns the draft and all its event handlers. Reading it through
 /// render_part still invalidates this panel on a chat change.
@@ -50,7 +47,7 @@ impl Chat {
         let dock = self.render_activity_dock(window, cx);
         let start = self.composer_extra(ComposerSlot::ControlsStart, cx);
         let end = self.composer_extra(ComposerSlot::ControlsEnd, cx);
-        h_flex().w_full().justify_center().px_6().pb_4().child(
+        super::shared::composer_frame(window).child(
             v_flex()
                 .w_full()
                 .max_w(prefs::chat_width(cx))
@@ -146,18 +143,12 @@ impl Chat {
             .children(self.render_attachments(cx))
             .child(self.composer_input.clone())
             .child(
-                h_flex()
+                super::shared::input_controls()
                     .flex_wrap()
-                    .gap_x_2()
-                    .gap_y_1()
                     .children(attach)
                     .children(start)
                     .child(
-                        h_flex()
-                            .ml_auto()
-                            .min_w_0()
-                            .max_w_full()
-                            .gap_2()
+                        super::shared::trailing_controls()
                             .children(end)
                             .child(div().flex_none().child(match stop {
                                 Some(button) => button.into_any_element(),
