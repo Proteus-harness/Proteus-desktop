@@ -8,8 +8,7 @@ use std::{
 
 use gpui_kit::{component::*, prelude::FluentBuilder as _, *};
 
-#[path = "../../src/ui/chat/composer/gap.rs"]
-mod composer;
+use crate::primitives::spacing;
 #[path = "../../src/ui/chat/history_probe.rs"]
 mod history_probe;
 #[path = "probe.rs"]

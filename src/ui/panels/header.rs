@@ -22,12 +22,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let name = panel.name.as_ref();
-        h_flex()
-            .flex_none()
-            .h_10()
-            .pl_4()
-            .pr_2()
-            .gap_1()
+        crate::ui::shared::panel_header()
             .when(name != SESSIONS_PANEL, |header| {
                 header.child(
                     div()

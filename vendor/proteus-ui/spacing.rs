@@ -6,6 +6,9 @@ pub struct Spacing {
     pub bottom: f32,
 }
 
+/// The last row owns the reading space, not the fixed edge of the viewport.
+pub const INPUT_GAP: f32 = 8.;
+
 pub const TOOL_SPACING: Spacing = Spacing {
     top: 1.,
     bottom: 1.,

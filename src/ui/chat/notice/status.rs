@@ -138,13 +138,6 @@ impl Chat {
                             .ok();
                     })
             }));
-        Some(
-            h_flex()
-                .w_full()
-                .justify_center()
-                .px_6()
-                .child(line)
-                .into_any_element(),
-        )
+        Some(line.into_any_element())
     }
 }

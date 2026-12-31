@@ -558,7 +558,7 @@ fn tool_details(
     let key = fold.key;
     let args = tool_args(tool);
     let code_mode = tool.name == tool_display::CODE_MODE;
-    let details = v_flex().w_full().min_w_0().pl_5().gap_2();
+    let details = super::shared::tool_details();
     let patch = displayed_patch(tool);
     let mut plan = (tool.name == tool_display::UPDATE_PLAN)
         .then(|| tool_display::plan_steps(args))
