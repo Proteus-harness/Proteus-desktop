@@ -5,6 +5,8 @@ mod children;
 mod details;
 mod files;
 mod options;
+mod picker;
+pub(in crate::ui) use picker::Request as PickerRequest;
 mod projection;
 mod projects;
 mod quota;
@@ -42,6 +44,7 @@ pub(in crate::ui) struct Chats {
     browser: Mutex<projects::Browser>,
     tools: details::Registry,
     quotas: quota::Cache,
+    picker: picker::Bridge,
 }
 
 // A single observer per app. Clone the immutable snapshot, never the whole
@@ -314,7 +317,12 @@ impl Chats {
             browser: Mutex::default(),
             tools: Default::default(),
             quotas: Default::default(),
+            picker: Default::default(),
         }
+    }
+
+    pub(in crate::ui) fn bind_picker(&mut self) -> async_channel::Receiver<PickerRequest> {
+        self.picker.connect()
     }
 
     pub(in crate::ui) fn bind_titles(mut self, cx: &mut gpui_kit::App) -> Self {
@@ -472,7 +480,28 @@ impl Backend for Chats {
     }
 
     fn options(&self, chat: &str) -> Result<Vec<proteus_remote::Setting>, Error> {
+        self.read_options(chat).map(|(settings, _, _)| settings)
+    }
+
+    fn phone_options(
+        &self,
+        chat: &str,
+    ) -> Result<(Vec<proteus_remote::Setting>, bool, bool), Error> {
         self.read_options(chat)
+    }
+
+    fn providers(
+        &self,
+        chat: &str,
+    ) -> Result<
+        (
+            proteus_remote::PickerCatalog,
+            Vec<proteus_remote::Setting>,
+            bool,
+        ),
+        Error,
+    > {
+        self.provider_catalog(chat)
     }
 
     fn list(&self) -> Result<Vec<Chat>, Error> {
@@ -521,6 +550,9 @@ impl Backend for Chats {
                         other => other,
                     });
             }
+            Action::SetPicker { chat, edit } => {
+                self.set_picker(permit, &chat, edit)?;
+            }
             Action::SetOption {
                 chat,
                 setting,
@@ -530,6 +562,8 @@ impl Backend for Chats {
             }
             Action::Send { chat, text, files } => {
                 let (dir, item) = self.resolve(&chat)?;
+                // Check before materializing any uploaded files in the workspace.
+                self.check_model(&dir)?;
                 permit.check()?;
                 let (text, images) =
                     files::prepare(&item.workspace, self.local_files, text, files)?;
@@ -558,6 +592,9 @@ impl Backend for Chats {
                 command,
             } => {
                 let (dir, _) = self.resolve(&chat)?;
+                if matches!(command, QueueOp::Resend) {
+                    self.check_model(&dir)?;
+                }
                 let pending = self.api.pending(&dir).map_err(|_| Error::Unavailable)?;
                 let item = pending
                     .queued_user_messages

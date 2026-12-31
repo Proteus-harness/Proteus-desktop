@@ -6,17 +6,17 @@ use crate::ui::{prefs, reorder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[derive(Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
-struct Picker {
+pub(in crate::ui) struct Picker {
     #[serde(skip_serializing_if = "String::is_empty")]
-    label: String,
+    pub(in crate::ui) label: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    order: Vec<String>,
+    pub(in crate::ui) order: Vec<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    hidden: BTreeSet<String>,
+    pub(in crate::ui) hidden: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    hidden_efforts: BTreeMap<String, BTreeSet<String>>,
+    pub(in crate::ui) hidden_efforts: BTreeMap<String, BTreeSet<String>>,
 }
 
 // Reorder versions within each family, keeping the first-seen order of families and
@@ -121,6 +121,17 @@ impl Picker {
     fn update(provider: &str, cx: &mut App, change: impl FnOnce(&mut Self)) {
         let mut next = Self::read(provider, cx);
         change(&mut next);
+        if let Err(error) = next.save(provider, prefs::visual_revision(cx), cx) {
+            prefs::visual_error(error, cx);
+        }
+    }
+
+    pub(in crate::ui) fn save(
+        self,
+        provider: &str,
+        revision: u64,
+        cx: &mut App,
+    ) -> Result<u64, String> {
         let mut values = prefs::visual(cx)
             .package_visual_settings
             .get("model")
@@ -130,23 +141,23 @@ impl Picker {
             .remove("picker")
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
-        if next == Self::default() {
+        if self == Self::default() {
             connections.remove(provider);
         } else {
-            connections.insert(provider.to_owned(), serde_json::json!(next));
+            connections.insert(provider.to_owned(), serde_json::json!(self));
         }
         if !connections.is_empty() {
             values.insert("picker".into(), Value::Object(connections));
         }
-        if let Err(error) =
-            prefs::update_package_visual("model", prefs::visual_revision(cx), values, cx)
-        {
-            prefs::visual_error(error, cx);
-        }
+        prefs::update_package_visual("model", revision, values, cx)
     }
 
     fn sort(&self, models: &mut [(&str, Vec<&str>)]) {
-        sort_versions(models, |(id, _)| *id);
+        self.sort_by(models, |(id, _)| *id);
+    }
+
+    pub(in crate::ui) fn sort_by<'a, T>(&self, models: &mut [T], name: impl Fn(&T) -> &'a str) {
+        sort_versions(models, &name);
         if self.order.is_empty() {
             return;
         }
@@ -156,10 +167,10 @@ impl Picker {
             .enumerate()
             .map(|(i, id)| (id.as_str(), i))
             .collect();
-        models.sort_by_key(|(id, _)| rank.get(id).copied().unwrap_or(usize::MAX));
+        models.sort_by_key(|item| rank.get(name(item)).copied().unwrap_or(usize::MAX));
     }
 
-    fn set_effort(&mut self, model: &str, level: &str, visible: bool) {
+    pub(in crate::ui) fn set_effort(&mut self, model: &str, level: &str, visible: bool) {
         let hidden = self.hidden_efforts.entry(model.to_owned()).or_default();
         if visible {
             hidden.remove(level);

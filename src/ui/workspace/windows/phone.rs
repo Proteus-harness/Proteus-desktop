@@ -268,13 +268,15 @@ impl WindowGroup {
                     Err(message) => group.phone.error = Some(message),
                     Ok(Some((registry, profile))) => {
                         let (notify, changes) = async_channel::bounded(8);
-                        let backend = crate::ui::chat::mobile::Chats::new(
+                        let mut backend = crate::ui::chat::mobile::Chats::new(
                             api, project, notify, true, profile,
                         )
                         .bind_titles(cx);
+                        let picker = backend.bind_picker();
                         match Service::with_registry(Arc::new(backend), registry) {
                             Ok(service) => {
                                 group.phone.service = Some(Rc::new(service));
+                                windows.watch_phone_picker(connection, picker, cx);
                                 windows.watch_phone_changes(connection, changes, cx);
                             }
                             Err(_) => group.phone.error = Some("Не удалось запустить подключение."),
@@ -285,6 +287,43 @@ impl WindowGroup {
         })
         .detach();
         Ok(())
+    }
+
+    // Use the window that owns the chat. A phone-only chat follows the
+    // group's first living workspace, never another project's focused window.
+    fn watch_phone_picker(
+        &self,
+        connection: u64,
+        requests: async_channel::Receiver<crate::ui::chat::mobile::PickerRequest>,
+        cx: &mut App,
+    ) {
+        let weak = Rc::downgrade(&self.0);
+        cx.spawn(async move |cx| {
+            while let Ok(request) = requests.recv().await {
+                let Some(group) = weak.upgrade() else { break };
+                if !group.borrow().core.has(connection) {
+                    break;
+                }
+                cx.update(|cx| {
+                    let mut handle = None;
+                    for (view, _) in &group.borrow().windows {
+                        let Some(view) = view.upgrade() else { continue };
+                        let workspace = view.read(cx);
+                        handle.get_or_insert(workspace.window_handle);
+                        if workspace.chats.values().any(|chat| {
+                            let view = chat.view.read(cx);
+                            view.session.dir() == request.dir.as_path()
+                                && view.core_connection() == Some(connection)
+                        }) {
+                            handle = Some(workspace.window_handle);
+                            break;
+                        }
+                    }
+                    request.handle(handle, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     fn watch_phone_changes(

@@ -20,6 +20,7 @@ const CHAT: &str = "synthetic";
 #[derive(Clone, Copy, Default)]
 struct Turn {
     other_model: bool,
+    hidden_atlas: bool,
     file_seen: bool,
     sent: bool,
     approved: bool,
@@ -390,6 +391,30 @@ impl Backend for Fixture {
         }])
     }
 
+    fn phone_options(&self, chat: &str) -> Result<(Vec<Setting>, bool, bool), Error> {
+        let mut fields = self.options(chat)?;
+        let turn = *self.turn.borrow();
+        let blocked = turn.hidden_atlas && !turn.other_model;
+        if turn.hidden_atlas {
+            fields[0].options.remove(0);
+            if blocked { fields[0].value.clear(); }
+        }
+        Ok((fields, blocked, true))
+    }
+
+    fn providers(&self, chat: &str) -> Result<(PickerCatalog, Vec<Setting>, bool), Error> {
+        let (fields, blocked, _) = self.phone_options(chat)?;
+        let hidden = self.turn.borrow().hidden_atlas;
+        let models = ["Atlas", "Orion"].into_iter().map(|id| PickerModel {
+            id: id.into(), visible: !hidden || id != "Atlas", efforts: vec![],
+        }).collect();
+        let catalog = PickerCatalog {
+            revision: if hidden { "b" } else { "a" }.repeat(64),
+            providers: vec![PickerProvider { name: "Demo".into(), models }],
+        };
+        Ok((catalog, fields, blocked))
+    }
+
     fn watch(&self, chat: String, updates: Updates) -> Result<(), Error> {
         if chat != CHAT {
             return Err(Error::NotFound);
@@ -426,6 +451,14 @@ impl Backend for Fixture {
                 }
                 *created = Some(name);
                 return Ok(Ack::Created { chat: CHAT.into() });
+            }
+            Action::SetPicker { chat, edit } if chat == CHAT => {
+                if edit.provider != 0 || edit.model != 0 || turn.hidden_atlas
+                    || edit.revision != "a".repeat(64)
+                    || !matches!(edit.change, PickerChange::Visible { visible: false }) {
+                    return Err(Error::Stale);
+                }
+                turn.hidden_atlas = true;
             }
             Action::SetOption {
                 chat,
@@ -897,12 +930,28 @@ async fn settings_and_uploads_respect_limits_and_deduplicate_the_entire_body() {
     let mut change = json!({"op":"set_option","chat":CHAT,"setting":"server","value":"Orion","id":Uuid::from_u128(1)});
     let header = json!({"op":"send_files","chat":CHAT,"text":"Проба","id":Uuid::from_u128(2),
         "files":[{"name":"test.bin","kind":"file","size":137_123}]});
+    let providers = json!({"op":"providers", "chat":CHAT});
+    let edit = json!({"op":"set_picker", "id":Uuid::from_u128(39),"chat":CHAT,"edit":{
+        "revision":"a".repeat(64), "provider":0, "model":0, "change":{"kind":"visible", "visible":false}}});
+    assert_eq!(rpc(&peer, providers.clone()).await["code"], "unauthorized");
+    assert_eq!(rpc(&peer, edit.clone()).await["code"], "unauthorized");
     assert_eq!(rpc(&peer, options.clone()).await["code"], "unauthorized");
     assert_eq!(upload(&peer, &header, &[]).await["code"], "unauthorized");
     assert_eq!(rpc(&peer, invitation(&service)).await["type"], "paired");
     let response = rpc(&peer, options.clone()).await;
     assert_eq!(response["settings"][0]["value"], "Atlas");
     assert_eq!(response["settings"][0]["options"][1]["group"], "Demo");
+    assert_eq!(response["picker_supported"],true);
+    assert_eq!(rpc(&peer, providers).await["catalog"]["providers"][0]["models"][0]["id"], "Atlas");
+    for (key, value) in [("revision", json!("?")), ("model", json!(9999999)), ("path", json!("not-an-option"))] {
+        let mut bad = edit.clone();
+        bad["edit"][key] = value;
+        assert_eq!(rpc(&peer, bad).await["code"], "invalid");
+    }
+    let hidden = rpc(&peer, edit.clone()).await;
+    assert_eq!(hidden["blocked"], true);
+    assert_eq!(hidden["settings"][0]["options"].as_array().unwrap().len(), 1);
+    assert_eq!(rpc(&peer, edit).await, hidden); // same action ID, no second mutation
     assert_eq!(rpc(&peer, change.clone()).await["code"], "invalid");
     change["setting"] = "model".into();
     assert_eq!(rpc(&peer, change).await["settings"][0]["value"], "Orion");
@@ -918,7 +967,8 @@ async fn settings_and_uploads_respect_limits_and_deduplicate_the_entire_body() {
     assert_eq!(upload(&peer, &header, &body).await["type"], "ok");
     body[130_000] ^= 1;
     assert_eq!(upload(&peer, &header, &body).await["code"], "invalid");
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 2);
+    // Exactly one of each: visibility change, model switch, file send.
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 3);
     assert!(fixture.turn.borrow().file_seen);
     drop(service);
     tokio::join!(client.close(), server.close());
@@ -1030,7 +1080,7 @@ async fn android_interop() {
     let created = fixture.created_project.lock().unwrap().is_some();
     assert_eq!(
         fixture.calls.load(Ordering::SeqCst),
-        7 + usize::from(created)
+        7 + usize::from(created) + 2 * usize::from(turn.hidden_atlas)
     );
 }
 
