@@ -35,6 +35,7 @@ mod picker_menu;
 mod provider_auth;
 mod provider_creation;
 mod providers;
+pub(in crate::ui) use providers::Picker as ProviderPicker;
 mod reveal;
 mod save;
 mod search;

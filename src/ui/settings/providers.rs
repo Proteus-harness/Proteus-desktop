@@ -2,6 +2,7 @@
 // Layout follows Zed: crates/settings_ui/src/pages/llm_providers_page.rs.
 
 mod picker;
+pub(in crate::ui) use picker::Picker;
 
 use super::{
     SettingsView,

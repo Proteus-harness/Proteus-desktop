@@ -38,6 +38,14 @@ pub(crate) enum Request {
     Options {
         chat: String,
     },
+    Providers {
+        chat: String,
+    },
+    SetPicker {
+        id: Uuid,
+        chat: String,
+        edit: PickerEdit,
+    },
     SetOption {
         id: Uuid,
         chat: String,
@@ -107,6 +115,10 @@ pub enum Action {
         chat: String,
         text: String,
         files: Vec<Attachment>,
+    },
+    SetPicker {
+        chat: String,
+        edit: PickerEdit,
     },
     SetOption {
         chat: String,
@@ -183,6 +195,9 @@ impl Request {
                 files,
             } if !payload.is_empty() && payload.len() == files.len() => {
                 (id, Action::send(chat, text, payload)?)
+            }
+            Self::SetPicker { id, chat, edit } if valid_id(&chat) && edit.valid() => {
+                (id, Action::SetPicker { chat, edit })
             }
             Self::SetOption {
                 id,
@@ -340,6 +355,14 @@ pub(crate) enum Reply<'a> {
     Options {
         chat: String,
         settings: Vec<Setting>,
+        blocked: bool,
+        picker_supported: bool,
+    },
+    Providers {
+        chat: String,
+        catalog: PickerCatalog,
+        settings: Vec<Setting>,
+        blocked: bool,
     },
     ToolDetail {
         chat: String,

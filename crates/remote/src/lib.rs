@@ -31,6 +31,9 @@ pub use protocol::{
 pub use remember::TrustedDevices;
 pub use upload::{Attachment, AttachmentKind};
 pub use uuid::Uuid as ActionId;
+pub use wire::{
+    PickerCatalog, PickerChange, PickerEdit, PickerEffort, PickerModel, PickerProvider,
+};
 
 pub const ALPN: &[u8] = b"proteus/remote/1";
 
@@ -63,6 +66,13 @@ pub trait Backend: Send + Sync + 'static {
         Err(Error::Unsupported)
     }
     fn options(&self, _chat: &str) -> Result<Vec<Setting>, Error> {
+        Err(Error::Unsupported)
+    }
+    /// Settings, whether the active route is blocked, and editor availability.
+    fn phone_options(&self, chat: &str) -> Result<(Vec<Setting>, bool, bool), Error> {
+        self.options(chat).map(|rows| (rows, false, false))
+    }
+    fn providers(&self, _chat: &str) -> Result<(PickerCatalog, Vec<Setting>, bool), Error> {
         Err(Error::Unsupported)
     }
     fn watch(&self, chat: String, updates: Updates) -> Result<(), Error>;

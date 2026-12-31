@@ -270,11 +270,15 @@ impl Host {
                 })
                 .await
             }
+            Request::Providers { chat } if valid_id(&chat) => {
+                self.providers(chat, send, &permit).await
+            }
             Request::Options { chat } if valid_id(&chat) => self.options(chat, send, &permit).await,
             action => {
                 let (id, action) = action.action(files)?;
                 let refresh = match &action {
-                    Action::SetOption { chat, .. } => Some(chat.clone()),
+                    Action::SetOption { chat, .. } => Some((chat.clone(), false)),
+                    Action::SetPicker { chat, .. } => Some((chat.clone(), true)),
                     _ => None,
                 };
                 let slot = self
@@ -306,10 +310,10 @@ impl Host {
                     .map_err(|_| Error::Unavailable)??
                 };
                 permit.check()?;
-                if let Some(chat) = refresh {
-                    self.options(chat, send, &permit).await
-                } else {
-                    send_frame(send, &ack).await
+                match refresh {
+                    Some((chat, true)) => self.providers(chat, send, &permit).await,
+                    Some((chat, false)) => self.options(chat, send, &permit).await,
+                    None => send_frame(send, &ack).await,
                 }
             }
         }
@@ -322,8 +326,31 @@ impl Host {
         permit: &Permit,
     ) -> Result<(), Error> {
         self.query(send, permit, move |backend| {
-            let settings = backend.options(&chat)?;
-            Ok(Reply::Options { chat, settings })
+            let (settings, blocked, picker_supported) = backend.phone_options(&chat)?;
+            Ok(Reply::Options {
+                chat,
+                settings,
+                blocked,
+                picker_supported,
+            })
+        })
+        .await
+    }
+
+    async fn providers(
+        &self,
+        chat: String,
+        send: &mut SendStream,
+        permit: &Permit,
+    ) -> Result<(), Error> {
+        self.query(send, permit, move |backend| {
+            let (catalog, settings, blocked) = backend.providers(&chat)?;
+            Ok(Reply::Providers {
+                chat,
+                catalog,
+                settings,
+                blocked,
+            })
         })
         .await
     }
