@@ -16,6 +16,8 @@ SECTIONS {
     *(.text.*checkbox*)
     *(.text.*dialog*)
     *(.text.*highlighter*)
+    *(.text.*regex_automata*)
+    *(.text.*regex_syntax*)
 
     *(.text.*toml_edit*)
     *(.text.*winnow*)

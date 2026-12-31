@@ -2,37 +2,37 @@
 //! A single installed-family inventory, shared by settings and preference
 //! resolution. No font discovery is performed while rendering chat rows.
 
-use std::rc::Rc;
+use std::{cell::OnceCell, rc::Rc};
 
 use gpui_kit::component::{ActiveTheme as _, ThemeConfig};
 use gpui_kit::*;
 
 struct Families {
-    installed: Vec<SharedString>,
+    installed: OnceCell<Vec<SharedString>>,
     default_interface: SharedString,
 }
 
 impl Global for Families {}
 
 pub(super) fn init(cx: &mut App) {
-    let mut installed: Vec<SharedString> = cx
-        .text_system()
-        .all_font_names()
-        .into_iter()
-        .filter(|family| !family.trim().is_empty())
-        .map(Into::into)
-        .collect();
-    installed.sort();
-    installed.dedup();
     let default_interface = cx.theme().font_family.clone();
     cx.set_global(Families {
-        installed,
+        installed: OnceCell::new(),
         default_interface,
     });
 }
 
 pub(in crate::ui) fn installed(cx: &App) -> &[SharedString] {
-    &cx.global::<Families>().installed
+    // GPUI already returns sorted, unique names. With inherited fonts the
+    // inventory is only needed when the user opens a family picker.
+    cx.global::<Families>().installed.get_or_init(|| {
+        cx.text_system()
+            .all_font_names()
+            .into_iter()
+            .filter(|family| !family.trim().is_empty())
+            .map(Into::into)
+            .collect()
+    })
 }
 
 /// A saved family absent on this machine inherits instead of repeatedly
@@ -58,4 +58,28 @@ pub(super) fn configure(
             .unwrap_or_else(|| cx.global::<Families>().default_interface.clone()),
     );
     Rc::new(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn inherited_fonts_skip_inventory_and_custom_fonts_share_it_with_the_picker() {
+        let mut cx = ::gpui::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            assert_eq!(resolve(None, cx), None);
+            let cache = &cx.global::<Families>().installed;
+            assert!(cache.get().is_none());
+            assert_eq!(resolve(Some("missing fixture family"), cx), None);
+            let names = cache.get().unwrap();
+            assert!(std::ptr::eq(names.as_slice(), installed(cx)));
+            assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+            for name in names {
+                assert_eq!(resolve(Some(name.as_str()), cx).as_ref(), Some(name));
+            }
+        });
+    }
 }

@@ -111,3 +111,10 @@ style. Standalone buttons build only active state overrides; a final
 `render_with` decorator can still switch either state. Icons and circular
 progress indicators allocate their optional style on first use. Reading an
 empty icon style leaves its layout equivalent to the unstyled default.
+
+## Language defaults on demand
+
+The editing provider builds a shared configuration on first request for
+text, JSON or Python instead of compiling Python indentation regexes at
+application initialization. Unknown names still share a single fallback;
+registered configurations and alias resolution remain in gpui-base.

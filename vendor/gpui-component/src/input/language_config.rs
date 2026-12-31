@@ -4,11 +4,16 @@ pub use gpui_base::input::language_config::LanguageConfig;
 
 use gpui_base::input::{AutoClosingPair, BracketPair, IndentationRules, SyntaxContext};
 use regex::Regex;
-use std::sync::LazyLock;
+use std::{cell::OnceCell, rc::Rc, sync::LazyLock};
 
+// Plain inputs must not pull the Python indentation regex compiler into
+// memory. Cache only known languages, never arbitrary names from documents.
+#[derive(Default)]
 struct ComponentLanguages {
-    defaults: std::collections::HashMap<&'static str, std::rc::Rc<LanguageConfig>>,
-    fallback: std::rc::Rc<LanguageConfig>,
+    text: OnceCell<Rc<LanguageConfig>>,
+    json: OnceCell<Rc<LanguageConfig>>,
+    python: OnceCell<Rc<LanguageConfig>>,
+    fallback: Rc<LanguageConfig>,
 }
 
 impl gpui_base::input::LanguageProvider for ComponentLanguages {
@@ -16,8 +21,15 @@ impl gpui_base::input::LanguageProvider for ComponentLanguages {
         crate::highlighter::LanguageRegistry::singleton().editing_language_name(name)
     }
 
-    fn config(&self, name: &str) -> std::rc::Rc<LanguageConfig> {
-        self.defaults.get(name).unwrap_or(&self.fallback).clone()
+    fn config(&self, name: &str) -> Rc<LanguageConfig> {
+        let slot = match name {
+            "text" => &self.text,
+            "json" => &self.json,
+            "python" => &self.python,
+            _ => return self.fallback.clone(),
+        };
+        slot.get_or_init(|| Rc::new(default_language_config(name)))
+            .clone()
     }
 
     fn syntax_context_provider(
@@ -29,16 +41,7 @@ impl gpui_base::input::LanguageProvider for ComponentLanguages {
 }
 
 pub(crate) fn init(cx: &mut gpui::App) {
-    gpui_base::input::set_language_provider(
-        std::rc::Rc::new(ComponentLanguages {
-            defaults: ["text", "json", "python"]
-                .into_iter()
-                .map(|name| (name, std::rc::Rc::new(default_language_config(name))))
-                .collect(),
-            fallback: std::rc::Rc::new(LanguageConfig::default()),
-        }),
-        cx,
-    );
+    gpui_base::input::set_language_provider(Rc::new(ComponentLanguages::default()), cx);
 }
 
 /// Language editing defaults. Editor preferences are stored separately on EditorState.
@@ -74,6 +77,24 @@ fn default_language_config(language: &str) -> LanguageConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_defaults_are_bounded_and_only_built_on_first_use() {
+        use gpui_base::input::LanguageProvider as _;
+        let languages = ComponentLanguages::default();
+        assert!(Rc::ptr_eq(
+            &languages.config("unknown"),
+            &languages.config("other")
+        ));
+        assert!(languages.text.get().is_none());
+        assert!(languages.config("text").brackets.is_empty());
+        assert!(languages.json.get().is_none());
+        assert_eq!(languages.config("json").brackets.len(), 2);
+        assert!(languages.python.get().is_none());
+        let python = languages.config("python");
+        assert!(python.indentation_rules.is_some());
+        assert!(Rc::ptr_eq(&python, &languages.config("python")));
+    }
 
     #[test]
     fn plain_text_has_no_editing_rules() {
