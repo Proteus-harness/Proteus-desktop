@@ -39,9 +39,14 @@ their original textures. The GPU regression scrolls three colored tiles in
 both directions with space for two and checks the resulting pixels.
 
 On Linux with Vulkan, shared device allocations start at 8 MiB and grow to
-16 MiB. WGPU 30 derives a 4–8 MiB host allocation range from this setting.
-Large textures may receive dedicated allocations. The scroll cache budget
-and maximum texture dimensions are unchanged.
+16 MiB, except on discrete NVIDIA adapters where they start at 2 MiB and
+grow to 4 MiB. Large textures may receive dedicated allocations. The scroll
+cache budget and maximum texture dimensions are unchanged.
+
+On a GTX 1050 (580.196.07, Wayland, 1280×720, warm shader cache), the
+A/B/B/A trial reported 46 → 34 MiB at rest and 62 → 50 MiB after scrolling
+a synthetic 576-row chat in both directions (`nvidia-smi`, per process).
+These are **VRAM**, not host RAM or a guarantee on other drivers.
 
 ## Owned raster uploads (DOT 1035)
 

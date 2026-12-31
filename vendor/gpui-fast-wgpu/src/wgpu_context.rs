@@ -133,6 +133,24 @@ pub struct CompositorGpuHint {
     pub device_id: u32,
 }
 
+fn memory_hints(info: &wgpu::AdapterInfo) -> wgpu::MemoryHints {
+    if !cfg!(target_os = "linux") || info.backend != wgpu::Backend::Vulkan {
+        return wgpu::MemoryHints::MemoryUsage;
+    }
+    // A window can spill into another block for just a handful of tiles.
+    // Only change the measured discrete NVIDIA path. Large textures can
+    // still get dedicated allocations; this is not a resource size limit.
+    const MIB: u64 = 1024 * 1024;
+    let start = if info.vendor == 0x10de && info.device_type == wgpu::DeviceType::DiscreteGpu {
+        2 * MIB
+    } else {
+        8 * MIB
+    };
+    wgpu::MemoryHints::Manual {
+        suballocated_device_memory_block_size: start..2 * start,
+    }
+}
+
 impl WgpuContext {
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
@@ -481,19 +499,7 @@ impl WgpuContext {
                 label: Some("gpui_device"),
                 required_features,
                 required_limits,
-                // A scrolling viewport can outgrow the first two Vulkan
-                // blocks by only a few tiles. Cap the growth of shared
-                // blocks, leaving large textures eligible for dedicated ones.
-                memory_hints: if cfg!(target_os = "linux")
-                    && adapter.get_info().backend == wgpu::Backend::Vulkan
-                {
-                    const MIB: u64 = 1024 * 1024;
-                    wgpu::MemoryHints::Manual {
-                        suballocated_device_memory_block_size: 8 * MIB..16 * MIB,
-                    }
-                } else {
-                    wgpu::MemoryHints::MemoryUsage
-                },
+                memory_hints: memory_hints(&adapter.get_info()),
                 trace: wgpu::Trace::Off,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 default_queue: wgpu::QueueDescriptor::default(),
@@ -1053,6 +1059,27 @@ mod tests {
             transient_saves_memory: None,
             limit_bucket: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compact_blocks_only_on_discrete_nvidia_vulkan() {
+        let range = |info: &wgpu::AdapterInfo| match super::memory_hints(info) {
+            wgpu::MemoryHints::Manual {
+                suballocated_device_memory_block_size,
+            } => Some(suballocated_device_memory_block_size),
+            _ => None,
+        };
+        let mut info = adapter_info(wgpu::DeviceType::DiscreteGpu, 0x10de, 0x1c81);
+        assert_eq!(range(&info), Some((2 << 20)..(4 << 20)));
+        info.vendor = 0x1002;
+        assert_eq!(range(&info), Some((8 << 20)..(16 << 20)));
+        info.vendor = 0x10de;
+        info.device_type = wgpu::DeviceType::IntegratedGpu;
+        assert_eq!(range(&info), Some((8 << 20)..(16 << 20)));
+        info.device_type = wgpu::DeviceType::DiscreteGpu;
+        info.backend = wgpu::Backend::Gl;
+        assert_eq!(range(&info), None);
     }
 
     #[test]
