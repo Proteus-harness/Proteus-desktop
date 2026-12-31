@@ -376,6 +376,12 @@ fn framing_closed_transport_still_reports_empty_eof_before_reserving() {
 }
 
 #[test]
+fn empty_delivery_slots_only_reserve_space_for_a_pointer_and_permit() {
+    // There are QUEUE_COUNT slots per reader even when no extension is active.
+    assert!(size_of::<Delivery>() <= size_of::<usize>() + size_of::<Option<Permit>>());
+}
+
+#[test]
 fn incoming_backpressure_preserves_every_message_and_current_delivery() {
     let limits = budgets(2);
     let (process, signals) = Process::spawn_with_budgets(&fixture(

@@ -243,8 +243,10 @@ fn device_bounds(width: i32) -> Bounds<DevicePixels> {
 #[test]
 fn glyph_bounds_cache_answers_only_the_glyph_it_holds() {
     let mut cache = GlyphBoundsCache::default();
+    assert_eq!(cache.occupied_slots(), 0);
     assert_eq!(cache.get(&glyph(7, 0)), None);
     cache.insert(&glyph(7, 0), device_bounds(5));
+    assert_eq!(cache.occupied_slots(), 1);
     assert_eq!(cache.get(&glyph(7, 0)), Some(device_bounds(5)));
     assert_eq!(cache.get(&glyph(7, 1)), None);
     assert_eq!(
@@ -271,6 +273,7 @@ fn glyph_bounds_cache_answers_only_the_glyph_it_holds() {
         assert!(found.is_none() || found == Some(device_bounds(glyph_id as i32)));
     }
     assert_eq!(cache.get(&glyph(9_999, 2)), Some(device_bounds(9_999)));
+    assert!(cache.occupied_slots() <= 4096);
 }
 
 #[test]

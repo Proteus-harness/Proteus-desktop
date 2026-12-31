@@ -19,6 +19,10 @@ The line cache keeps raster bounds and sprite sizes for culling; it does not
 own GPU textures. Keep `fast::tests::text_shaping` and the window scale-change
 checks together when updating the atlas backend.
 
+`GlyphBoundsCache` keeps the same 4096 hash buckets per window, but the
+empty table costs 8 KiB of indices. A dense vector grows once per occupied
+bucket. Collisions replace the corresponding record and clear its old tile.
+
 The list reports both edges of a moving tile region. A tile outside the new
 region has lost its content hash, so the renderer can recycle its texture.
 Returning to that coordinate requires fresh pixels.

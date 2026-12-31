@@ -49,7 +49,9 @@ pub enum Signal {
 /// The permit belongs to the delivery, not just to the channel slot. This is
 /// deliberately not Clone: two consumers must not steal each other's actions.
 pub struct Delivery {
-    signal: Signal,
+    // The bounded channel allocates every slot up front, even for idle
+    // extensions. Only allocate the potentially large message when queued.
+    signal: Box<Signal>,
     _reservation: Option<Permit>,
 }
 
@@ -59,7 +61,7 @@ impl Delivery {
             signal,
             _reservation,
         } = self;
-        let result = handler(signal);
+        let result = handler(*signal);
         drop(_reservation);
         result
     }
@@ -122,7 +124,7 @@ impl Drop for Signals {
 
 fn terminal(message: String) -> Delivery {
     Delivery {
-        signal: Signal::Exited(message),
+        signal: Box::new(Signal::Exited(message)),
         _reservation: None,
     }
 }
@@ -352,7 +354,7 @@ impl Process {
                             if state
                                 .messages
                                 .send_blocking(Delivery {
-                                    signal,
+                                    signal: Box::new(signal),
                                     _reservation: Some(reservation),
                                 })
                                 .is_err()

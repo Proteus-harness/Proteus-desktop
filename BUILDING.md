@@ -56,8 +56,10 @@ MALLOC_CONF не передаётся приложением. На других 
 ../Proteus-core/scripts/with-forge python3 scripts/portable.py --no-archive
 ```
 
-В release для клиента и основных графических пакетов размер машинного кода
-оптимизируется через `opt-level = "s"`. При сборке клиента Linux x86_64 GNU
+В release для клиента и GPUI сохраняется `opt-level = "s"`: более агрессивная
+оптимизация размера замедляла прокрутку. Для `naga`, `wgpu-core`, `wgpu-hal`,
+`zbus`, `zvariant`, `usvg` и `accesskit_unix` используется `opt-level = "z"`.
+При сборке клиента Linux x86_64 GNU
 используются упакованные относительные релокации (DT_RELR) и `--icf=safe`.
 [Сценарий LLD](scripts/text-layout.ld) располагает рядом функции одной подсистемы,
 чтобы при открытии чата Linux загружал меньше соседних страниц с кодом,

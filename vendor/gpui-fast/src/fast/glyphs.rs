@@ -373,6 +373,9 @@ impl LineGlyphPainter {
 /// How many glyphs' raster bounds a window keeps at hand, as a power of two.
 /// See [`GlyphBoundsCache`].
 const GLYPH_BOUNDS_SLOT_BITS: u32 = 12;
+const GLYPH_SLOTS: usize = 1 << GLYPH_BOUNDS_SLOT_BITS;
+const EMPTY_SLOT: u16 = u16::MAX;
+const _: () = assert!(GLYPH_SLOTS <= EMPTY_SLOT as usize);
 
 /// The raster bounds of the glyphs a window painted lately, so painting a
 /// glyph needn't ask the text system, which locks its map of every glyph's
@@ -389,14 +392,16 @@ const GLYPH_BOUNDS_SLOT_BITS: u32 = 12;
 /// The bounding boxes of the fonts lines were painted in lately, at the sizes
 /// they were painted at, are kept here too. See [`bounding_box`].
 pub(crate) struct GlyphBoundsCache {
-    slots: Box<[Option<GlyphSlot>]>,
+    // Keep the direct-mapped hash table, but only store full records for
+    // buckets the window has actually used. Collisions replace in place.
+    slots: Box<[u16]>,
+    entries: Vec<GlyphSlot>,
     /// Bumped only on invalidation; no scan of all slots is needed.
     atlas_epoch: u64,
     bounding_boxes: Vec<(FontId, Pixels, Bounds<Pixels>)>,
 }
 
 /// What [`GlyphBoundsCache`] keeps of a glyph.
-#[derive(Clone)]
 struct GlyphSlot {
     params: RenderGlyphParams,
     raster_bounds: Bounds<DevicePixels>,
@@ -407,7 +412,8 @@ struct GlyphSlot {
 impl Default for GlyphBoundsCache {
     fn default() -> Self {
         Self {
-            slots: vec![None; 1 << GLYPH_BOUNDS_SLOT_BITS].into_boxed_slice(),
+            slots: vec![EMPTY_SLOT; GLYPH_SLOTS].into_boxed_slice(),
+            entries: Vec::new(),
             atlas_epoch: 0,
             bounding_boxes: Vec::new(),
         }
@@ -437,6 +443,11 @@ impl GlyphBoundsCache {
         (hash >> (64 - GLYPH_BOUNDS_SLOT_BITS)) as usize
     }
 
+    #[cfg(test)]
+    pub(super) fn occupied_slots(&self) -> usize {
+        self.entries.len()
+    }
+
     /// The glyph's raster bounds, if kept.
     #[cfg(test)]
     pub(crate) fn get(&self, params: &RenderGlyphParams) -> Option<Bounds<DevicePixels>> {
@@ -455,7 +466,8 @@ impl GlyphBoundsCache {
         Option<AtlasTile>,
         Option<Size<DevicePixels>>,
     )> {
-        match &self.slots[Self::slot(params)] {
+        let index = self.slots[Self::slot(params)];
+        match self.entries.get(usize::from(index)) {
             Some(slot) if slot.params == *params => Some((
                 slot.raster_bounds,
                 slot.tile
@@ -467,16 +479,25 @@ impl GlyphBoundsCache {
     }
 
     pub(crate) fn insert(&mut self, params: &RenderGlyphParams, bounds: Bounds<DevicePixels>) {
-        self.slots[Self::slot(params)] = Some(GlyphSlot {
+        let index = &mut self.slots[Self::slot(params)];
+        let entry = GlyphSlot {
             params: params.clone(),
             raster_bounds: bounds,
             tile: None,
-        });
+        };
+        if *index == EMPTY_SLOT {
+            // At most GLYPH_SLOTS records, so no valid index can be EMPTY_SLOT.
+            *index = self.entries.len() as u16;
+            self.entries.push(entry);
+        } else {
+            self.entries[usize::from(*index)] = entry;
+        }
     }
 
     /// Remember a tile only if this slot still holds its glyph.
     pub(crate) fn insert_tile(&mut self, params: &RenderGlyphParams, tile: AtlasTile) {
-        if let Some(slot) = &mut self.slots[Self::slot(params)]
+        let index = self.slots[Self::slot(params)];
+        if let Some(slot) = self.entries.get_mut(usize::from(index))
             && slot.params == *params
         {
             slot.tile = Some((self.atlas_epoch, tile));

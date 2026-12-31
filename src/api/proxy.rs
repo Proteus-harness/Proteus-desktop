@@ -11,18 +11,22 @@ fn server_agent_with_timeout(
     inherited: Option<ureq::Proxy>,
     timeout: Duration,
 ) -> ureq::Agent {
-    let proxy = if proteus_client_common::normalize_local_origin(origin).is_ok() {
-        None
-    } else {
-        inherited
-    };
+    let local = proteus_client_common::normalize_local_origin(origin).is_ok();
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(Some(timeout))
-        .proxy(proxy)
-        .build();
-    super::transport::agent(config, Duration::from_secs(45))
+        .proxy(if local { None } else { inherited });
+    // Each pooled connection keeps both buffers. Small loopback requests
+    // dominate; larger request and history bodies are streamed in chunks.
+    let config = if local {
+        config
+            .input_buffer_size(32 * 1024)
+            .output_buffer_size(32 * 1024)
+    } else {
+        config
+    };
+    super::transport::agent(config.build(), Duration::from_secs(45))
 }
 
 #[cfg(test)]
@@ -224,8 +228,12 @@ mod tests {
             reader.read_exact(&mut body).unwrap();
             assert_eq!(first, "POST /send-async HTTP/1.1\r\n");
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(body["text"], "synthetic send");
-            let response = r#"{"type":"response","id":"synthetic","ok":true,"output":{"accepted":true},"error":null}"#;
+            assert_eq!(body["text"], "synthetic send".repeat(8192));
+            let response = serde_json::json!({
+                "type": "response", "id": "synthetic", "ok": true,
+                "output": {"echo": body["text"]}, "error": null,
+            })
+            .to_string();
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
             assert_eq!(
                 proxy.accept().unwrap_err().kind(),
@@ -238,13 +246,14 @@ mod tests {
         api.agent = server_agent(&origin, Some(ureq::Proxy::new(&proxy_url).unwrap()));
         let result = api.send(&SendRequest {
             id: Some("synthetic".into()),
-            text: "synthetic send".into(),
+            // Force multiple writes and reads through the smaller loopback buffers.
+            text: "synthetic send".repeat(8192),
             images: vec![],
             options: Default::default(),
             session_dir: "/synthetic/session".into(),
         });
         responder.join().unwrap();
-        assert_eq!(result.unwrap()["accepted"], true);
+        assert_eq!(result.unwrap()["echo"], "synthetic send".repeat(8192));
     }
 
     #[test]
@@ -256,19 +265,22 @@ mod tests {
             "http://127.0.0.2:8787",
             "http://[::1]:8787",
         ] {
-            assert!(
-                server_agent(origin, Some(proxy.clone()))
-                    .config()
-                    .proxy()
-                    .is_none()
-            );
+            let agent = server_agent(origin, Some(proxy.clone()));
+            assert!(agent.config().proxy().is_none());
+            assert_eq!(agent.config().input_buffer_size(), 32 * 1024);
+            assert_eq!(agent.config().output_buffer_size(), 32 * 1024);
         }
         for origin in ["http://server.example:8787", "http://192.168.1.2:8787"] {
-            assert!(
-                server_agent(origin, Some(proxy.clone()))
-                    .config()
-                    .proxy()
-                    .is_some()
+            let agent = server_agent(origin, Some(proxy.clone()));
+            assert!(agent.config().proxy().is_some());
+            let defaults = ureq::Agent::config_builder().build();
+            assert_eq!(
+                agent.config().input_buffer_size(),
+                defaults.input_buffer_size()
+            );
+            assert_eq!(
+                agent.config().output_buffer_size(),
+                defaults.output_buffer_size()
             );
         }
     }
