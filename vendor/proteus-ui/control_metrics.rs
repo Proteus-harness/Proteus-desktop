@@ -45,3 +45,48 @@ impl CornersFor {
         self.menu_padding() - MENU_PAD
     }
 }
+
+/// A face owns its internal padding. The transparent slot around each face
+/// supplies half the distance to the next one, including at a scroll edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetBar {
+    Header,
+    Composer,
+}
+
+impl WidgetBar {
+    pub fn inset(self) -> f32 {
+        match self {
+            Self::Header => 1.,
+            Self::Composer => 2.,
+        }
+    }
+
+    pub fn font(self) -> f32 {
+        match self {
+            Self::Header => 12.,
+            Self::Composer => 14.,
+        }
+    }
+}
+
+/// A drop can miss the painted target, but the outline must stay in the bar.
+pub const DROP_REACH: (f32, f32) = (20., 14.);
+pub const DROP_ZONE: (f32, f32) = (3., 2.);
+pub const SOURCE_OPACITY: f32 = 0.35;
+
+#[cfg(test)]
+mod widget_tests {
+    use super::*;
+
+    #[test]
+    fn widget_spacing_comes_from_both_slots_not_from_an_extra_row_gap() {
+        assert_eq!(WidgetBar::Header.inset() * 2., 2.);
+        assert_eq!(WidgetBar::Composer.inset() * 2., 4.);
+        assert_eq!(
+            (WidgetBar::Header.font(), WidgetBar::Composer.font()),
+            (12., 14.)
+        );
+        assert!(DROP_ZONE.0 < DROP_REACH.0 && DROP_ZONE.1 < DROP_REACH.1);
+    }
+}

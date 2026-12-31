@@ -105,24 +105,15 @@ impl SettingsView {
             let icon = page_icon_name(&page);
             let selected = self.nav_page() == &page;
             let dot = changed.contains(&page);
-            kit::button(ElementId::Name(format!("settings-nav-{page:?}").into()))
+            let button = kit::button(ElementId::Name(format!("settings-nav-{page:?}").into()))
                 .faded_label(title)
                 .quiet(cx)
                 .selected(selected)
                 // A roving Tab stop preserves the existing arrow-navigation
                 // contract: the focused row is always the selected page.
                 .tab_stop(selected)
-                .when(selected, |item| item.track_focus(&self.nav_focus))
-                .w_full()
-                .h(kit::compact_row_height())
-                .flex_none()
-                .px_2()
-                .gap_2()
-                .items_center()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(gpui_kit::transparent_black())
-                .text_sm()
+                .when(selected, |item| item.track_focus(&self.nav_focus));
+            crate::ui::shared::navigation_item(button, theme.radius)
                 .cursor_pointer()
                 .render_label(move |title, clipped, _, cx| {
                     h_flex()
@@ -154,16 +145,7 @@ impl SettingsView {
                     this.select_page(page.clone(), window, cx)
                 }))
         };
-        let heading = |text: &'static str| {
-            div()
-                .px_2()
-                .pt_3()
-                .pb_1()
-                .text_xs()
-                .font_semibold()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
+        let heading = |text| crate::ui::shared::navigation_heading(text, theme.muted_foreground);
         v_flex()
             .w_full()
             .h_full()

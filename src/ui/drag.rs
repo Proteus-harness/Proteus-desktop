@@ -1,7 +1,6 @@
 //! What is being dragged right now, so its own place can fade while the
 //! preview follows the cursor, and the look of that preview.
 
-use crate::ui::kit::Frame as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -129,15 +128,15 @@ pub(super) fn release_boundary() -> impl IntoElement {
 }
 
 /// Opacity of the place an element was lifted from.
-pub(super) const SOURCE_OPACITY: f32 = 0.35;
+pub(super) use crate::primitives::control_metrics::SOURCE_OPACITY;
 
 /// Lifted look of a dragged copy: raised above the content with a shadow.
 pub(super) fn lifted(element: Div, cx: &App) -> Div {
     let theme = cx.theme();
-    element
-        .frame(cx)
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .shadow_lg()
-        .opacity(0.95)
+    super::surfaces::widgets::lifted(
+        element,
+        theme.popover,
+        theme.popover_foreground,
+        theme.radius,
+    )
 }

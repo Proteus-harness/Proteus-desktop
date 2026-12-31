@@ -6,6 +6,7 @@ pub(crate) mod fades;
 pub(crate) mod feedback;
 pub(crate) mod reveal;
 pub(crate) mod transition;
+pub(crate) mod widgets;
 
 /// Disclosure and selector arrows must retain the same velocity on reversal.
 pub(crate) const CARET_SPRING: gpui_kit::SpringConfig = gpui_kit::SpringConfig::new(420., 34., 1.);

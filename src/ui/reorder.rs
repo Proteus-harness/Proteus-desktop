@@ -49,7 +49,11 @@ impl RenderOnce for InsertionGap {
         let share = motion::glide(self.id, self.open, motion::BASE, window, cx);
         let length = self.length * share;
         let gap = match self.layout {
-            GapLayout::IconRow => h_flex().h_7().w(length).justify_center(),
+            GapLayout::IconRow => {
+                return super::surfaces::widgets::gap(self.length, share)
+                    .h_7()
+                    .children(self.child);
+            }
             GapLayout::IconColumn => v_flex().min_w_8().h(length).items_center().justify_center(),
             GapLayout::TabRow => h_flex().h_full().w(length),
         };
