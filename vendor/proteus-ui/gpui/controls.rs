@@ -2,7 +2,7 @@
 //! the common GPUI surface; platform input and interaction stay with callers.
 use crate::primitives::control_metrics as metrics;
 use gpui_kit::{
-    Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Rems,
+    AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Rems,
     SharedString, Stateful, Styled, Window, div, px, relative, rems,
 };
 
@@ -233,14 +233,42 @@ pub(crate) fn input_body() -> Div {
     div().flex().flex_col().w_full().gap_1().p_2()
 }
 
-/// Set gaps between controls and between wrapped rows, never inside a
-/// widget strip: each WidgetBar::slot already owns half that interval.
-pub(crate) fn input_controls() -> Div {
-    horizontal().gap_x_2().gap_y_1()
+/// The native Small button and the painted face on a touch host. In
+/// particular, an icon with a custom child must not acquire label padding.
+pub(crate) fn square_action<T: Styled>(face: T) -> T {
+    face.size(scaled(metrics::FACE_HEIGHT)).p_0()
 }
 
-pub(crate) fn trailing_controls() -> Div {
-    horizontal().ml_auto().min_w_0().max_w_full().gap_2()
+/// Centre the face on the badge pitch, including at the two outside edges.
+/// Hit slop is not part of this pitch.
+pub(crate) fn action_slot() -> Div {
+    horizontal().flex_none().size(scaled(metrics::ACTION_SLOT)).justify_center()
+}
+
+/// Each adjacent slot supplies its own half-gap. The outer buttons never
+/// scroll. Wrap between groups only when *both* have widgets; a lone strip
+/// shrinks into the width between the buttons instead of displacing Send.
+pub(crate) fn input_controls(
+    attach: Option<Div>,
+    start: Option<AnyElement>,
+    end: Option<AnyElement>,
+    actions: impl IntoElement,
+) -> Div {
+    let group = || horizontal().min_w_0().max_w_full();
+    let mut row = horizontal().relative().w_full().min_w_0().gap_y_1();
+    if start.is_some() && end.is_some() {
+        row = row.flex_wrap();
+    }
+    if attach.is_some() || start.is_some() {
+        let leading = if start.is_none() { group().flex_none() } else { group() };
+        row = row.child(leading.children(attach).children(start));
+    }
+    let trailing = if end.is_none() { group().flex_none() } else { group() };
+    row.child(trailing.ml_auto().children(end).child(actions))
+}
+
+pub(crate) fn retained_draft(fill: Hsla, radius: Pixels) -> Div {
+    horizontal().min_w_0().gap_2().px_2().py_1().rounded(radius).bg(fill).text_xs()
 }
 
 pub(crate) fn turn_line() -> Div {
