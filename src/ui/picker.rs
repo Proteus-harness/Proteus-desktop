@@ -10,7 +10,7 @@ use gpui_kit::*;
 use std::rc::Rc;
 
 use super::kit::{ButtonLabel as _, Hint as _};
-use super::{fade, prefs, selection, surfaces::model_picker};
+use super::{fade, selection, surfaces::model_picker};
 
 use model_picker::VISIBLE;
 const MIN_NARROW_OPTIONS: usize = 128;
@@ -82,7 +82,6 @@ pub(super) struct Picker<T: Clone + PartialEq + 'static> {
     scroll: UniformListScrollHandle,
     pick: Pick<T>,
     render_label: Option<RenderLabel<T>>,
-    marked_selection: bool,
     height_limit: Option<fn(&Window) -> Pixels>,
     _search: Subscription,
 }
@@ -117,7 +116,6 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
             scroll: UniformListScrollHandle::new(),
             pick: Rc::new(pick),
             render_label: None,
-            marked_selection: false,
             height_limit: None,
             _search: subscription,
         };
@@ -198,13 +196,6 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
 
     pub fn set_pick(&mut self, pick: impl Fn(T, &mut Window, &mut App) + 'static) {
         self.pick = Rc::new(pick);
-    }
-
-    /// A committed widget choice uses the panel's accent and checkmark;
-    /// moving the keyboard cursor should not move either of them.
-    pub fn marked_selection(mut self) -> Self {
-        self.marked_selection = true;
-        self
     }
 
     /// Customize only the caption; row geometry, selection, focus and keys
@@ -515,7 +506,6 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                             )
                             .into_any_element();
                         }
-                        let marked = option.selected && this.marked_selection;
                         let cursor = index == this.cursor;
                         let value = option.value.clone();
                         let label = match &this.render_label {
@@ -524,23 +514,13 @@ impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
                                 fade::caption("caption", option.label.clone()).into_any_element()
                             }
                         };
-                        let background = if marked {
-                            model_picker::marked_background(cx.theme().radius, cx.theme().list_active_border)
-                        } else {
-                            selection::background(option.selected, cursor && focused, model_picker::GROUP, true, cx)
-                        };
                         model_picker::choice(
                             row,
                             row_height,
                             option.label.clone(),
-                            option.selected,
-                            Some(background),
                             label,
-                            marked.then(|| {
-                                Icon::new(IconName::Check)
-                                    .size(prefs::scaled(super::control_metrics::CHECK))
-                                    .text_color(cx.theme().link)
-                            }),
+                            option.selected.then(|| selection::menu_mark(cx.theme())),
+                            || selection::background(false, cursor && focused, model_picker::GROUP, false, cx),
                         )
                             .when(cursor && focused && super::kit::keyboard(), |row| {
                                 row.child(selection::focus(cx))

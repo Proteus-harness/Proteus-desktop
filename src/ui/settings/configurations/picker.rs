@@ -102,7 +102,6 @@ impl ConfigPicker {
                     select(Some(row.path), window, cx);
                 },
             )
-            .marked_selection()
             .render_label(|option, _, cx| {
                 let row = &option.value;
                 h_flex()

@@ -44,6 +44,21 @@ pub fn depth(height: f32, requested: f32) -> f32 {
     (height * 0.25).min(requested).max(0.)
 }
 
+/// One moving edge for a whole run of virtual rows. Keep complete rows at
+/// their natural height: clipping every child by the same percentage would
+/// show a strip of every label at once. At most one row straddles the edge.
+#[derive(Clone, Debug)]
+pub struct RowReveal {
+    pub rows: std::ops::Range<usize>,
+    pub edge: f32,
+}
+
+impl RowReveal {
+    pub fn visible_part(&self, index: usize) -> f32 {
+        (self.edge - (index - self.rows.start) as f32).clamp(0., 1.)
+    }
+}
+
 /// Which measured sibling slot this row fills during a virtual drag. Ranks
 /// come from the settled list, so moving the rendered row cannot change the
 /// insertion point under the pointer.

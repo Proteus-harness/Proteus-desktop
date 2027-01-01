@@ -33,7 +33,7 @@ fn export(t: Theme) -> Value {
             "bg": rgb(base), "field": surface(t.secondary), "surface": surface(t.muted),
             "rail": surface(t.sidebar), "selected": rgb(t.sidebar.blend(t.sidebar_accent)),
             "tab_active": rgb(t.sidebar.blend(t.tab_active)), "tab_ink": rgb(t.sidebar.blend(t.tab_foreground)),
-            "menu_selected": rgb(menu.blend(t.sidebar_accent)), "menu_hover": rgb(menu.blend(t.list_hover)),
+            "menu_hover": rgb(menu.blend(t.list_hover)),
             "marked": rgb(t.list_active_border), "group": surface(t.group_box),
             "track": surface(t.switch), "thumb": surface(t.slider_thumb), "slider": surface(t.slider_bar),
             "input": surface(t.input_background()), "popover": surface(t.popover),
