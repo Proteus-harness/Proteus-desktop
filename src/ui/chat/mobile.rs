@@ -570,14 +570,17 @@ impl Backend for Chats {
                 let (text, images) =
                     files::prepare(&item.workspace, self.local_files, text, files)?;
                 permit.check()?;
-                let request = SendRequest {
+                let mut request = SendRequest {
                     id: Some(format!("phone-{id}")),
                     text,
                     session_dir: dir.clone(),
                     images,
                     options: Default::default(),
                 };
-                let receipt = self.api.send(&request).map_err(|_| Error::Unavailable)?;
+                let receipt = self
+                    .api
+                    .send_releasing_large_images(&mut request)
+                    .map_err(|_| Error::Unavailable)?;
                 if receipt.get("accepted").and_then(serde_json::Value::as_bool) == Some(true)
                     && self.api.finish_session_draft(&dir)
                     && let Some(address) = self.catalog.lock().unwrap().sessions.get_mut(&dir)

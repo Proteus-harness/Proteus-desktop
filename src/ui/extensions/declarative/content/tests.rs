@@ -652,6 +652,48 @@ impl ContentView {
         (self.content.source.as_ref(), self.content.source_revision)
     }
 
+    pub(in crate::ui) fn test_set_parked_rich_body(
+        &mut self,
+        html: std::sync::Arc<String>,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.extension = "markdown-render".into();
+        self.body = true;
+        self.body_layout = Some(std::rc::Rc::new(std::cell::Cell::new(Some(
+            super::BodyLayout {
+                height: gpui_kit::px(800.),
+                ready: true,
+            },
+        ))));
+        self.rendered.update(cx, |view, cx| {
+            assert!(view.show_with_revision(
+                crate::declarative::widget::Node::RichText {
+                    id: "prose".into(),
+                    html,
+                    inlines: Vec::new(),
+                },
+                0,
+                Default::default(),
+                self.content.source_revision,
+                false,
+                cx,
+            ));
+            // Use the real native HTML TextViewState and readiness machinery.
+            // The accepted fixture tree does not launch a renderer process.
+            view.prepare(window, cx);
+        });
+    }
+
+    pub(in crate::ui) fn test_parked_rich_ready(&self, cx: &App) -> bool {
+        self.rendered
+            .read(cx)
+            .fields
+            .rich_text
+            .get("prose")
+            .is_some_and(|text| text.ready(cx))
+    }
+
     pub(in crate::ui) fn test_set_settled_body(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.extension = "markdown-render".into();
         self.body = true;

@@ -141,6 +141,25 @@ impl LaneRows {
             .child(graph)
     }
 }
+// Process frames pass lanes::check before they can mount this control. A
+// validated width of LANES is the exact maximum, even when later rows
+// contain still more segments. Leave ordinary small frames on the original
+// reduction instead of testing every row for saturation.
+fn measured_width(rows: &[Arc<Row>]) -> usize {
+    if rows.len() < 512 {
+        return rows.iter().map(|r| r.width()).max().unwrap_or(1);
+    }
+    let mut maximum = 1;
+    for row in rows {
+        let width = row.width();
+        if width == crate::declarative::lanes::LANES {
+            return width;
+        }
+        maximum = maximum.max(width);
+    }
+    maximum
+}
+
 impl Kind for LaneRows {
     type Row = Row;
     const NAME: &'static str = "extension-lanes";
@@ -159,7 +178,7 @@ impl Kind for LaneRows {
         if count > 1 { "open" } else { "select" }
     }
     fn measure(&mut self, rows: &[Arc<Row>]) {
-        self.lanes = rows.iter().map(|r| r.width()).max().unwrap_or(1);
+        self.lanes = measured_width(rows);
     }
     fn draw(&self, row: &Arc<Row>, index: usize, ring: bool, cx: &App) -> Stateful<Div> {
         h_flex()
@@ -317,7 +336,77 @@ fn column_grip(owner: EntityId, columns: Weak<[Column]>, index: usize, cx: &App)
 
 #[cfg(test)]
 mod tests {
-    use super::LaneRows;
+    use super::{Kind, LaneRows, measured_width};
+    use crate::declarative::widget::Node;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    fn graph_rows(count: usize, widest: Option<usize>, invalid: Option<usize>) -> Node {
+        let rows: Vec<Value> = (0..count)
+            .map(|index| {
+                let edge = if widest == Some(index) { 63 } else { 7 };
+                let lane = if invalid == Some(index) {
+                    64
+                } else {
+                    index % 8
+                };
+                json!({
+                    "id": format!("c-{index}"), "label": "Commit",
+                    "lane": lane, "color": index % 8,
+                    "up": [{"from":edge,"to":0,"color":1}],
+                    "down": [{"from":0,"to":edge,"color":1}],
+                    "cells": [""],
+                })
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "type":"lanes", "id":"graph", "action":"graph_log",
+            "columns":[{"label":"Graph","kind":"graph","weight":1}],
+            "rows":rows
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn large_validated_lane_frames_have_the_same_exact_width() {
+        for count in [0_usize, 1, 100, 511, 512, 513, 3200] {
+            for widest in [None, Some(0), Some(count / 2), count.checked_sub(1)] {
+                let node = graph_rows(count, widest, None);
+                node.validate().unwrap();
+                let Node::Lanes { rows, .. } = node else {
+                    panic!("expected lanes");
+                };
+                let expected = rows.iter().map(|row| row.width()).max().unwrap_or(1);
+                assert_eq!(measured_width(&rows), expected);
+                let mut lane_rows = LaneRows::default();
+                lane_rows.measure(&rows);
+                assert_eq!(lane_rows.lanes, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn max_width_does_not_allow_later_invalid_lanes_into_rendering() {
+        let node = graph_rows(512, Some(0), Some(511));
+        assert!(
+            node.validate()
+                .unwrap_err()
+                .to_string()
+                .contains("lanes must be below 64")
+        );
+        let Node::Lanes { rows, .. } = &node else {
+            panic!("expected lanes");
+        };
+        let mut rows = rows.as_ref().clone();
+        let last = Arc::make_mut(&mut rows[511]);
+        last.lane = 0;
+        last.down[0].to = 64;
+        let valid = graph_rows(512, Some(0), None);
+        let Node::Lanes { columns, .. } = &valid else {
+            panic!("expected lanes");
+        };
+        assert!(crate::declarative::lanes::check(columns, &rows).is_err());
+    }
 
     #[test]
     fn visible_columns_fill_the_width_even_with_small_weights() {

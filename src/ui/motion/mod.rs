@@ -37,7 +37,7 @@ mod wave_dots;
 pub(super) use collapse::Collapse;
 pub(super) use disclosure::{
     chevron, clip_row, drive, drive_owned, menu_chevron, moving, moving_at, preview_page,
-    preview_reveal, progress_at, reveal, reveal_at, settle_disclosures, toggled, toggled_in,
+    preview_reveal, progress_at, reveal, reveal_at, settle_disclosures, toggled, toggled_in, DisclosureBatch,
 };
 pub(super) use enter::{fade_in_if, late_in, rise_in, rise_in_if, stagger_in, switch_in};
 pub(super) use number::Number;

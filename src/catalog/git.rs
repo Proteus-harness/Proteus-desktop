@@ -300,7 +300,7 @@ pub fn refresh(cache: &Path, source: &Source) -> Result<Catalog> {
             std::fs::create_dir_all(temporary.join(path))?;
         }
         checkout(repo_text, &commit, &listing, &temporary, cache)?;
-        schema::read(&temporary, &source.name(), &trees)?;
+        schema::validate_publish(&temporary, &source.name(), &trees)?;
         crate::packages::publish(&temporary, &cache.join(source.key()), true)?;
         let state = State { commit, trees };
         std::fs::write(state_path(cache, source), serde_json::to_vec(&state)?)?;

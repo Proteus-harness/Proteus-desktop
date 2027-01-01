@@ -4,7 +4,7 @@
 use crate::ui::kit::Frame as _;
 use std::cell::OnceCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -35,6 +35,40 @@ impl Attachment {
     }
 }
 
+type DraftPreview = OnceCell<Option<Arc<render_image::Bitmap>>>;
+
+// Compare at most one compressed payload of 64 KiB per occurrence (three
+// comparisons in a full four-image draft), only to reuse at least sixteen
+// times as many already-decoded bytes. The usual small stills never qualify.
+const MAX_PREVIEW_MATCH_BYTES: usize = 64 * 1024;
+const MIN_REUSED_RASTER_BYTES: usize = 16 * MAX_PREVIEW_MATCH_BYTES;
+
+struct PreviewPredecessor {
+    preview: Weak<DraftPreview>,
+    source: std::sync::Weak<Vec<u8>>,
+}
+
+/// Only a live, successful, sufficiently large preview can supply its
+/// immutable raster. The encoded sources are independently owned; neither
+/// weak receipt keeps an occurrence or queued source read alive.
+fn ready_predecessor(
+    previous: Option<&PreviewPredecessor>,
+    source: &std::sync::Weak<Vec<u8>>,
+) -> Option<Arc<render_image::Bitmap>> {
+    let previous = previous?;
+    let preview = previous.preview.upgrade()?;
+    let bitmap = preview.get()?.as_ref()?;
+    let image = bitmap.image();
+    // Draft decode normalizes all animation frames to the same dimensions.
+    if image.frame_count().saturating_mul(image.as_bytes(0)?.len()) < MIN_REUSED_RASTER_BYTES {
+        return None;
+    }
+    let source = source.upgrade()?;
+    let previous_source = previous.source.upgrade()?;
+    (source.len() <= MAX_PREVIEW_MATCH_BYTES && source.as_slice() == previous_source.as_slice())
+        .then(|| bitmap.clone())
+}
+
 #[derive(Clone)]
 struct DraftImage {
     /// Local occurrence, not the content hash: identical files can coexist.
@@ -43,11 +77,11 @@ struct DraftImage {
     aspect: Option<f32>,
     /// Shared through send, queue and restore. Empty while loading; None on
     /// decode failure, which must not prevent sending a host-approved source.
-    preview: Rc<OnceCell<Option<Arc<render_image::Bitmap>>>>,
+    preview: Rc<DraftPreview>,
 }
 
 impl DraftImage {
-    fn load_preview(&self, cx: &mut Context<Chat>) {
+    fn load_preview(&self, previous: Option<PreviewPredecessor>, cx: &mut Context<Chat>) {
         // One full-size decode at a time across drafts. Neither the wait nor
         // the resize blocks sending, even if the whole batch was pasted at once.
         static LOADER: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
@@ -60,20 +94,33 @@ impl DraftImage {
                 return;
             }
             if target.strong_count() > 0 {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let source = source.upgrade()?;
-                        render_image::decode::prepare(source.as_slice(), 384).ok()
-                    })
-                    .await;
-                let _ = chat.update(cx, |_, cx| {
-                    if let Some(target) = target.upgrade() {
-                        let _ = target
-                            .set(result.map(|p| render_image::Bitmap::new(p.image, Some(cx))));
-                        cx.notify();
-                    }
-                });
+                // Resolve only after taking the original decode reservation.
+                // The preceding occurrence may have finished while we waited,
+                // or disappeared. A failed/pending predecessor never prevents
+                // an independent attempt by this occurrence.
+                if let Some(bitmap) = ready_predecessor(previous.as_ref(), &source) {
+                    let _ = chat.update(cx, |_, cx| {
+                        if let Some(target) = target.upgrade() {
+                            let _ = target.set(Some(bitmap));
+                            cx.notify();
+                        }
+                    });
+                } else {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let source = source.upgrade()?;
+                            render_image::decode::prepare(source.as_slice(), 384).ok()
+                        })
+                        .await;
+                    let _ = chat.update(cx, |_, cx| {
+                        if let Some(target) = target.upgrade() {
+                            let _ = target
+                                .set(result.map(|p| render_image::Bitmap::new(p.image, Some(cx))));
+                            cx.notify();
+                        }
+                    });
+                }
             }
             let _ = leave.try_recv();
         })
@@ -197,7 +244,10 @@ impl Attachments {
             .map(|_| ())
     }
 
-    fn add_prepared(&mut self, prepared: Prepared) -> Result<&DraftImage, String> {
+    fn add_prepared(
+        &mut self,
+        prepared: Prepared,
+    ) -> Result<(&DraftImage, Option<PreviewPredecessor>), String> {
         let Prepared {
             aspect,
             name,
@@ -216,6 +266,22 @@ impl Attachments {
         if total + bytes.len() > MAX_IMAGE_BYTES {
             return Err(format!("{name}: изображения сообщения вместе больше 5 МиБ"));
         }
+        // At admission use only cheap metadata and a weak receipt for
+        // the nearest candidate. Exact comparison waits for a ready, large
+        // raster under the existing loader reservation; no scan of the raw
+        // attachments on ordinary admission or a second candidate on miss.
+        let previous = if bytes.len() <= MAX_PREVIEW_MATCH_BYTES {
+            self.items
+                .iter()
+                .rev()
+                .find(|item| item.original.name == name && item.original.bytes.len() == bytes.len())
+                .map(|item| PreviewPredecessor {
+                    preview: Rc::downgrade(&item.preview),
+                    source: Arc::downgrade(&item.original.bytes),
+                })
+        } else {
+            None
+        };
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         self.items.push(DraftImage {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -224,9 +290,10 @@ impl Attachments {
                 bytes: Arc::new(bytes),
             },
             aspect,
+            // An occurrence still owns its own pending/result/error cell.
             preview: Rc::default(),
         });
-        Ok(self.items.last().unwrap())
+        Ok((self.items.last().unwrap(), previous))
     }
 }
 
@@ -424,7 +491,7 @@ impl Chat {
         let mut errors = batch.errors;
         for image in batch.images {
             match self.attachments.add_prepared(image) {
-                Ok(item) => item.load_preview(cx),
+                Ok((item, previous)) => item.load_preview(previous, cx),
                 Err(error) => errors.push(error),
             }
         }
@@ -620,6 +687,147 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_drafts_keep_independent_sources_wire_occurrences_and_limits() {
+        use super::{MAX_PREVIEW_MATCH_BYTES, attachment_io, ready_predecessor};
+        use std::{rc::Rc, sync::Arc};
+
+        let mut draft = Attachments::default();
+        let size = MAX_IMAGE_BYTES / MAX_INPUT_IMAGES;
+        let bytes = png(size);
+        for _ in 0..MAX_INPUT_IMAGES {
+            let (item, previous) = draft
+                .add_prepared(attachment_io::prepare("same.png".into(), bytes.clone()).unwrap())
+                .unwrap();
+            assert_eq!(item.original.bytes.as_slice(), bytes);
+            // Large compressed payloads never enter the comparison budget.
+            assert!(previous.is_none());
+        }
+        assert_eq!(
+            draft.budget().bytes,
+            MAX_IMAGE_BYTES - size * MAX_INPUT_IMAGES
+        );
+        assert_eq!(draft.budget().slots, 0);
+        for pair in draft.items.windows(2) {
+            assert_ne!(pair[0].id, pair[1].id);
+            assert!(!Arc::ptr_eq(
+                &pair[0].original.bytes,
+                &pair[1].original.bytes
+            ));
+            assert!(!Rc::ptr_eq(&pair[0].preview, &pair[1].preview));
+        }
+        assert!(draft.add("same.png".into(), bytes.clone()).is_err());
+        assert!(draft.remove(draft.items[0].id));
+        assert!(draft.add("same.png".into(), png(size + 1)).is_err());
+        draft.add("same.png".into(), bytes.clone()).unwrap();
+        let sent = draft
+            .images()
+            .into_iter()
+            .map(|image| image.encode().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(sent.len(), MAX_INPUT_IMAGES);
+        assert!(
+            sent.iter()
+                .all(|image| image.name == "same.png" && image.decode().unwrap() == bytes)
+        );
+
+        let mut distinct = Attachments::default();
+        let mut first = png(32);
+        distinct.add("same.png".into(), first.clone()).unwrap();
+        first[31] ^= 1;
+        let (item, predecessor) = distinct
+            .add_prepared(attachment_io::prepare("same.png".into(), first.clone()).unwrap())
+            .unwrap();
+        // Name and length certify only a possible predecessor. Pending
+        // or distinct content must still use the ordinary decode.
+        assert!(predecessor.is_some());
+        assert!(
+            ready_predecessor(predecessor.as_ref(), &Arc::downgrade(&item.original.bytes))
+                .is_none()
+        );
+        assert_eq!(item.original.bytes.as_slice(), first);
+        assert!(!Arc::ptr_eq(
+            &distinct.items[0].original.bytes,
+            &distinct.items[1].original.bytes
+        ));
+
+        for size in [MAX_PREVIEW_MATCH_BYTES, MAX_PREVIEW_MATCH_BYTES + 1] {
+            let mut draft = Attachments::default();
+            draft.add("limit.png".into(), png(size)).unwrap();
+            let (_, predecessor) = draft
+                .add_prepared(attachment_io::prepare("limit.png".into(), png(size)).unwrap())
+                .unwrap();
+            assert_eq!(predecessor.is_some(), size == MAX_PREVIEW_MATCH_BYTES);
+        }
+    }
+
+    #[test]
+    fn a_predecessor_requires_live_equal_sources_and_a_large_successful_preview() {
+        use super::{
+            DraftPreview, MAX_PREVIEW_MATCH_BYTES, PreviewPredecessor, ready_predecessor,
+            render_image,
+        };
+        use gpui_kit::RenderImage;
+        use std::{rc::Rc, sync::Arc};
+
+        let source = Arc::new(vec![10; MAX_PREVIEW_MATCH_BYTES]);
+        let equal = Arc::new(vec![10; MAX_PREVIEW_MATCH_BYTES]);
+        let mut mismatch = vec![10; MAX_PREVIEW_MATCH_BYTES];
+        *mismatch.last_mut().unwrap() = 11;
+        let mismatch = Arc::new(mismatch);
+        let equal_weak = Arc::downgrade(&equal);
+        let predecessor = |cell: &Rc<DraftPreview>| PreviewPredecessor {
+            preview: Rc::downgrade(cell),
+            source: Arc::downgrade(&source),
+        };
+        let pending = Rc::new(DraftPreview::default());
+        let old = predecessor(&pending);
+        assert!(ready_predecessor(None, &equal_weak).is_none());
+        assert!(ready_predecessor(Some(&old), &equal_weak).is_none());
+        assert!(pending.set(None).is_ok());
+        assert!(ready_predecessor(Some(&old), &equal_weak).is_none());
+        drop(pending);
+        assert!(ready_predecessor(Some(&old), &equal_weak).is_none());
+
+        let small = Rc::new(DraftPreview::default());
+        let old = predecessor(&small);
+        let bitmap = |count| {
+            render_image::Bitmap::new(
+                Arc::new(RenderImage::new(
+                    (0..count)
+                        .map(|_| image::Frame::new(image::RgbaImage::new(128, 128)))
+                        .collect::<Vec<_>>(),
+                )),
+                None,
+            )
+        };
+        assert!(small.set(Some(bitmap(15))).is_ok());
+        assert!(ready_predecessor(Some(&old), &equal_weak).is_none());
+
+        let ready = Rc::new(DraftPreview::default());
+        let old = predecessor(&ready);
+        let bitmap = bitmap(16); // Exactly 1 MiB of raster.
+        assert!(ready.set(Some(bitmap.clone())).is_ok());
+        assert!(Arc::ptr_eq(
+            &ready_predecessor(Some(&old), &equal_weak).unwrap(),
+            &bitmap
+        ));
+        assert!(ready_predecessor(Some(&old), &Arc::downgrade(&mismatch)).is_none());
+        // Dropping either encoded source prevents reuse and must not leave
+        // an ownership path from the other occurrence.
+        drop(equal);
+        assert!(ready_predecessor(Some(&old), &equal_weak).is_none());
+        drop(source);
+        let equal = Arc::new(vec![10; MAX_PREVIEW_MATCH_BYTES]);
+        assert!(ready_predecessor(Some(&old), &Arc::downgrade(&equal)).is_none());
+        let old = PreviewPredecessor {
+            preview: Rc::downgrade(&ready),
+            source: Arc::downgrade(&equal),
+        };
+        drop(ready);
+        assert!(ready_predecessor(Some(&old), &Arc::downgrade(&equal)).is_none());
+    }
+
+    #[test]
     fn delayed_remove_targets_an_occurrence_not_its_old_slot_or_contents() {
         let mut draft = Attachments::default();
         for _ in 0..3 {
@@ -753,6 +961,178 @@ mod tests {
         let sent = send.encode().unwrap();
         assert_eq!(sent.name, "red.png");
         assert_eq!(sent.decode().unwrap(), bytes);
+        app.run_until_parked();
+
+        let start_many = |app: &mut ::gpui::TestAppContext, count: usize| {
+            chat.update(app, |chat, cx| {
+                let mut batch = Batch::default();
+                for _ in 0..count {
+                    batch
+                        .images
+                        .push(attachment_io::prepare("red.png".into(), bytes.clone()).unwrap());
+                }
+                chat.finish_attachments(batch, cx);
+            });
+        };
+        // Each duplicate in a batch has its own encoded source, paint
+        // identity and completion cell. Static previews stay independent.
+        start_many(&mut app, 2);
+        app.run_until_parked();
+        chat.read_with(&app, |chat, _| {
+            let a = &chat.attachments.items[0];
+            let b = &chat.attachments.items[1];
+            assert_ne!(a.id, b.id);
+            assert!(!Rc::ptr_eq(&a.preview, &b.preview));
+            assert!(!Arc::ptr_eq(&a.original.bytes, &b.original.bytes));
+            let a = a.preview.get().unwrap().as_ref().unwrap();
+            let b = b.preview.get().unwrap().as_ref().unwrap();
+            assert!(!Arc::ptr_eq(a, b));
+            assert_eq!(a.image().as_bytes(0), b.image().as_bytes(0));
+        });
+        chat.update(&mut app, |chat, _| {
+            chat.attachments = Attachments::default();
+        });
+        app.run_until_parked();
+
+        // A predecessor retired before its worker starts may not supply
+        // a result. The remaining occurrence performs the ordinary decode.
+        start_many(&mut app, 1);
+        // Admit A to the loader and enqueue its background job, but do not
+        // poll that job yet. Then add B and retire A while B's source lives.
+        assert!(app.dispatcher.tick(false));
+        start_many(&mut app, 1);
+        let (source, target) = chat.update(&mut app, |chat, _| {
+            let first = &chat.attachments.items[0];
+            let source = Arc::downgrade(&first.original.bytes);
+            let target = Rc::downgrade(&first.preview);
+            let id = first.id;
+            assert!(chat.attachments.remove(id));
+            (source, target)
+        });
+        assert!(source.upgrade().is_none() && target.upgrade().is_none());
+        // The already enqueued A worker cannot upgrade its source even
+        // though the exact same bytes are still present in B.
+        assert!(app.dispatcher.tick(true));
+        app.run_until_parked();
+        chat.update(&mut app, |chat, _| {
+            let last = &chat.attachments.items[0];
+            assert!(last.preview.get().unwrap().is_some());
+            let id = last.id;
+            assert!(chat.attachments.remove(id));
+        });
+
+        // Failure is not reused as a result. A later same-name/source
+        // occurrence must still run its own worker.
+        let broken = || attachment_io::prepare("broken.png".into(), PNG.to_vec()).unwrap();
+        chat.update(&mut app, |chat, cx| {
+            chat.finish_attachments(
+                Batch {
+                    images: vec![broken()],
+                    errors: vec![],
+                },
+                cx,
+            );
+        });
+        app.run_until_parked();
+        assert!(chat.read_with(&app, |chat, _| {
+            chat.attachments.items[0].preview.get().unwrap().is_none()
+        }));
+        chat.update(&mut app, |chat, cx| {
+            chat.finish_attachments(
+                Batch {
+                    images: vec![broken()],
+                    errors: vec![],
+                },
+                cx,
+            );
+        });
+        let dispatched = app.dispatcher.tick(false);
+        let decoded = app.dispatcher.tick(true);
+        app.run_until_parked();
+        assert!(
+            dispatched && decoded,
+            "failed predecessor skipped the fallback worker"
+        );
+        assert!(chat.read_with(&app, |chat, _| {
+            chat.attachments.items[1].preview.get().unwrap().is_none()
+        }));
+        chat.update(&mut app, |chat, _| {
+            chat.attachments = Attachments::default();
+        });
+
+        // Animated output remains the exact same immutable sequence of
+        // pixels and frame delays. Each Img retains a separate element id.
+        let mut animation = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut animation);
+            encoder
+                .encode_frames((0..16u8).map(|index| {
+                    image::Frame::from_parts(
+                        image::RgbaImage::from_pixel(
+                            128,
+                            128,
+                            image::Rgba([index * 17, 0, 255 - index * 17, 255]),
+                        ),
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(10 + u32::from(index) * 20, 1),
+                    )
+                }))
+                .unwrap();
+        }
+        assert!(animation.len() <= super::MAX_PREVIEW_MATCH_BYTES);
+        let append_animation = |app: &mut ::gpui::TestAppContext| {
+            chat.update(app, |chat, cx| {
+                chat.finish_attachments(
+                    Batch {
+                        images: vec![
+                            attachment_io::prepare("animated.gif".into(), animation.clone())
+                                .unwrap(),
+                        ],
+                        errors: vec![],
+                    },
+                    cx,
+                );
+            });
+            app.run_until_parked();
+        };
+        append_animation(&mut app);
+        append_animation(&mut app);
+        let bitmap = chat.read_with(&app, |chat, _| {
+            let a = &chat.attachments.items[0];
+            let b = &chat.attachments.items[1];
+            assert_ne!(a.id, b.id);
+            assert!(!Rc::ptr_eq(&a.preview, &b.preview));
+            assert!(!Arc::ptr_eq(&a.original.bytes, &b.original.bytes));
+            let a = a.preview.get().unwrap().as_ref().unwrap();
+            let b = b.preview.get().unwrap().as_ref().unwrap();
+            assert!(Arc::ptr_eq(a, b));
+            let image = a.image();
+            assert_eq!(image.frame_count(), 16);
+            assert_ne!(image.as_bytes(0), image.as_bytes(1));
+            assert_ne!(image.delay(0), image.delay(1));
+            Arc::downgrade(a)
+        });
+        chat.update(&mut app, |chat, _| {
+            let first = chat.attachments.items[0].id;
+            assert!(chat.attachments.remove(first));
+            let last = &chat.attachments.items[0];
+            assert!(Arc::ptr_eq(
+                last.preview.get().unwrap().as_ref().unwrap(),
+                &bitmap.upgrade().unwrap()
+            ));
+            assert_eq!(
+                chat.attachments.images().into_iter().next().unwrap()
+                    .encode()
+                    .unwrap()
+                    .decode()
+                    .unwrap(),
+                animation
+            );
+            let id = last.id;
+            assert!(chat.attachments.remove(id));
+        });
+        assert!(bitmap.upgrade().is_none());
         app.run_until_parked();
     }
 }

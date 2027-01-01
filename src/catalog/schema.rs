@@ -113,11 +113,24 @@ impl SourcePackage {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Index {
+struct Index<T> {
     pub format: u32,
     pub title: String,
     pub categories: Vec<Category>,
-    pub entries: Vec<serde_json::Value>,
+    pub entries: Vec<T>,
+}
+
+/// The unpublished index needs exactly the same JSON validation as a Value
+/// entry, but not its retained object or its later per-entry package checks.
+struct CheckedValue;
+
+impl<'de> Deserialize<'de> for CheckedValue {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        // IgnoredAny is not equivalent: an out-of-range JSON number or
+        // deeply nested ignored field must still fail the outer index parse.
+        drop(serde_json::Value::deserialize(input)?);
+        Ok(Self)
+    }
 }
 
 pub struct Catalog {
@@ -183,25 +196,9 @@ pub fn read(root: &Path, name: &str, trees: &BTreeMap<String, String>) -> Result
     }
     let text = std::fs::read_to_string(root.join(INDEX))
         .context("Не удалось прочитать proteus-catalog.json")?;
-    let index: Index = serde_json::from_str(&text).context("Неверный индекс каталога")?;
-    ensure!(
-        index.format == 1,
-        "Неподдержанная версия каталога: {}",
-        index.format
-    );
-    ensure!(!index.title.trim().is_empty(), "У каталога нет названия");
-    let mut categories = HashSet::new();
-    for category in &index.categories {
-        ensure!(
-            slug(&category.id) && !category.title.trim().is_empty(),
-            "Неверная категория"
-        );
-        ensure!(
-            categories.insert(category.id.as_str()),
-            "Повторная категория: {}",
-            category.id
-        );
-    }
+    let index: Index<serde_json::Value> =
+        serde_json::from_str(&text).context("Неверный индекс каталога")?;
+    let categories = validate_header(index.format, &index.title, &index.categories)?;
     let mut entries = Vec::new();
     let mut problems = Vec::new();
     let mut seen = HashSet::new();
@@ -288,6 +285,47 @@ pub fn read(root: &Path, name: &str, trees: &BTreeMap<String, String>) -> Result
         entries,
         problems,
     })
+}
+
+fn validate_header<'a>(
+    format: u32,
+    title: &str,
+    declared: &'a [Category],
+) -> Result<HashSet<&'a str>> {
+    ensure!(format == 1, "Неподдержанная версия каталога: {}", format);
+    ensure!(!title.trim().is_empty(), "У каталога нет названия");
+    let mut categories = HashSet::new();
+    for category in declared {
+        ensure!(
+            slug(&category.id) && !category.title.trim().is_empty(),
+            "Неверная категория"
+        );
+        ensure!(
+            categories.insert(category.id.as_str()),
+            "Повторная категория: {}",
+            category.id
+        );
+    }
+    Ok(categories)
+}
+
+/// Admission of a staging checkout. Indexed entry errors are catalog
+/// problems, not admission failures. The published checkout is read again
+/// and remains the authority for every entry and its filesystem checks.
+pub(super) fn validate_publish(
+    root: &Path,
+    name: &str,
+    trees: &BTreeMap<String, String>,
+) -> Result<()> {
+    if !root.join(INDEX).exists() {
+        // The skills discovery walk has its own fatal I/O and count checks.
+        return super::skills::read(root, name.to_owned(), trees).map(|_| ());
+    }
+    let text = std::fs::read_to_string(root.join(INDEX))
+        .context("Не удалось прочитать proteus-catalog.json")?;
+    let index: Index<CheckedValue> =
+        serde_json::from_str(&text).context("Неверный индекс каталога")?;
+    validate_header(index.format, &index.title, &index.categories).map(|_| ())
 }
 
 /// README.md of the entry; a skill without one shows its instructions.
@@ -395,5 +433,234 @@ mod skill_document_tests {
         )
         .unwrap();
         assert!(read_skill(&fixture.0, Path::new("skills/example")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod publish_validation_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    mod legacy {
+        use super::Category;
+        use serde::Deserialize;
+
+        // Exact former outer schema, including its name in diagnostics.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct Index {
+            pub format: u32,
+            pub title: String,
+            pub categories: Vec<Category>,
+            pub entries: Vec<serde_json::Value>,
+        }
+    }
+
+    fn header_shape(
+        format: u32,
+        title: String,
+        categories: Vec<Category>,
+        entries: usize,
+    ) -> (u32, String, Vec<(String, String)>, usize) {
+        (
+            format,
+            title,
+            categories.into_iter().map(|c| (c.id, c.title)).collect(),
+            entries,
+        )
+    }
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "proteus-index-admission-{}",
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(root.join("packages/valid")).unwrap();
+            Self(root)
+        }
+
+        fn write(&self, bytes: impl AsRef<[u8]>) {
+            std::fs::write(self.0.join(INDEX), bytes).unwrap();
+        }
+
+        fn check(&self) {
+            self.check_with_trees(&BTreeMap::new());
+        }
+
+        fn check_with_trees(&self, trees: &BTreeMap<String, String>) {
+            if let Ok(text) = std::fs::read_to_string(self.0.join(INDEX)) {
+                let legacy = serde_json::from_str::<legacy::Index>(&text)
+                    .map(|i| header_shape(i.format, i.title, i.categories, i.entries.len()))
+                    .map_err(|e| e.to_string());
+                let full = serde_json::from_str::<Index<Value>>(&text)
+                    .map(|i| header_shape(i.format, i.title, i.categories, i.entries.len()))
+                    .map_err(|e| e.to_string());
+                let checked = serde_json::from_str::<Index<CheckedValue>>(&text)
+                    .map(|i| header_shape(i.format, i.title, i.categories, i.entries.len()))
+                    .map_err(|e| e.to_string());
+                assert_eq!(legacy, full);
+                assert_eq!(legacy, checked);
+            }
+            let before = read(&self.0, "fixture", trees)
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"));
+            let after = validate_publish(&self.0, "fixture", trees)
+                .map_err(|error| format!("{error:#}"));
+            assert_eq!(before, after);
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn index(entries: Value) -> Value {
+        json!({"format":1,"title":"Fixture","categories":[{"id":"skills","title":"Skills"}],
+            "entries":entries})
+    }
+
+    #[test]
+    fn staged_index_admission_matches_full_read_fatal_errors() {
+        let fixture = Fixture::new();
+        assert_eq!(std::mem::size_of::<CheckedValue>(), 0);
+        let valid = index(json!([]));
+        fixture.write(valid.to_string());
+        fixture.check();
+        for field in ["format", "title", "categories", "entries"] {
+            let mut missing = valid.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            fixture.write(missing.to_string());
+            fixture.check();
+            for invalid in [Value::Null, json!({}), json!(true), json!("wrong"), json!(2)] {
+                let mut changed = valid.clone();
+                changed[field] = invalid;
+                fixture.write(changed.to_string());
+                fixture.check();
+            }
+            let mut duplicate = valid.to_string();
+            duplicate.pop();
+            fixture.write(format!("{duplicate},\"{field}\":null}}"));
+            fixture.check();
+        }
+        for wire in [
+            "{bad",
+            r#"[1,"Fixture",[],[]]"#,
+            r#"[1,"Fixture",[]]"#,
+            r#"[1,"Fixture",[],[],null]"#,
+            r#"{"format":1,"title":"Fixture","categories":[],"entries":[],"unknown":null}"#,
+            r#"{"format":1,"title":"Fixture","categories":[],"entries":[{"unknown":1e999}]}"#,
+            r#"{"format":1,"title":"Fixture","categories":[{"id":"dup","title":"a"},{"id":"dup","title":"b"}],"entries":[]}"#,
+            r#"{"format":1,"title":"Fixture","categories":[{"id":"Bad","title":"a"}],"entries":[]}"#,
+            r#"{"format":1,"title":"Fixture","categories":[{"id":"ok","title":""}],"entries":[]}"#,
+            r#"{"format":1,"title":"Fixture","categories":[{"id":"ok","id":"ok","title":"a"}],"entries":[]}"#,
+            r#"{"entries":[null,1,true,"not an entry",{"id":"x","id":"y","kind":"unknown"}],"format":1,"title":"Fixture","categories":[]}"#,
+            r#"{"format":2,"title":"Fixture","categories":[],"entries":[]}"#,
+            r#"{"format":1,"title":" ","categories":[],"entries":[]}"#,
+        ] {
+            fixture.write(wire);
+            fixture.check();
+        }
+        let deep = "[".repeat(130) + "0" + &"]".repeat(130);
+        fixture.write(format!(
+            r#"{{"format":1,"title":"Fixture","categories":[],"entries":[{{"unknown":{deep}}}]}}"#
+        ));
+        fixture.check();
+        fixture.write([0xff, 0x00]);
+        fixture.check();
+        std::fs::remove_file(fixture.0.join(INDEX)).unwrap();
+        std::fs::create_dir(fixture.0.join(INDEX)).unwrap();
+        fixture.check();
+    }
+
+    #[test]
+    fn staged_index_admission_leaves_entry_problems_to_the_published_read() {
+        let fixture = Fixture::new();
+        let entry = |id: &str, path: &str| json!({"id":id,"kind":"skill","title":"Skill",
+            "category":"skills","version":"1.0","path":path});
+        let wire = index(json!([
+            entry("good","packages/valid"),
+            entry("missing","packages/absent"),
+            entry("duplicate","packages/valid"),
+            entry("duplicate","packages/valid"),
+            {"id":"wrong-kind","kind":"unknown"},
+            {"id":"bad-category","kind":"skill","title":"Skill","category":"absent",
+                "version":"1.0","path":"packages/valid"},
+            null,
+            {"id":"bad-path","kind":"skill","title":"Skill","category":"skills",
+                "version":"1.0","path":"../outside"}
+        ]));
+        fixture.write(wire.to_string());
+        let trees = BTreeMap::new();
+        validate_publish(&fixture.0, "fixture", &trees).unwrap();
+        let published = read(&fixture.0, "fixture", &trees).unwrap();
+        assert_eq!(
+            published.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+            ["good"]
+        );
+        for problem in [
+            "Запись 2:",
+            "Запись 5:",
+            "Запись 6:",
+            "Запись 7:",
+            "Запись 8:",
+            "Повторный id: duplicate",
+        ] {
+            assert!(
+                published.problems.iter().any(|actual| actual.starts_with(problem)),
+                "{problem}"
+            );
+        }
+        // A typed entry error or a failed isolated directory check is never
+        // an outer admission rejection, and the later read can see changes.
+        std::fs::create_dir(fixture.0.join("packages/absent")).unwrap();
+        let published = read(&fixture.0, "fixture", &trees).unwrap();
+        assert!(published.entries.iter().any(|entry| entry.id == "missing"));
+
+        // JSON Value collapses duplicate object keys before typed entry
+        // parsing. The indexed admission must continue to accept that shape.
+        fixture.write(
+            r#"{"format":1,"title":"Fixture","categories":[{"id":"skills","title":"Skills"}],
+            "entries":[{"id":"bad","id":"good","kind":"skill","title":"Skill","category":"skills",
+                "version":"1.0","path":"packages/valid"}]}"#,
+        );
+        fixture.check();
+        assert_eq!(read(&fixture.0, "fixture", &trees).unwrap().entries[0].id, "good");
+    }
+
+    #[test]
+    fn staged_legacy_skills_admission_keeps_discovery_errors() {
+        let fixture = Fixture::new();
+        let mut trees = BTreeMap::new();
+        // No index and no skill is a fatal skills-discovery result.
+        fixture.check();
+        assert!(validate_publish(&fixture.0, "fixture", &trees).is_err());
+        let dir = fixture.0.join("example");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "invalid frontmatter").unwrap();
+        trees.insert("example".into(), "fixture-tree".into());
+        // Existing discovery admits a catalogue of problems; it is not an
+        // indexed header, and this path still runs its original full reader.
+        fixture.check_with_trees(&trees);
+        let published = read(&fixture.0, "fixture", &trees).unwrap();
+        assert!(published.entries.is_empty());
+        assert_eq!(published.problems.len(), 1);
+        assert!(published.problems[0].contains("Нет YAML frontmatter"));
+
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: example\ndescription: Example skill\n---\n# Instructions\n",
+        )
+        .unwrap();
+        fixture.check_with_trees(&trees);
+        let published = read(&fixture.0, "fixture", &trees).unwrap();
+        assert!(published.problems.is_empty());
+        assert_eq!(published.entries.len(), 1);
+        assert_eq!(published.entries[0].id, "example");
+        assert_eq!(published.entries[0].version, "fixture-tree");
     }
 }

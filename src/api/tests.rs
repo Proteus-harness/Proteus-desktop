@@ -412,3 +412,120 @@ fn transport_timeout_is_not_a_remote_rejection() {
         "/send-async: timeout: global"
     )));
 }
+
+#[test]
+fn send_releases_only_encoded_images_after_serializing_the_exact_request() {
+    use proteus_contracts::{app_protocol::http::SendRequest, domain::ImageAttachment};
+
+    for (status, reply, accepted, size, release) in [
+        (
+            200,
+            r#"{"type":"response","id":"synthetic","ok":true,"output":{"accepted":true},"error":null}"#,
+            true,
+            196605,
+            false,
+        ),
+        (
+            200,
+            r#"{"type":"response","id":"synthetic","ok":true,"output":{"accepted":true},"error":null}"#,
+            true,
+            196606,
+            true,
+        ),
+        (
+            200,
+            r#"{"type":"response","id":"synthetic","ok":false,"error":"synthetic rejection"}"#,
+            false,
+            196609,
+            true,
+        ),
+        (500, "not-json", false, 256 * 1024, true),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.resize(size, 48);
+        let mut request = SendRequest {
+            id: Some("synthetic".into()),
+            text: "text\n🦀".into(),
+            images: vec![ImageAttachment::from_bytes("synthetic.png".into(), &bytes).unwrap()],
+            options: Default::default(),
+            session_dir: "/synthetic/session".into(),
+        };
+        let expected = serde_json::to_vec_pretty(&request).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, "POST /send-async HTTP/1.1\r\n");
+            let (mut length, mut content_type) = (None, false);
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    } else if name.eq_ignore_ascii_case("content-type") {
+                        content_type = value.trim() == "application/json; charset=utf-8";
+                    }
+                }
+            }
+            assert!(content_type);
+            assert_eq!(length, Some(expected.len()));
+            let mut body = vec![0; expected.len()];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(body, expected);
+            write!(socket, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        });
+        let api = Api::new(&origin, "synthetic");
+        let result = api.send_releasing_large_images(&mut request);
+        assert_eq!(result.is_ok(), accepted);
+        if accepted {
+            assert_eq!(result.unwrap()["accepted"], true);
+        }
+        if release {
+            assert!(request.images.is_empty());
+            assert_eq!(request.images.capacity(), 0);
+        } else {
+            assert_eq!(request.images.len(), 1);
+            assert_eq!(request.images[0].decode().unwrap(), bytes);
+        }
+        assert_eq!(request.text, "text\n🦀");
+        assert_eq!(request.id.as_deref(), Some("synthetic"));
+        assert_eq!(request.session_dir, Path::new("/synthetic/session"));
+        server.join().unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_image_request_serialization_does_not_consume_the_encoded_images() {
+    use proteus_contracts::{app_protocol::http::SendRequest, domain::ImageAttachment};
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.resize(256 * 1024, 48);
+    let mut request = SendRequest {
+        id: Some("synthetic".into()),
+        text: String::new(),
+        images: vec![ImageAttachment::from_bytes("synthetic.png".into(), &bytes).unwrap()],
+        options: Default::default(),
+        session_dir: OsString::from_vec(vec![255]).into(),
+    };
+    // Non-UTF8 paths cannot be serialized; fail before sending any HTTP.
+    let api = Api::new("http://127.0.0.1:1", "synthetic");
+    let old = api.send(&request).unwrap_err().to_string();
+    let new = api
+        .send_releasing_large_images(&mut request)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(new, old);
+    assert_eq!(request.images.len(), 1);
+}

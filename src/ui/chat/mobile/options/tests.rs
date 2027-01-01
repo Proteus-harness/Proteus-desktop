@@ -5,7 +5,7 @@ fn settings(config: ConfigSummary) -> Vec<Setting> {
     Menu::new(&config, &Policy::default()).settings()
 }
 fn update(config: ConfigSummary, id: String, value: String) -> Result<SessionSettingUpdate, Error> {
-    Menu::new(&config, &Policy::default()).update(id, value)
+    update_option(&config, &Policy::default(), id, value)
 }
 fn legacy_config() -> ConfigSummary {
     let mut config = ConfigSummary::default();
@@ -225,7 +225,7 @@ fn hidden_even_if_active_or_last_route_and_never_revived_by_legacy_select() {
         ("reasoning_effort", "effort:high"),
     ] {
         assert!(matches!(
-            menu.update(key.into(), value.into()),
+            update_option(&config, &policy, key.into(), value.into()),
             Err(Error::Stale)
         ));
     }
@@ -233,7 +233,7 @@ fn hidden_even_if_active_or_last_route_and_never_revived_by_legacy_select() {
     let legacy = Menu::new(&config, &policy);
     assert!(legacy.settings().is_empty());
     assert!(matches!(
-        legacy.update("model".into(), "one".into()),
+        update_option(&config, &policy, "model".into(), "one".into()),
         Err(Error::Stale)
     ));
     config.model_options.push(model("openai_codex", "one"));
@@ -245,7 +245,7 @@ fn hidden_even_if_active_or_last_route_and_never_revived_by_legacy_select() {
         Some("ChatGPT")
     );
     assert!(
-        menu.update("model".into(), menu.settings()[0].options[0].value.clone())
+        update_option(&config, &policy, "model".into(), menu.settings()[0].options[0].value.clone())
             .is_ok()
     );
 }
@@ -271,11 +271,11 @@ fn same_labels_order_and_efforts_as_desktop_including_stale_clicks() {
     assert_eq!(fields[1].options.len(), 1);
     assert_eq!(fields[1].value, "");
     assert!(matches!(
-        menu.update("reasoning_effort".into(), "effort:low".into()),
+        update_option(&config, &policy, "reasoning_effort".into(), "effort:low".into()),
         Err(Error::Stale)
     ));
     assert!(
-        menu.update("reasoning_effort".into(), "effort:high".into())
+        update_option(&config, &policy, "reasoning_effort".into(), "effort:high".into())
             .is_ok()
     );
     let catalog = menu.catalog();
@@ -312,4 +312,98 @@ fn same_labels_order_and_efforts_as_desktop_including_stale_clicks() {
             .change(edit(PickerChange::Move { to: 0 }))
             .is_err()
     );
+}
+
+#[test]
+fn effort_update_depends_on_session_choices_not_catalog_groups() {
+    use proteus_contracts::app_protocol::{AppSessionActivity, AppSessionActivityStatus};
+
+    fn choice(value: &str) -> SessionSettingChoice {
+        SessionSettingChoice {
+            value: value.into(),
+            name: value.into(),
+            description: None,
+        }
+    }
+    fn select_row(id: &str, value: &str, options: Vec<SessionSettingChoice>) -> SessionSetting {
+        SessionSetting {
+            id: id.into(),
+            name: id.into(),
+            category: None,
+            control: SessionSettingControl::Select { value: value.into(), options },
+        }
+    }
+
+    let policy = Policy::fixture(
+        "opencode",
+        serde_json::json!({"label":"Работа","order":["v2"],"hidden_efforts":{"one":["low"]}}),
+    );
+    let blocked = Policy::fixture("opencode", serde_json::json!({"hidden":["one"]}));
+    for count in [0, 1, 128, 1024, 4096] {
+        let mut config = config_with_picker();
+        config.model_options.clear();
+        // Legal large active/inactive offers, unique physical routes, stable names,
+        // plus the separately offered legacy model/effort session choices.
+        for i in 0..count {
+            let provider = ["openai_codex", "opencode", "openrouter", "local"][i % 4];
+            let name = format!("family-v{i}");
+            config.model_options.push(ModelOption {
+                label: format!("Model {i}"),
+                reasoning_efforts: vec!["low".into(), "high".into()],
+                ..model(provider, &name)
+            });
+        }
+        if count != 0 {
+            config.model_options.push(model("opencode", "one"));
+        }
+        // The first empty model select is skipped by active(), while select()
+        // keeps the first (non-Unsupported) row for rendering/legacy options.
+        config.session_settings.insert(0, select_row("model", "", vec![choice("one")]));
+        // An Unsupported duplicate does not mask the actual Select; two exact
+        // duplicate values, raw/prefixed levels, and the unset sentinel.
+        let effort_start = config.session_settings.iter().position(|s| s.id == "reasoning_effort").unwrap();
+        config.session_settings[effort_start] = select_row(
+            "reasoning_effort", "effort:high",
+            ["_default", "effort:low", "low", "effort:high", "high", "effort:high", ""].into_iter().map(choice).collect(),
+        );
+        config.session_settings.insert(effort_start, SessionSetting {
+            id: "reasoning_effort".into(), name: "future".into(), category: None,
+            control: SessionSettingControl::Unsupported(serde_json::json!({"type":"future"})),
+        });
+        assert_eq!(active(&config), Some(("opencode", "one")));
+        for value in ["effort:high", "high", ""] {
+            let updated = update_option(&config, &policy, "reasoning_effort".into(), value.into()).unwrap();
+            assert_eq!(updated.id, "reasoning_effort");
+            assert_eq!(updated.value, value);
+        }
+        for value in ["_default", "effort:low", "low", "unlisted"] {
+            assert!(matches!(update_option(&config, &policy, "reasoning_effort".into(), value.into()), Err(Error::Stale)));
+        }
+        assert!(matches!(update_option(&config, &blocked, "reasoning_effort".into(), "effort:high".into()), Err(Error::Stale)));
+        assert!(matches!(update_option(&config, &policy, "provider-secret".into(), "one".into()), Err(Error::Stale)));
+        let menu = Menu::new(&config, &policy);
+        let settings = menu.settings();
+        let model_setting = settings.iter().find(|s| s.id == "model").unwrap();
+        let active_choice = if count == 0 { "one".into() } else { route_id(config.model_options.last().unwrap()) };
+        assert!(model_setting.options.iter().any(|row| row.value == active_choice));
+        let model_update = update_option(&config, &policy, "model".into(), active_choice).unwrap();
+        assert_eq!(model_update.value, if count == 0 { serde_json::json!("one") } else { serde_json::json!({"provider":"opencode","model":"one"}) });
+        let offers = &settings.iter().find(|s| s.id == "reasoning_effort").unwrap().options;
+        assert_eq!(offers.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["effort:high", "high", ""]);
+        drop(menu);
+        // Busy takes precedence over blocked, unknown or malformed input.
+        config.activity = Some(AppSessionActivity {
+            status: AppSessionActivityStatus::Running, running_runs: 1,
+            running_run_ids: vec!["run".into()], pending_approvals: 0, pending_user_inputs: 0,
+        });
+        for key in ["reasoning_effort", "model", "provider-secret"] {
+            assert!(matches!(update_option(&config, &blocked, key.into(), "_default".into()), Err(Error::Busy)));
+        }
+        // Activity status alone has never been the admission predicate.
+        config.activity.as_mut().unwrap().running_runs = 0;
+        config.model = None;
+        assert!(update_option(&config, &blocked, "reasoning_effort".into(), "effort:low".into()).is_ok());
+        config.session_settings.retain(|row| row.id != "reasoning_effort");
+        assert!(matches!(update_option(&config, &policy, "reasoning_effort".into(), "effort:high".into()), Err(Error::Stale)));
+    }
 }

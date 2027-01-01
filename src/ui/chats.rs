@@ -1,6 +1,7 @@
 //! Open chats of the workspace: one [`Chat`] per chat tab, the active chat
 //! that commands and extensions address, and the session list around them.
 
+use std::borrow::Borrow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -51,7 +52,8 @@ impl InitialTitle {
 
 const RECENT_PARKED_CHATS: usize = 4;
 
-/// Hidden main chats for which replies still hold the full visited cache.
+/// Hidden transcript views for which replies still hold the full visited cache.
+/// Main chats and saved children have separate recent windows using this policy.
 /// Weak references let navigation close chats and move them across windows.
 #[derive(Default)]
 pub(super) struct ParkedReplies {
@@ -62,15 +64,15 @@ pub(super) struct ParkedReplies {
 }
 
 impl ParkedReplies {
-    fn show<'a>(&mut self, visible: impl Iterator<Item = &'a Entity<Chat>> + Clone) {
+    fn show<C: Borrow<Entity<Chat>>>(&mut self, visible: impl Iterator<Item = C> + Clone) {
         if visible
             .clone()
-            .map(|chat| chat.entity_id())
+            .map(|chat| chat.borrow().entity_id())
             .eq(self.visible.iter().map(|chat| chat.entity_id()))
         {
             return;
         }
-        let visible: Vec<_> = visible.map(|chat| chat.downgrade()).collect();
+        let visible: Vec<_> = visible.map(|chat| chat.borrow().downgrade()).collect();
         self.hidden
             .retain(|chat| chat.is_upgradable() && !visible.contains(chat));
         self.hidden.extend(
@@ -85,7 +87,7 @@ impl ParkedReplies {
         self.trim_pending = self.hidden.len() > RECENT_PARKED_CHATS;
     }
 
-    fn trim(&mut self, owner: EntityId, cx: &mut App) {
+    fn trim(&mut self, owner: EntityId, protected: &[EntityId], cx: &mut App) {
         self.trim_pending = false;
         let older = self.hidden.len().saturating_sub(RECENT_PARKED_CHATS);
         let mut index = 0;
@@ -93,6 +95,7 @@ impl ParkedReplies {
             let is_recent = index >= older;
             index += 1;
             is_recent
+                || protected.contains(&chat.entity_id())
                 || chat.upgrade().is_some_and(|view| {
                     !view.update(cx, |chat, cx| chat.trim_parked_replies(owner, cx))
                 })
@@ -141,6 +144,12 @@ impl PendingCatalog {
         }
         self.stale
     }
+}
+
+enum CatalogAdmission {
+    Unavailable,
+    Coalesced,
+    Started(Api, SessionCatalogReceipt),
 }
 
 enum CatalogReceipt {
@@ -242,8 +251,83 @@ impl Workspace {
                 return;
             }
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.parked_replies.trim(cx.entity_id(), cx);
+                workspace.parked_replies.trim(cx.entity_id(), &[], cx);
             });
+        });
+    }
+
+    fn note_visible_child_replies(&mut self, panes: &[&tabs::Pane], cx: &App) {
+        // With no active documents or formerly visible children, parked weak
+        // handles require no per-frame traversal at all.
+        if self.space_views.documents.is_empty() && self.parked_child_replies.visible.is_empty() {
+            return;
+        }
+        let documents = &self.space_views.documents;
+        let visible = panes.iter().filter_map(|pane| {
+            let surface = documents.get(pane.active.as_ref()?)?;
+            if surface.view.entity_type() != std::any::TypeId::of::<Chat>() {
+                return None;
+            }
+            let chat = surface.view.clone().downcast::<Chat>().ok()?;
+            chat.read(cx).readonly_target().is_some().then_some(chat)
+        });
+        self.parked_child_replies.show(visible);
+    }
+
+    fn trim_hidden_child_replies(&mut self, cx: &mut Context<Self>) {
+        if self.settings.is_some() || !self.parked_child_replies.trim_pending {
+            return;
+        }
+        // A navigation deferred during the paint can run before this callback.
+        // Keep both the last painted set (excluded by show) and every active
+        // entity in the current layout, including a not-yet-painted child.
+        // Filtering an unavailable active extension can select a surviving
+        // child before the next paint. Use that exact display projection too.
+        let filtered = self.tab_layout(cx);
+        let protected: Vec<_> = self
+            .layout
+            .panes()
+            .into_iter()
+            .chain(filtered.panes())
+            .filter_map(|pane| {
+                let id = pane.active.as_ref()?;
+                self.chats
+                    .get(id)
+                    .map(|chat| chat.view.entity_id())
+                    .or_else(|| {
+                        self.space_views
+                            .documents
+                            .get(id)
+                            .map(|surface| surface.view.entity_id())
+                    })
+            })
+            .collect();
+        self.parked_child_replies
+            .trim(cx.entity_id(), &protected, cx);
+    }
+
+    pub(in crate::ui) fn trim_parked_child_replies(
+        &mut self,
+        panes: &[&tabs::Pane],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Saved child views may first be built while rendering these panes.
+        // Observe them afterwards, separately from the main-chat recent set.
+        self.note_visible_child_replies(panes, cx);
+        if !self.parked_child_replies.trim_pending
+            || gpui_kit::base::TextSelection::has_selection(window, cx)
+        {
+            return;
+        }
+        // Drop the old views after the new panes paint. Their cache reads
+        // and invalidations are independent of the workspace's render pass.
+        let workspace = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            if gpui_kit::base::TextSelection::has_selection(window, cx) {
+                return;
+            }
+            let _ = workspace.update(cx, Workspace::trim_hidden_child_replies);
         });
     }
 
@@ -875,6 +959,7 @@ impl Workspace {
                 // A streaming tab skipped by trim stays in the older prefix.
                 // Retry at the next paint, never on individual text deltas.
                 self.parked_replies.request_trim();
+                self.parked_child_replies.request_trim();
                 self.refresh_subagent_documents(tab, true, cx);
                 self.refresh_sessions(cx);
                 let key = &chat.read(cx).session.key;
@@ -893,7 +978,12 @@ impl Workspace {
                 }
             }
             ChatEvent::CatalogUpdated => {
-                self.refresh_sessions(cx);
+                // A duplicate signal only marks the same read stale. Pending
+                // receipts are not rendered, and child labels notify on change.
+                // Keep the ordinary admission/unavailable notification.
+                if self.refresh_catalog_for(None, cx) {
+                    return;
+                }
             }
             ChatEvent::FirstInput {
                 session_id,
@@ -1052,20 +1142,39 @@ impl Workspace {
         &mut self,
         connection: Option<u64>,
     ) -> Option<(Api, SessionCatalogReceipt)> {
-        // A metadata refresh borrows an existing lease, never creates one.
-        let api = self.current_catalog_api()?;
-        if connection.is_some_and(|connection| connection != api.connection_id()) {
-            return None;
+        match self.admit_catalog_refresh(connection) {
+            CatalogAdmission::Started(api, receipt) => Some((api, receipt)),
+            CatalogAdmission::Unavailable | CatalogAdmission::Coalesced => None,
         }
-        let receipt = self
+    }
+
+    fn admit_catalog_refresh(&mut self, connection: Option<u64>) -> CatalogAdmission {
+        // A metadata refresh borrows an existing lease, never creates one.
+        let Some(api) = self.current_catalog_api() else {
+            return CatalogAdmission::Unavailable;
+        };
+        if connection.is_some_and(|connection| connection != api.connection_id()) {
+            return CatalogAdmission::Unavailable;
+        }
+        match self
             .session_catalog
-            .begin(api.connection_id(), self.session_catalog_epoch)?;
-        Some((api, receipt))
+            .begin(api.connection_id(), self.session_catalog_epoch)
+        {
+            Some(receipt) => CatalogAdmission::Started(api, receipt),
+            None => CatalogAdmission::Coalesced,
+        }
     }
 
     pub(super) fn refresh_sessions_for(&mut self, connection: Option<u64>, cx: &mut Context<Self>) {
-        let Some((api, receipt)) = self.begin_session_catalog_refresh(connection) else {
-            return;
+        self.refresh_catalog_for(connection, cx);
+    }
+
+    /// True only when an existing read on the current lease was marked stale.
+    fn refresh_catalog_for(&mut self, connection: Option<u64>, cx: &mut Context<Self>) -> bool {
+        let (api, receipt) = match self.admit_catalog_refresh(connection) {
+            CatalogAdmission::Started(api, receipt) => (api, receipt),
+            CatalogAdmission::Coalesced => return true,
+            CatalogAdmission::Unavailable => return false,
         };
         let read = cx.background_executor().spawn(async move {
             let sessions = api.sessions().map_err(Arc::new);
@@ -1081,6 +1190,7 @@ impl Workspace {
             .ok();
         })
         .detach();
+        false
     }
 
     /// Returns whether this same connection needs a fresh admission.
@@ -1332,7 +1442,7 @@ mod tests {
                 std::mem::take(&mut state.parked_replies)
             });
             assert!(parked.trim_pending);
-            parked.trim(workspace.entity_id(), cx);
+            parked.trim(workspace.entity_id(), &[], cx);
             assert_eq!(parked.visible, [tabs[0].downgrade()]);
             assert!(
                 parked
@@ -1351,6 +1461,153 @@ mod tests {
         assert_eq!(active.upgrade().as_deref(), Some("tab 0"));
         assert!(parked.hidden[0].upgrade().is_none());
         assert!(closed.upgrade().is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn saved_child_parking_releases_old_native_prose_but_protects_a_deferred_navigation() {
+        use super::{Chat, RECENT_PARKED_CHATS, Workspace};
+        use crate::ui::chat::readonly::Target;
+        use gpui_kit::*;
+        use proteus_contracts::app_protocol::AppSubagentSession;
+
+        struct FixtureRows(ListState);
+
+        impl Render for FixtureRows {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| {
+                    div().h(px(800.)).into_any_element()
+                })
+                .size_full()
+            }
+        }
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let visual = app.add_empty_window();
+        let root = crate::tabs::chat(std::path::Path::new("/fixture/root"));
+        let workspace = visual.update(|window, cx| {
+            cx.new(|cx| {
+                let mut workspace = Workspace::test_empty(window, cx);
+                workspace.test_set_api(crate::api::Api::new("http://127.0.0.1:1", "synthetic"));
+                workspace
+            })
+        });
+        let mut docs = Vec::new();
+        let mut heavy = Vec::new();
+        // Seven children: six hidden, so two are outside the four-recent
+        // window. The two old children own thirty-KiB real accepted HTML roots.
+        for index in 0..RECENT_PARKED_CHATS + 3 {
+            let (id, chat, fixture) = visual.update(|window, cx| {
+                let target = Target {
+                    owner: root.clone(),
+                    parent: root.clone(),
+                    child_thread_id: None,
+                    session: AppSubagentSession {
+                        session_id: uuid::Uuid::from_u128(index as u128 + 1),
+                        session_dir: format!("/fixture/child-{index}").into(),
+                    },
+                };
+                let id = target.id();
+                let chat = workspace.update(cx, |ws, cx| {
+                    ws.layout.open(&id, |_| false);
+                    assert!(ws.spaces.set_active(Some(&root), ws.layout.clone()));
+                    let chat = ws
+                        .ensure_document(&id, window, cx)
+                        .unwrap()
+                        .view
+                        .downcast::<Chat>()
+                        .ok()
+                        .unwrap();
+                    let layout = ws.layout.clone();
+                    ws.trim_parked_chat_replies(&layout.panes(), window, cx);
+                    ws.note_visible_child_replies(&layout.panes(), cx);
+                    chat
+                });
+                let fixture = (index < 2).then(|| {
+                    chat.update(cx, |chat, cx| chat.test_seed_parked_child_prose(window, cx))
+                });
+                (id, chat, fixture)
+            });
+            if let Some((list_state, witnesses)) = fixture {
+                let rows = visual.update(|_, cx| cx.new(|_| FixtureRows(list_state)));
+                visual.draw(point(px(0.), px(0.)), size(px(400.), px(400.)), |_, _| {
+                    rows.clone().into_any_element()
+                });
+                visual.run_until_parked();
+                visual.update(|_, cx| {
+                    assert_eq!(chat.read(cx).test_parked_child_viewport(cx), Some(49..50));
+                    for (_, view, html) in &witnesses {
+                        let view = view.upgrade().unwrap();
+                        assert!(view.read(cx).test_parked_rich_ready(cx));
+                        assert!(view.read(cx).can_rebuild_body(cx));
+                        assert!(html.upgrade().unwrap().len() > 30 * 1024);
+                    }
+                });
+                heavy.push(witnesses);
+            }
+            docs.push((id, chat));
+        }
+        let html_bytes = "ordinary words ".len() * 2048 + "finish".len() + "<p></p>".len();
+        let resident_html = |rows: &Vec<(
+            u64,
+            WeakEntity<crate::ui::extensions::content::ContentView>,
+            std::sync::Weak<String>,
+        )>| {
+            rows.iter()
+                .filter_map(|(_, _, html)| html.upgrade())
+                .fold((0, 0), |(count, bytes), html| {
+                    (count + 1, bytes + html.len())
+                })
+        };
+        assert_eq!(resident_html(&heavy[0]), (50, 50 * html_bytes));
+        assert_eq!(resident_html(&heavy[1]), (50, 50 * html_bytes));
+        visual.update(|_, cx| {
+            workspace.update(cx, |ws, cx| {
+                assert_eq!(ws.parked_child_replies.hidden.len(), 6);
+                assert!(ws.parked_child_replies.trim_pending);
+                assert!(
+                    ws.parked_replies.visible.is_empty() && ws.parked_replies.hidden.is_empty()
+                );
+                // A stale unavailable extension is now active in the live
+                // layout. Filtering it will restore the older child, but the
+                // parked list still describes the last paint. Protect that
+                // exact fallback as well as raw active entities.
+                ws.layout.activate(ws.layout.focused, &docs[0].0);
+                let unavailable = "parking-fixture-missing-extension:document";
+                assert!(!crate::ui::tabs::tab_available(unavailable, cx));
+                ws.layout.open(unavailable, |_| false);
+                assert_eq!(ws.layout.active(ws.layout.focused), Some(unavailable));
+                let filtered = ws.tab_layout(cx);
+                assert_eq!(filtered.active(filtered.focused), Some(docs[0].0.as_str()));
+                ws.trim_hidden_child_replies(cx);
+            })
+        });
+        visual.run_until_parked();
+        assert_eq!(resident_html(&heavy[0]), (50, 50 * html_bytes));
+        assert_eq!(resident_html(&heavy[1]), (25, 25 * html_bytes));
+        visual.update(|window, cx| {
+            for (_, view, html) in &heavy[0] {
+                assert!(view.upgrade().is_some() && html.upgrade().is_some());
+            }
+            for (index, (_, view, html)) in heavy[1].iter().enumerate() {
+                assert_eq!(view.upgrade().is_some(), index >= 25);
+                assert_eq!(html.upgrade().is_some(), index >= 25);
+            }
+            assert_eq!(
+                docs[1].1.read(cx).test_parked_child_viewport(cx),
+                Some(49..50)
+            );
+            let source = docs[1].1.update(cx, |chat, cx| {
+                chat.test_reopen_parked_child_source(heavy[1][0].0, window, cx)
+            });
+            assert_eq!(
+                source.as_ref(),
+                format!("{}finish", "ordinary words ".repeat(2048))
+            );
+        });
     }
 
     #[test]
@@ -1377,6 +1634,121 @@ mod tests {
             assert!(layout.contains(id));
         }
         assert!(layout.validate().is_ok());
+    }
+
+    #[test]
+    fn duplicate_catalog_signals_do_not_redraw_until_catalog_settles() {
+        use super::{Api, AppTranscriptPage, Chat, ChatEvent, Workspace};
+        use gpui_kit::AppContext;
+        use std::{cell::Cell, rc::Rc, sync::Arc};
+
+        let mut app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::prefs::init_in_memory(cx);
+        });
+        let visual = app.add_empty_window();
+        let (workspace, chats, api, receipt) = visual.update(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
+            let api = Api::new("http://127.0.0.1:1", "synthetic");
+            let mut chats = Vec::new();
+            for n in 0..6 {
+                let dir = PathBuf::from(format!("/synthetic/catalog-{n}"));
+                let chat = cx.new(|cx| {
+                    Chat::from_saved_tail(
+                        workspace.downgrade(),
+                        dir.clone(),
+                        AppTranscriptPage {
+                            revision: "r".into(),
+                            start: 0,
+                            total: 0,
+                            messages: Vec::new(),
+                            base: None,
+                        },
+                        Rc::new(|_, _, _| None),
+                        window,
+                        cx,
+                    )
+                });
+                workspace.update(cx, |workspace, cx| {
+                    workspace.bind_chat(&crate::tabs::chat(&dir), chat.clone(), cx);
+                });
+                chats.push(chat);
+            }
+            let receipt = workspace.update(cx, |workspace, _| {
+                // Hold a receipt without a network request. Until the lease
+                // is installed, the pending identity by itself is insufficient
+                // to prove that a later signal was coalesced.
+                workspace
+                    .session_catalog
+                    .begin(api.connection_id(), workspace.session_catalog_epoch)
+                    .unwrap()
+            });
+            (workspace, chats, api, receipt)
+        });
+        let notifications = Rc::new(Cell::new(0));
+        let _observer = visual.update(|_, cx| {
+            let notifications = notifications.clone();
+            cx.observe(&workspace, move |_, _| {
+                notifications.set(notifications.get() + 1)
+            })
+        });
+        chats[0].update(visual, |_, cx| cx.emit(ChatEvent::CatalogUpdated));
+        assert_eq!(notifications.get(), 1);
+        workspace.update(visual, |workspace, _| {
+            assert!(!workspace.session_catalog.pending.as_ref().unwrap().stale);
+            workspace.test_set_api(api.clone());
+            workspace.test_set_core(api.clone());
+        });
+        notifications.set(0);
+        for chat in &chats {
+            chat.update(visual, |_, cx| cx.emit(ChatEvent::CatalogUpdated));
+            assert_eq!(notifications.get(), 0);
+        }
+        workspace.read_with(visual, |workspace, _| {
+            let pending = workspace.session_catalog.pending.as_ref().unwrap();
+            assert_eq!(pending.receipt, receipt);
+            assert!(pending.stale);
+            assert!(workspace.session_catalog.failure().is_none());
+        });
+        // Child projection can change even while the catalog is pending.
+        // Its own notification must not be suppressed by the no-op guard.
+        chats[0].update(visual, |chat, cx| {
+            chat.session.connected = !chat.session.connected;
+            cx.emit(ChatEvent::CatalogUpdated);
+        });
+        assert_eq!(notifications.get(), 1);
+        notifications.set(0);
+        let row = AppSessionSummary::new(
+            "/synthetic/catalog-0".into(),
+            new_session_id(),
+            "/synthetic".into(),
+            1,
+            None,
+            None,
+        );
+        let stale = workspace.update(visual, |workspace, cx| {
+            workspace.finish_session_catalog_refresh(api.clone(), receipt, Ok(vec![row]), cx)
+        });
+        assert!(stale);
+        assert_eq!(notifications.get(), 1);
+        workspace.read_with(visual, |workspace, _| {
+            assert_eq!(workspace.sessions.len(), 1);
+            assert!(workspace.session_catalog.pending.is_none());
+        });
+        // The existing retry admission and error notification remain intact.
+        notifications.set(0);
+        workspace.update(visual, |workspace, cx| {
+            let retry = workspace.begin_session_catalog_refresh(None).unwrap().1;
+            assert!(!workspace.finish_session_catalog_refresh(
+                api,
+                retry,
+                Err(Arc::new(anyhow::anyhow!("fixture error"))),
+                cx,
+            ));
+            assert!(workspace.session_catalog.failure().is_some());
+        });
+        assert_eq!(notifications.get(), 1);
     }
 
     #[test]

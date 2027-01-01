@@ -23,6 +23,37 @@ struct Key {
     limit: Pixels,
 }
 
+impl Key {
+    #[cold]
+    #[inline(never)]
+    fn reuse_width(&self, width: Pixels, next: &Self) -> Option<Pixels> {
+        if *self == *next {
+            return Some(width);
+        }
+        if self.revision != next.revision
+            || self.font != next.font
+            || self.mono != next.mono
+            || self.rem != next.rem
+            || self.scale != next.scale
+            || ![self.rem, self.limit, next.limit].into_iter().all(|v| {
+                f32::from(v).is_finite() && v > px(0.)
+            })
+            || !self.scale.is_finite()
+            || self.scale <= 0.
+            || !f32::from(width).is_finite()
+            || width < px(0.)
+        {
+            return None;
+        }
+        // All measured widths, padding and gaps are nonnegative. Below the
+        // old cap, no subtree or label could have saturated early: this is
+        // the exact natural width. A saturated result remains saturated at
+        // any smaller cap (including an unmeasurable child). Keep the wider
+        // witness when clamping for a temporary narrow window.
+        (width < self.limit || next.limit <= self.limit).then(|| width.min(next.limit))
+    }
+}
+
 // None selects the declared limit, both for an unmeasurable child and when
 // no remaining sibling can affect the fitted width.
 fn stack_width(
@@ -127,10 +158,15 @@ impl Width {
             scale: window.scale_factor(),
             limit,
         };
-        if let Some((previous, width)) = &self.0
-            && *previous == key
-        {
-            return *width;
+        if let Some((previous, width)) = &self.0 {
+            if *previous == key {
+                return *width;
+            }
+            if previous.revision == key.revision
+                && let Some(width) = previous.reuse_width(*width, &key)
+            {
+                return width;
+            }
         }
         let measure = Measure { window, key: &key };
         let mut caption_slack = false;
@@ -309,6 +345,53 @@ impl Measure<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[::core::prelude::v1::test]
+    fn cap_only_resize_reuses_a_wider_witness_without_reusing_changed_measurements() {
+        let key = |limit| Key {
+            revision: 1,
+            font: "font".into(),
+            mono: "mono".into(),
+            rem: px(16.),
+            scale: 1.,
+            limit: px(limit),
+        };
+        let measured = key(300.);
+        // An exact natural width remains a witness even after shrinking.
+        for limit in [100., 200., 300., 400.] {
+            assert_eq!(
+                measured.reuse_width(px(150.), &key(limit)),
+                Some(px(150_f32.min(limit)))
+            );
+        }
+        // An early saturation or an unknown child can only certify lower caps.
+        assert_eq!(measured.reuse_width(px(300.), &key(200.)), Some(px(200.)));
+        assert_eq!(measured.reuse_width(px(300.), &key(300.)), Some(px(300.)));
+        assert_eq!(measured.reuse_width(px(300.), &key(301.)), None);
+        for limit in [0., -1., f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(measured.reuse_width(px(150.), &key(limit)), None);
+        }
+        let mut changed = key(200.);
+        changed.revision += 1;
+        assert_eq!(measured.reuse_width(px(150.), &changed), None);
+        changed = key(200.);
+        changed.font = "different".into();
+        assert_eq!(measured.reuse_width(px(150.), &changed), None);
+        changed = key(200.);
+        changed.mono = "different".into();
+        assert_eq!(measured.reuse_width(px(150.), &changed), None);
+        changed = key(200.);
+        changed.rem = px(17.);
+        assert_eq!(measured.reuse_width(px(150.), &changed), None);
+        changed = key(200.);
+        changed.scale = 2.;
+        assert_eq!(measured.reuse_width(px(150.), &changed), None);
+        for scale in [0., -1., f32::INFINITY, f32::NAN] {
+            changed = key(200.);
+            changed.scale = scale;
+            assert_eq!(measured.reuse_width(px(150.), &changed), None);
+        }
+    }
 
     #[::core::prelude::v1::test]
     fn bounded_label_width_keeps_exact_lines_and_measurement_order() {

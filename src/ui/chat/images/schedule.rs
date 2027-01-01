@@ -1,6 +1,6 @@
 //! A single fetch/decode budget covers all chats, including closed workers.
 use std::collections::VecDeque;
-use std::sync::Weak;
+use std::sync::{Arc, Weak, atomic::{AtomicBool, Ordering}};
 
 use gpui_kit::*;
 
@@ -16,9 +16,16 @@ pub(super) struct Request {
     pub ticket: u64,
 }
 
+struct Active {
+    ticket: u64,
+    key: Key,
+    owner: Weak<()>,
+    cancelled: Arc<AtomicBool>,
+}
+
 #[derive(Default)]
 pub(super) struct Queue {
-    active: [Option<(u64, Key)>; MAX_RUNNING],
+    active: [Option<Active>; MAX_RUNNING],
     pending: VecDeque<Request>,
     capacity_wakeup_needed: bool,
     deferred_drain: bool,
@@ -38,6 +45,17 @@ impl Queue {
     /// waiting keys now, without touching reservations held by active workers.
     pub(super) fn release_closed(&mut self) {
         self.prune_pending();
+        // This is the existing owner-retirement path, not ordinary
+        // admission. Only an actually orphaned job needs a demand scan.
+        // A worker never guesses whether another view still needs its key.
+        for active in self.active.iter().flatten() {
+            if active.owner.strong_count() == 0 {
+                let waiting = self.pending.iter().any(|waiting| {
+                    waiting.key == active.key && waiting.owner.strong_count() != 0
+                });
+                active.cancelled.store(!waiting, Ordering::SeqCst);
+            }
+        }
         if self.pending.is_empty() {
             self.pending = VecDeque::new();
         }
@@ -51,6 +69,16 @@ impl Queue {
             if self.pending.len() >= MAX_PENDING {
                 self.capacity_wakeup_needed = true;
                 return false;
+            }
+        }
+        // A new exact waiter can reuse a successful orphaned decode. Clear
+        // cancellation before admitting it; if the worker already stopped
+        // at a frame boundary, this ticket still waits and retries normally.
+        if let Some(active) = self.active.iter().flatten()
+            .find(|active| active.cancelled.load(Ordering::Relaxed) && active.key == request.key)
+        {
+            if request.owner.strong_count() != 0 {
+                active.cancelled.store(false, Ordering::SeqCst);
             }
         }
         self.pending.push_back(request);
@@ -76,15 +104,26 @@ impl Queue {
                     .active
                     .iter()
                     .flatten()
-                    .any(|(_, key)| key == &request.key)
+                    .any(|active| active.key == request.key)
         }) else {
             // No eligible job may mean there are dead waiters, not a full queue.
             self.prune_pending();
             return None;
         };
         let request = self.pending.remove(index)?;
-        self.active[free] = Some((request.ticket, request.key.clone()));
+        self.active[free] = Some(Active {
+            ticket: request.ticket,
+            key: request.key.clone(),
+            owner: request.owner.clone(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        });
         Some(request)
+    }
+
+    fn cancellation(&self, ticket: u64) -> Arc<AtomicBool> {
+        self.active.iter().flatten().find(|active| active.ticket == ticket)
+            .map(|active| Arc::clone(&active.cancelled))
+            .expect("thumbnail reservation is active")
     }
 
     /// A finished worker still owns its active reservation. An exact waiter
@@ -101,7 +140,7 @@ impl Queue {
         let slot = self
             .active
             .iter_mut()
-            .find(|active| active.as_ref().is_some_and(|(id, _)| *id == ticket))
+            .find(|active| active.as_ref().is_some_and(|active| active.ticket == ticket))
             .expect("thumbnail reservation must be active until completion");
         *slot = None;
     }
@@ -111,6 +150,7 @@ impl Queue {
 /// its owner alive across either boundary just to produce a discarded bitmap.
 fn fetch_preview(
     owner: &Weak<()>,
+    cancelled: &AtomicBool,
     edge: u32,
     read: impl FnOnce() -> anyhow::Result<Vec<u8>>,
 ) -> Option<anyhow::Result<super::decode::Preview>> {
@@ -118,7 +158,11 @@ fn fetch_preview(
         return None;
     }
     let bytes = read();
-    (owner.strong_count() != 0).then(|| bytes.and_then(|bytes| super::decode::prepare(bytes, edge)))
+    (owner.strong_count() != 0).then(|| {
+        bytes.and_then(|bytes| super::decode::prepare_demanded(bytes, edge, &|| {
+            !cancelled.load(Ordering::SeqCst)
+        }))
+    })
 }
 
 type Completion = (Key, anyhow::Result<super::decode::Preview>);
@@ -213,7 +257,12 @@ pub(super) fn after_render(cx: &mut App) {
 
 pub(super) fn drain(cx: &mut App) {
     loop {
-        let Some(request) = SHARED.with(|shared| shared.borrow_mut().queue.next()) else {
+        let Some((request, cancelled)) = SHARED.with(|shared| {
+            let mut shared = shared.borrow_mut();
+            let request = shared.queue.next()?;
+            let cancelled = shared.queue.cancellation(request.ticket);
+            Some((request, cancelled))
+        }) else {
             break;
         };
         let input = request
@@ -247,7 +296,9 @@ pub(super) fn drain(cx: &mut App) {
             let (key, owner, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = fetch_preview(&owner, key.edge, || api.image(&key.dir, &key.id));
+                    let result = fetch_preview(&owner, &cancelled, key.edge, || {
+                        api.image_while_owned(&key.dir, &key.id, &owner)
+                    });
                     (key, owner, result)
                 })
                 .await;
@@ -279,16 +330,16 @@ mod tests {
         let weak = std::sync::Arc::downgrade(&owner);
         // An abandoned request ignores these invalid bytes instead of decoding.
         assert!(
-            fetch_preview(&weak, 96, || {
+            fetch_preview(&weak, &AtomicBool::new(false), 96, || {
                 drop(owner);
                 Ok(vec![0])
             })
             .is_none()
         );
-        assert!(fetch_preview(&weak, 96, || panic!("fetch after removal")).is_none());
+        assert!(fetch_preview(&weak, &AtomicBool::new(false), 96, || panic!("fetch after removal")).is_none());
         let live = std::sync::Arc::new(());
         assert!(
-            fetch_preview(&std::sync::Arc::downgrade(&live), 96, || Ok(vec![0]))
+            fetch_preview(&std::sync::Arc::downgrade(&live), &AtomicBool::new(false), 96, || Ok(vec![0]))
                 .expect("live owner gets its decoder error")
                 .is_err()
         );
@@ -339,6 +390,44 @@ mod tests {
         assert_eq!(queue.next().unwrap().ticket, 2);
         queue.finish(2);
         assert!(queue.next().is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn animated_worker_cancels_only_after_queue_proves_no_live_owner() {
+        let first = Arc::new(());
+        let waiter = Arc::new(());
+        let other = Arc::new(());
+        let mut queue = Queue::default();
+        assert!(queue.push(queued(&first, "same", 1)));
+        assert!(queue.push(queued(&waiter, "same", 2)));
+        assert_eq!(queue.next().unwrap().ticket, 1);
+        let cancelled = queue.cancellation(1);
+        assert!(!cancelled.load(Ordering::SeqCst));
+
+        drop(first);
+        // Another exact waiter already queued before admission still needs
+        // the same decode. An orphan alone is not cancellation authority.
+        queue.release_closed();
+        assert!(!cancelled.load(Ordering::SeqCst));
+        drop(waiter);
+        let mut unrelated = queued(&other, "same", 3);
+        unrelated.key.edge *= 2;
+        assert!(queue.push(unrelated));
+        queue.release_closed();
+        assert!(cancelled.load(Ordering::SeqCst));
+        assert_eq!(queue.next().unwrap().ticket, 3);
+        queue.finish(3);
+
+        // A late exact waiter either reuses a successful result or gets its
+        // own worker after a cancellation that has already linearized.
+        assert!(queue.push(queued(&other, "same", 4)));
+        assert!(!cancelled.load(Ordering::SeqCst));
+        assert!(queue.next().is_none());
+        queue.finish(1);
+        assert_eq!(queue.next().unwrap().ticket, 4);
+        assert!(!queue.cancellation(4).load(Ordering::SeqCst));
+        queue.release_closed();
+        assert!(!queue.cancellation(4).load(Ordering::SeqCst));
     }
 
     #[::core::prelude::v1::test]
@@ -399,7 +488,11 @@ mod tests {
             assert!(shared.queue.push(original));
             previous
         });
-        let active = SHARED.with_borrow_mut(|shared| shared.queue.next().unwrap());
+        let (active, cancelled) = SHARED.with_borrow_mut(|shared| {
+            let active = shared.queue.next().unwrap();
+            let cancelled = shared.queue.cancellation(active.ticket);
+            (active, cancelled)
+        });
         let mut encoded = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
             12,
@@ -409,7 +502,7 @@ mod tests {
         .write_to(&mut encoded, image::ImageFormat::Png)
         .unwrap();
         let mut reads = 0;
-        let preview = fetch_preview(&active.owner, key.edge, || {
+        let preview = fetch_preview(&active.owner, &cancelled, key.edge, || {
             reads += 1;
             Ok(encoded.into_inner())
         })
@@ -430,6 +523,17 @@ mod tests {
             chat.sent_images.by_id.insert(key.id.clone(), replacement);
         });
         assert_eq!(active.owner.strong_count(), 0);
+        SHARED.with_borrow_mut(|shared| shared.queue.release_closed());
+        assert!(cancelled.load(Ordering::SeqCst));
+        // An error from the retired ticket cannot fail the replacement.
+        let mut orphan_error = Some((key.clone(), Err(anyhow::anyhow!("image viewer was closed"))));
+        app.update(|cx| {
+            publish(&active.chat, active.ticket, None, &mut orphan_error, cx);
+        });
+        assert!(orphan_error.is_some());
+        assert!(chat.read_with(&app, |chat, _| {
+            matches!(chat.sent_images.by_id[&key.id].state, Stored::Loading)
+        }));
         // A same-key queue entry is not enough: authenticate the live API
         // and exact owner of the replacement before taking the payload.
         let mut rejected = Some((
@@ -479,6 +583,7 @@ mod tests {
             assert!(shared.queue.push(stale_ticket));
             assert!(shared.queue.push(waiting));
         });
+        assert!(!cancelled.load(Ordering::SeqCst));
         app.update(|cx| {
             complete_worker(
                 &active.chat,
@@ -510,7 +615,7 @@ mod tests {
                     .active
                     .iter()
                     .flatten()
-                    .map(|(ticket, _)| *ticket)
+                    .map(|active| active.ticket)
                     .collect::<Vec<_>>(),
                 [1]
             );

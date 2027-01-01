@@ -212,6 +212,11 @@ impl ChatScroller {
         self.scrollbar.exclude_document_disk(rows, total);
     }
 
+    #[cfg(test)]
+    pub(super) fn test_list_state(&self) -> ListState {
+        self.list.clone()
+    }
+
     pub(super) fn scrollbar_handle(&self) -> HistoryScrollbar {
         self.scrollbar.clone()
     }

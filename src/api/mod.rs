@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -370,6 +370,29 @@ impl Api {
             .map_err(|error| anyhow!("{path}: {error}"))
     }
 
+    /// Release a large temporary base64 copy only after building the exact
+    /// HTTP body. Keep the ordinary small-send path; the caller still has its
+    /// original draft for recovery if applicable.
+    pub(crate) fn send_releasing_large_images(&self, request: &mut SendRequest) -> Result<Value> {
+        if request
+            .images
+            .iter()
+            .map(|image| image.data.len())
+            .sum::<usize>()
+            < 256 * 1024
+        {
+            return self.send(request);
+        }
+        let path = "/send-async";
+        let response = self.command_response_with(path, None, None, |builder| {
+            let body = ureq::SendBody::from_json(request)?;
+            request.images = Vec::new();
+            builder.send(body)
+        })?;
+        proteus_client_common::response::required_command_value(response)
+            .map_err(|error| anyhow!("{path}: {error}"))
+    }
+
     pub fn cancel(&self, session_dir: &Path, run_id: &str) -> Result<()> {
         let body = CancelRequest {
             id: Some(request_id("cancel")),
@@ -526,11 +549,30 @@ impl Api {
         self.image_with_timeout(session_dir, id, Duration::from_secs(30))
     }
 
+    pub(crate) fn image_while_owned(
+        &self,
+        session_dir: &Path,
+        id: &str,
+        owner: &Weak<()>,
+    ) -> Result<Vec<u8>> {
+        self.image_with_owner(session_dir, id, Duration::from_secs(30), Some(owner))
+    }
+
     fn image_with_timeout(
         &self,
         session_dir: &Path,
         id: &str,
         timeout: Duration,
+    ) -> Result<Vec<u8>> {
+        self.image_with_owner(session_dir, id, timeout, None)
+    }
+
+    fn image_with_owner(
+        &self,
+        session_dir: &Path,
+        id: &str,
+        timeout: Duration,
+        owner: Option<&Weak<()>>,
     ) -> Result<Vec<u8>> {
         // The shared thumbnail queue must also recover from a stalled body.
         // Scope this deadline to images: the SSE stream remains long-lived.
@@ -553,11 +595,7 @@ impl Api {
                 .unwrap_or_default();
             bail!("GET /image failed with {status}: {body}");
         }
-        Ok(response
-            .into_body()
-            .into_with_config()
-            .limit(proteus_contracts::domain::MAX_IMAGE_BYTES as u64)
-            .read_to_vec()?)
+        Ok(read_image_body(response.into_body(), owner)?)
     }
 
     /// Persists profile changes; the server answers with the fresh snapshot
@@ -732,6 +770,18 @@ impl Api {
         body: &B,
         timeout: Option<Duration>,
     ) -> Result<StdioOutput> {
+        self.command_response_with(path, session_dir, timeout, |request| request.send_json(body))
+    }
+
+    fn command_response_with(
+        &self,
+        path: &str,
+        session_dir: Option<&Path>,
+        timeout: Option<Duration>,
+        send: impl FnOnce(
+            ureq::RequestBuilder<ureq::typestate::WithBody>,
+        ) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<StdioOutput> {
         let _trace = crate::startup_trace::span(path);
         let mut request = self
             .agent
@@ -743,11 +793,51 @@ impl Api {
         if let Some(timeout) = timeout {
             request = request.config().timeout_global(Some(timeout)).build();
         }
-        let response = request.send_json(body)?;
+        let response = send(request)?;
         let status = response.status();
         let text = response.into_body().into_with_config().read_to_string()?;
         serde_json::from_str(&text).map_err(|_| anyhow!("POST {path} failed with {status}: {text}"))
     }
+}
+
+/// Only the original thumbnail owner can finish this read. A disappeared
+/// Weak owner cannot return; a new waiter has its own ticket and read. Check
+/// between reads, not during a blocked socket operation.
+struct OwnedImageReader<'a, R> {
+    inner: R,
+    owner: &'a Weak<()>,
+}
+
+impl<R: Read> Read for OwnedImageReader<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.owner.strong_count() == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "image owner retired",
+            ));
+        }
+        self.inner.read(bytes)
+    }
+}
+
+fn read_image_body(
+    body: ureq::Body,
+    owner: Option<&Weak<()>>,
+) -> std::result::Result<Vec<u8>, ureq::Error> {
+    let body = body
+        .into_with_config()
+        .limit(proteus_contracts::domain::MAX_IMAGE_BYTES as u64);
+    let Some(owner) = owner else {
+        return body.read_to_vec();
+    };
+    let mut reader = OwnedImageReader {
+        inner: body.reader(),
+        owner,
+    };
+    let mut bytes = Vec::new();
+    // Preserve ureq's own size/framing/timeout errors on a surviving owner.
+    reader.read_to_end(&mut bytes).map_err(ureq::Error::from)?;
+    Ok(bytes)
 }
 
 /// For a fixed-length Core history page, avoid rounding the final raw JSON
@@ -1146,6 +1236,46 @@ mod image_tests {
     use std::path::Path;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn retired_thumbnail_owner_releases_a_partial_http_body() {
+        use std::sync::Arc;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let owner = Arc::new(());
+        let weak = Arc::downgrade(&owner);
+        let (release, wait) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            loop {
+                line.clear();
+                request.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4194304\r\n\r\n").unwrap();
+            drop(owner);
+            // Release a first body fragment after retiring the owner. If
+            // the client already entered a blocked read, this lets it reach
+            // the next cancellation boundary; otherwise it may have closed.
+            let _ = stream.write_all(&[42; 4096]);
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+        });
+        let mut api = Api::new(&origin, "synthetic");
+        api.agent = super::proxy::server_agent(&origin, None);
+        let result =
+            api.image_while_owned(Path::new("synthetic-session"), "synthetic-image", &weak);
+        let _ = release.send(());
+        server.join().unwrap();
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<ureq::Error>(), Some(ureq::Error::Io(io)) if io.kind() == std::io::ErrorKind::ConnectionAborted && io.to_string() == "image owner retired"),
+            "{error:#}"
+        );
+    }
 
     #[test]
     fn deadline_covers_stalled_image_body_without_changing_agent_defaults() {

@@ -157,9 +157,15 @@ impl Picker {
     }
 
     pub(in crate::ui) fn sort_by<'a, T>(&self, models: &mut [T], name: impl Fn(&T) -> &'a str) {
-        sort_versions(models, &name);
-        if self.order.is_empty() {
-            return;
+        // A drag saves the complete displayed order. Only probe large catalogs
+        // that could still be completely covered by it; new IDs must use the
+        // original first-seen family order, including the already ranked IDs.
+        let maybe_complete = models.len() >= 128 && self.order.len() >= models.len();
+        if !maybe_complete {
+            sort_versions(models, &name);
+            if self.order.is_empty() {
+                return;
+            }
         }
         let rank: HashMap<_, _> = self
             .order
@@ -167,6 +173,19 @@ impl Picker {
             .enumerate()
             .map(|(i, id)| (id.as_str(), i))
             .collect();
+        if maybe_complete {
+            // Check from the end first because newly offered/preset IDs may be
+            // appended. Coverage is proven before mutating the catalog.
+            if !models.iter().rev().all(|item| rank.contains_key(name(item))) {
+                sort_versions(models, &name);
+            }
+            // Complete coverage makes version order irrelevant: distinct IDs
+            // have distinct final ranks and equal IDs have equal version keys.
+            // On a miss, equal unranked keys retain the version order above.
+            // Cache the rank once per row in either case, including stale orders.
+            models.sort_by_cached_key(|item| rank.get(name(item)).copied().unwrap_or(usize::MAX));
+            return;
+        }
         models.sort_by_key(|item| rank.get(name(item)).copied().unwrap_or(usize::MAX));
     }
 
@@ -389,6 +408,98 @@ mod tests {
         .sort(&mut models);
         assert_eq!(models[0].0, "gpt-6-astra");
     }
+    #[::core::prelude::v1::test]
+    fn explicit_order_coverage_preserves_versions_ties_and_hidden_payloads() {
+        fn legacy(picker: &Picker, models: &mut [(&str, Vec<&str>)]) {
+            sort_versions(models, |(id, _)| *id);
+            if !picker.order.is_empty() {
+                let rank: HashMap<_, _> = picker
+                    .order
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| (id.as_str(), i))
+                    .collect();
+                models.sort_by_key(|(id, _)| rank.get(id).copied().unwrap_or(usize::MAX));
+            }
+        }
+
+        for n in [0, 1, 12, 127, 128, 129, 1024] {
+            let special = [
+                "β-v01-rc",
+                "plain",
+                "β-v1",
+                "β-v.2",
+                "β-v2..0",
+                "alpha-8",
+                "β-v3",
+                "alpha-12",
+                "β-v3.0",
+                "β-v99999999999999999999999999999999999999999999999999999999",
+            ];
+            let names: Vec<_> = (0..n)
+                .map(|i| {
+                    special.get(i).map(|name| (*name).to_owned()).unwrap_or_else(|| {
+                        let family = ["nova", "β", "gpt", "alpha"][i % 4];
+                        format!("{family}-{:02}.{}-{i}", i / 16, i % 16)
+                    })
+                })
+                .collect();
+            let rows: Vec<_> = names
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (id.as_str(), vec![if i % 2 == 0 { "low" } else { "high" }]))
+                .collect();
+            let complete: Vec<_> = names.iter().rev().cloned().collect();
+            let mut overfull = complete.clone();
+            if let Some(id) = names.first() {
+                overfull.push("retired".into());
+                overfull.push(id.clone()); // Last occurrence overrides the earlier rank.
+            }
+            let mut stale_head = complete.clone();
+            let mut stale_tail = complete.clone();
+            if !complete.is_empty() {
+                stale_head[n - 1] = "retired".into();
+                stale_tail[0] = "retired".into();
+            }
+            for order in [
+                Vec::new(),
+                names.clone(),
+                complete.clone(),
+                overfull,
+                stale_head,
+                stale_tail,
+                names.iter().step_by(3).cloned().collect(),
+            ] {
+                let mut picker = Picker {
+                    order,
+                    ..Default::default()
+                };
+                if let Some(id) = names.first() {
+                    picker.hidden.insert(id.clone());
+                    picker.set_effort(id, "low", false);
+                }
+                let before = serde_json::to_value(&picker).unwrap();
+                let package = serde_json::json!({"picker":{"provider":before.clone()}});
+                crate::visual_config::validate_package_preferences(package.as_object().unwrap())
+                    .unwrap();
+
+                let mut duplicated = rows.clone();
+                if n >= 2 {
+                    // Equal IDs have different payloads. Even a complete rank
+                    // certificate must preserve their incoming relative order.
+                    duplicated[1].0 = duplicated[0].0;
+                }
+                for mut actual in [rows.clone(), duplicated] {
+                    let mut expected = actual.clone();
+                    legacy(&picker, &mut expected);
+                    picker.sort(&mut actual);
+                    assert_eq!(actual, expected, "n={n}");
+                    assert_eq!(serde_json::to_value(&picker).unwrap(), before);
+                }
+            }
+        }
+    }
+
     #[::core::prelude::v1::test]
     fn picker_round_trip_scopes_repeated_names_and_appends_new_models() {
         let app = ::gpui::TestAppContext::single();

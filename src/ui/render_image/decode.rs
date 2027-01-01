@@ -510,6 +510,28 @@ impl Seek for OwnedJpeg {
 }
 
 fn decode(bytes: Encoded<'_>, edge: u32, owner: OwnerCheck<'_>) -> Result<Preview> {
+    decode_with_animation_owner(bytes, edge, owner, owner)
+}
+
+/// A thumbnail can have an exact waiter for a completed orphaned result.
+/// Cancel only between animated frame operations, never discard a completed
+/// raster just because the initiating row retired before publication.
+pub(in crate::ui) fn prepare_demanded(
+    bytes: Vec<u8>,
+    edge: u32,
+    demanded: &dyn Fn() -> bool,
+) -> Result<Preview> {
+    decode_with_animation_owner(
+        Encoded::Owned(bytes), edge.clamp(1, 384), None, Some(demanded),
+    )
+}
+
+fn decode_with_animation_owner(
+    bytes: Encoded<'_>,
+    edge: u32,
+    owner: OwnerCheck<'_>,
+    animation_owner: OwnerCheck<'_>,
+) -> Result<Preview> {
     check_owner(owner)?;
     let format = image::guess_format(&bytes)?;
     if !matches!(
@@ -529,14 +551,14 @@ fn decode(bytes: Encoded<'_>, edge: u32, owner: OwnerCheck<'_>) -> Result<Previe
             }
         }
         ImageFormat::Gif => {
-            if let Some(frames) = row_resize::stream_gif(&bytes, edge, owner)? {
+            if let Some(frames) = row_resize::stream_gif(&bytes, edge, animation_owner)? {
                 frames
             } else {
                 animation(
                     image::codecs::gif::GifDecoder::new(Cursor::new(&bytes))?,
                     edge,
                     "GIF",
-                    owner,
+                    animation_owner,
                 )?
             }
         }
@@ -544,7 +566,7 @@ fn decode(bytes: Encoded<'_>, edge: u32, owner: OwnerCheck<'_>) -> Result<Previe
             let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(&bytes))?;
             if decoder.has_animation() {
                 decoder.set_background_color(image::Rgba([0, 0, 0, 0]))?;
-                animation(decoder, edge, "WebP", owner)?
+                animation(decoder, edge, "WebP", animation_owner)?
             } else {
                 let (width, height) = decoder.dimensions();
                 if reuse_rgb_dimensions(width, height, edge)

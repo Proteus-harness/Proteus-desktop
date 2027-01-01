@@ -129,6 +129,7 @@ pub struct Workspace {
     /// Open chat tabs by tab id.
     pub(super) chats: HashMap<String, OpenChat>,
     pub(super) parked_replies: ParkedReplies,
+    pub(super) parked_child_replies: ParkedReplies,
     pub(super) startup_streams:
         HashMap<PathBuf, async_channel::Receiver<crate::connection::PumpItem>>,
     /// Chats being resumed, and how they open.
@@ -358,6 +359,7 @@ impl Workspace {
             session_list,
             chats: HashMap::new(),
             parked_replies: ParkedReplies::default(),
+            parked_child_replies: ParkedReplies::default(),
             startup_streams: HashMap::new(),
             opening: HashMap::new(),
             opening_views: HashMap::new(),

@@ -414,6 +414,133 @@ impl Chat {
     }
 }
 
+#[cfg(test)]
+impl Chat {
+    /// Exact native accepted prose roots for ownership tests, without launching
+    /// an extension process or reading a user's transcript.
+    pub(in crate::ui) fn test_seed_parked_child_prose(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        ListState,
+        Vec<(
+            u64,
+            WeakEntity<content::ContentView>,
+            std::sync::Weak<String>,
+        )>,
+    ) {
+        use proteus_contracts::app_protocol::{AppTranscriptMessage, AppTranscriptPage};
+        assert!(self.readonly_target().is_some());
+        let messages = (0..50)
+            .map(|n| AppTranscriptMessage {
+                message_id: Some(uuid::Uuid::from_u128(n + 1)),
+                timestamp_ms: None,
+                phase: None,
+                role: "assistant".into(),
+                text: format!("{}finish", "ordinary words ".repeat(2048)),
+                images: Vec::new(),
+                tool: None,
+                subagent: None,
+                turn_metrics: None,
+                streaming: false,
+            })
+            .collect();
+        self.apply_saved_tail(
+            AppTranscriptPage {
+                revision: "fixture".into(),
+                start: 0,
+                total: 50,
+                messages,
+                base: None,
+            },
+            cx,
+        );
+        let rows = self
+            .display_transcript()
+            .entries()
+            .iter()
+            .map(|row| (row.key, Arc::clone(&row.text)))
+            .collect::<Vec<_>>();
+        let witnesses = rows
+            .into_iter()
+            .map(|(key, text)| {
+                let html = Arc::new(format!("<p>{text}</p>"));
+                let payload = Arc::downgrade(&html);
+                let view = content::ContentView::test_unstarted(
+                    Content {
+                        language: MARKDOWN.into(),
+                        source: text.clone(),
+                        context: serde_json::Value::Null.into(),
+                        source_revision: Some(0),
+                    },
+                    window,
+                    cx,
+                );
+                view.update(cx, |view, cx| {
+                    view.test_set_parked_rich_body(html, window, cx)
+                });
+                let weak = view.downgrade();
+                self.replies.mounted.insert(
+                    key,
+                    Reply {
+                        role: Role::Assistant,
+                        text,
+                        languages: Rc::from([]),
+                        renderer: "markdown-render".into(),
+                        _changes: cx.observe(&view, |_, _, _| {}),
+                        _resize: cx.observe(&view, |_, _, _| {}),
+                        view,
+                    },
+                );
+                (key, weak, payload)
+            })
+            .collect();
+        let list = self.scroller.read(cx).test_list_state();
+        list.scroll_to(ListOffset {
+            item_ix: 49,
+            offset_in_item: px(0.),
+        });
+        (list, witnesses)
+    }
+
+    pub(in crate::ui) fn test_parked_child_viewport(&self, cx: &App) -> Option<Range<usize>> {
+        self.scroller.read(cx).parked_reply_viewport()
+    }
+
+    pub(in crate::ui) fn test_reopen_parked_child_source(
+        &mut self,
+        key: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Arc<str> {
+        assert!(!self.replies.mounted.contains_key(&key));
+        let row = self.display_transcript().entries()[self.row_of(key).unwrap()].clone();
+        // Actual Replies::part remount path with the built-in plain fallback.
+        // The accepted RichText ownership fixture above does not need an
+        // installed renderer process on the test host.
+        let routes = ReplyRoutes {
+            generation: 0,
+            plain: None,
+            markdown: None,
+            languages: Rc::from([]),
+        };
+        let Part::Plain(source) = self.replies.part(
+            &row,
+            &routes,
+            &self.workspace,
+            &self.session.key,
+            true,
+            window,
+            cx,
+        ) else {
+            panic!("expected the untrimmed canonical source");
+        };
+        assert!(Arc::ptr_eq(&source, &row.text));
+        source
+    }
+}
+
 fn reply_neighborhood(
     viewport: Range<usize>,
     mounted: impl Iterator<Item = usize>,

@@ -155,23 +155,6 @@ impl<'a> Menu<'a> {
         self.policy.blocks(self.active)
     }
 
-    fn efforts(&self) -> impl Iterator<Item = &SessionSettingChoice> {
-        let hidden = self
-            .active
-            .and_then(|(id, name)| self.policy.get(id).hidden_efforts.get(name));
-        let mut seen = BTreeSet::new();
-        select(self.config, "reasoning_effort")
-            .into_iter()
-            .flat_map(|(_, choices)| choices)
-            .filter(move |item| {
-                // Core uses this sentinel for an unset preference. Desktop
-                // displays it as a missing selection, never as a slider step.
-                item.value != "_default"
-                    && !hidden.is_some_and(|set| set.contains(effort_id(&item.value)))
-                    && seen.insert(item.value.as_str())
-            })
-    }
-
     fn visible(&self) -> impl Iterator<Item = (&Group<'a>, &Offer<'a>)> {
         self.groups.iter().flat_map(|g| {
             let hidden = &self.policy.get(g.provider).hidden;
@@ -212,8 +195,7 @@ impl<'a> Menu<'a> {
         if !self.blocked()
             && let Some((selected, _)) = select(self.config, "reasoning_effort")
         {
-            let options: Vec<_> = self
-                .efforts()
+            let options: Vec<_> = offered_efforts(self.config, self.policy, self.active)
                 .map(|option| SettingChoice {
                     name: option.name.clone(),
                     group: None,
@@ -236,41 +218,6 @@ impl<'a> Menu<'a> {
             }
         }
         result
-    }
-
-    fn update(&self, id: String, value: String) -> Result<SessionSettingUpdate, Error> {
-        if self
-            .config
-            .activity
-            .as_ref()
-            .is_some_and(|a| a.running_runs != 0)
-        {
-            return Err(Error::Busy);
-        }
-        let value = match id.as_str() {
-            "model" => {
-                let (_, model) = self
-                    .visible()
-                    .find(|(_, m)| match m.route {
-                        Some(route) => route_id(route) == value,
-                        None => m.name == value,
-                    })
-                    .ok_or(Error::Stale)?;
-                match model.route {
-                    Some(route) => {
-                        serde_json::json!({"provider":route.provider,"model":route.name})
-                    }
-                    None => value.into(),
-                }
-            }
-            "reasoning_effort"
-                if !self.blocked() && self.efforts().any(|item| item.value == value) =>
-            {
-                value.into()
-            }
-            _ => return Err(Error::Stale),
-        };
-        Ok(SessionSettingUpdate { id, value })
     }
 
     fn catalog(&self) -> PickerCatalog {
@@ -377,6 +324,71 @@ impl<'a> Menu<'a> {
     }
 }
 
+// Effort choices are owned by the active session select and window policy,
+// not by the (potentially much larger) catalog used to present model groups.
+fn offered_efforts<'a>(
+    config: &'a ConfigSummary,
+    policy: &'a Policy,
+    active: Option<(&'a str, &'a str)>,
+) -> impl Iterator<Item = &'a SessionSettingChoice> {
+    let hidden = active.and_then(|(id, name)| policy.get(id).hidden_efforts.get(name));
+    let mut seen = BTreeSet::new();
+    select(config, "reasoning_effort")
+        .into_iter()
+        .flat_map(|(_, choices)| choices)
+        .filter(move |item| {
+            // Core uses this sentinel for an unset preference. Desktop
+            // displays it as a missing selection, never as a slider step.
+            item.value != "_default"
+                && !hidden.is_some_and(|set| set.contains(effort_id(&item.value)))
+                && seen.insert(item.value.as_str())
+        })
+}
+
+fn update_option(
+    config: &ConfigSummary,
+    policy: &Policy,
+    id: String,
+    value: String,
+) -> Result<SessionSettingUpdate, Error> {
+    if config
+        .activity
+        .as_ref()
+        .is_some_and(|a| a.running_runs != 0)
+    {
+        return Err(Error::Busy);
+    }
+    let value = match id.as_str() {
+        "model" => {
+            let menu = Menu::new(config, policy);
+            let (_, model) = menu
+                .visible()
+                .find(|(_, m)| match m.route {
+                    Some(route) => route_id(route) == value,
+                    None => m.name == value,
+                })
+                .ok_or(Error::Stale)?;
+            match model.route {
+                Some(route) => {
+                    serde_json::json!({"provider":route.provider,"model":route.name})
+                }
+                None => value.into(),
+            }
+        }
+        "reasoning_effort" => {
+            let active = active(config);
+            if policy.blocks(active)
+                || !offered_efforts(config, policy, active).any(|item| item.value == value)
+            {
+                return Err(Error::Stale);
+            }
+            value.into()
+        }
+        _ => return Err(Error::Stale),
+    };
+    Ok(SessionSettingUpdate { id, value })
+}
+
 fn select<'a>(
     config: &'a ConfigSummary,
     key: &str,
@@ -445,7 +457,7 @@ impl Chats {
         let (dir, _) = self.resolve(&chat)?;
         let config = self.api.config(&dir).map_err(|_| Error::Unavailable)?;
         let policy = self.picker.read(&dir)?;
-        let setting = Menu::new(&config, &policy).update(id, value)?;
+        let setting = update_option(&config, &policy, id, value)?;
         permit.check()?;
         self.api
             .set_session_setting(&dir, setting)

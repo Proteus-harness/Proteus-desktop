@@ -331,7 +331,7 @@ impl Chat {
                                 "Не удалось подготовить вложения: {error:#}"
                             ))
                         })?;
-                    let receipt = api.send(&request).map_err(|error| {
+                    let receipt = api.send_releasing_large_images(&mut request).map_err(|error| {
                         if crate::api::is_timeout(&error) {
                             SendFailure::Timeout
                         } else {

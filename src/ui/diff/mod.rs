@@ -548,8 +548,12 @@ impl DiffView {
         self.focus.clone()
     }
 
+    fn disclosure_key(owner: EntityId, path: &str) -> SharedString {
+        format!("diff-{owner}-{path}").into()
+    }
+
     fn key(&self, index: usize, cx: &Context<Self>) -> SharedString {
-        format!("diff-{}-{}", cx.entity_id(), self.files[index].path).into()
+        Self::disclosure_key(cx.entity_id(), &self.files[index].path)
     }
 
     fn toggle_drawn_file(
@@ -579,6 +583,13 @@ impl DiffView {
     }
 
     fn change_disclosure(&mut self, index: usize, open: bool, cx: &mut Context<Self>) -> bool {
+        self.change_disclosure_with(index, open, |path| {
+            let owner = cx.entity_id();
+            motion::toggled_in(owner, Self::disclosure_key(owner, path), open, cx);
+        })
+    }
+
+    fn change_disclosure_with(&mut self, index: usize, open: bool, record: impl FnOnce(&str)) -> bool {
         let Some(file) = self.files.get(index) else {
             return false;
         };
@@ -588,7 +599,7 @@ impl DiffView {
             self.folded.insert(file.path.clone())
         };
         if changed {
-            motion::toggled_in(cx.entity_id(), self.key(index, cx), open, cx);
+            record(&file.path);
             if self.list.is_some() {
                 self.remeasure_disclosures.start(&file.path);
             }
@@ -612,15 +623,20 @@ impl DiffView {
     fn fold_all(&mut self, cx: &mut Context<Self>) {
         let open = !self.folded.is_empty();
         let list = self.list.clone();
+        let owner = cx.entity_id();
+        let mut batch = motion::DisclosureBatch::new(cx);
         let changed = disclosure_ranges(
             self.files.len(),
-            |index| self.change_disclosure(index, open, cx),
+            |index| self.change_disclosure_with(index, open, |path| {
+                batch.toggled_in(owner, Self::disclosure_key(owner, path), open);
+            }),
             |rows| {
                 if let Some(list) = &list {
                     list.remeasure_items(rows);
                 }
             },
         );
+        drop(batch);
         if changed {
             if list.is_none() {
                 cx.emit(DiffHeightChanged::UserChange { animated: true });

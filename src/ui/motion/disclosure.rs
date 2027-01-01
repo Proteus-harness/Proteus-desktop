@@ -162,6 +162,85 @@ fn record_toggle(key: SharedString, open: bool, owner: Option<EntityId>, cx: &mu
     true
 }
 
+/// One synchronous bulk producer. Holding the App borrow for its lifetime
+/// prevents any unrelated disclosure or window change between recorded keys.
+/// The certificate is discarded at the end of this fold, never kept globally.
+pub(in crate::ui) struct DisclosureBatch<'a> {
+    cx: &'a mut App,
+    started: bool,
+    earliest_start: Option<Instant>,
+}
+
+impl<'a> DisclosureBatch<'a> {
+    pub(in crate::ui) fn new(cx: &'a mut App) -> Self {
+        Self { cx, started: false, earliest_start: None }
+    }
+
+    pub(in crate::ui) fn toggled_in(&mut self, owner: EntityId, key: impl Into<SharedString>, open: bool) -> bool {
+        let key = key.into();
+        // A one-branch change uses the same original recording operation.
+        // The next key first proves a lower bound on the current clocks.
+        if !self.started {
+            self.started = true;
+            return record_toggle(key, open, Some(owner), self.cx);
+        }
+        let animate = moves(self.cx) && !self.cx.reduce_motion();
+        let now = Instant::now();
+        let toggles = self.cx.default_global::<Toggles>();
+        record_batched(toggles, &mut self.earliest_start, key, open, Some(owner), animate, now, Instant::now)
+    }
+}
+
+fn record_batched(
+    toggles: &mut Toggles,
+    earliest_start: &mut Option<Instant>,
+    key: SharedString,
+    open: bool,
+    owner: Option<EntityId>,
+    animate: bool,
+    now: Instant,
+    start: impl FnOnce() -> Instant,
+) -> bool {
+    if toggles.animate != Some(animate) {
+        toggles.entries.clear();
+        *earliest_start = None;
+    }
+    toggles.animate = Some(animate);
+    // All disclosure tweens use SLOW. A retained earlier clock is a lower
+    // bound, even after replacing its key; it may only cause an extra sweep.
+    if earliest_start.is_none_or(|at| now.saturating_duration_since(at) >= SLOW) {
+        let mut oldest = None::<std::time::Duration>;
+        toggles.entries.retain(|_, toggle| {
+            let age = toggle.tween.age(now);
+            if age >= SLOW {
+                return false;
+            }
+            oldest = Some(oldest.map_or(age, |oldest| oldest.max(age)));
+            true
+        });
+        // A future start saturates to zero and leaves an earlier bound;
+        // a failed reconstruction is unknown and forces the next sweep.
+        *earliest_start = oldest.and_then(|age| now.checked_sub(age));
+    }
+    if !animate {
+        toggles.entries.remove(&key);
+        return false;
+    }
+    let from = toggles.entries.get(&key)
+        .map(|toggle| toggle.progress(now))
+        .unwrap_or(if open { 0. } else { 1. });
+    // The old height and the new tween are sampled at their original,
+    // separate clock points. No bulk timestamp is shared between keys.
+    let at = start();
+    *earliest_start = match *earliest_start {
+        Some(earliest) => Some(earliest.min(at)),
+        None if toggles.entries.is_empty() => Some(at),
+        None => None,
+    };
+    toggles.entries.insert(key, Toggle { tween: Tween::start_at(SLOW, at), from, open, owner });
+    true
+}
+
 /// Content of a disclosure. While `toggled` animates it, the content is
 /// clipped to a growing or shrinking height and stays mounted until it has
 /// closed; otherwise it is simply present when open.
@@ -446,6 +525,63 @@ mod tests {
             assert!(!toggles.running_in(Some(other.entity_id()), start));
             assert!(!toggles.running_in(None, start));
             assert!(!toggles.running_in(Some(thread.entity_id()), start + SLOW));
+        });
+    }
+
+    #[test]
+    fn batch_clock_matches_the_original_retention_at_every_boundary() {
+        use super::{SharedString, Toggles, record_batched};
+        let app = ::gpui::TestAppContext::single();
+        app.update(|cx| {
+            let owner = cx.new(|_| ()).entity_id();
+            let start = Instant::now();
+            let mut ordinary = Toggles::default();
+            let mut batch = Toggles::default();
+            batch.entries = std::collections::HashMap::with_hasher(ordinary.entries.hasher().clone());
+            let mut earlier = None;
+            // An unrelated existing owner and a fresh batch must start from
+            // the actual window map, never a stale previous certificate.
+            let first = Toggle { tween: Tween::start_at(SLOW, start), from: 1., open: false, owner: None };
+            ordinary.entries.insert("existing".into(), first);
+            batch.entries.insert("existing".into(), first);
+            ordinary.animate = Some(true);
+            batch.animate = Some(true);
+            let mut events = (0..1000).map(|index| (
+                format!("file-{index}").into(), start + Duration::from_micros(index),
+                index % 2 == 0, true, Some(owner),
+            )).collect::<Vec<(SharedString, Instant, bool, bool, _)>>();
+            events.extend([
+                ("existing".into(), start + SLOW / 2, true, true, Some(owner)),
+                ("file-0".into(), start + SLOW - Duration::from_nanos(1), false, true, None),
+                ("file-2".into(), start + SLOW + Duration::from_micros(2), false, true, Some(owner)),
+                ("file-3".into(), start, false, true, None), // saturating backward sample
+                ("file-4".into(), start + SLOW, true, false, Some(owner)), // policy change
+                ("file-5".into(), start + SLOW, true, true, Some(owner)),
+                ("file-6".into(), start + SLOW + SLOW + Duration::from_nanos(1), true, true, None),
+            ]);
+            for (key, now, open, animate, owner) in events {
+                if ordinary.animate != Some(animate) { ordinary.entries.clear(); }
+                ordinary.animate = Some(animate);
+                ordinary.entries.retain(|_, toggle| toggle.tween.running(now));
+                let at = now + Duration::from_nanos(1);
+                if animate {
+                    let from = ordinary.entries.get(&key).map(|toggle| toggle.progress(now))
+                        .unwrap_or(if open { 0. } else { 1. });
+                    ordinary.entries.insert(key.clone(), Toggle { tween: Tween::start_at(SLOW, at), from, open, owner });
+                } else {
+                    ordinary.entries.remove(&key);
+                }
+                assert_eq!(record_batched(&mut batch, &mut earlier, key, open, owner, animate, now, || at), animate);
+                assert_eq!(ordinary.entries.len(), batch.entries.len());
+                assert_eq!(ordinary.entries.capacity(), batch.entries.capacity());
+                for (key, before) in &ordinary.entries {
+                    let after = &batch.entries[key];
+                    assert_eq!((before.from.to_bits(), before.open, before.owner), (after.from.to_bits(), after.open, after.owner));
+                    for time in [now, at, at + SLOW - Duration::from_nanos(1), at + SLOW] {
+                        assert_eq!(before.sample(before.open, time), after.sample(after.open, time));
+                    }
+                }
+            }
         });
     }
 
