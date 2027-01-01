@@ -27,7 +27,7 @@ use uuid::Uuid;
 // intermediate frames. Bound the visible tail and the update cadence on mobile.
 const ROWS: usize = 100;
 const TEXT_BUDGET: usize = 96 * 1024;
-const INTERVAL: Duration = Duration::from_millis(130);
+const INTERVAL: Duration = Duration::from_millis(75);
 const PROMPT_LIMIT: usize = 48 * 1024;
 
 pub(super) fn queue_control(
@@ -168,6 +168,7 @@ struct View {
     refresh_quota: bool,
     quota: Option<proteus_remote::Quota>,
     live_usage: Option<proteus_remote::TurnInfo>,
+    volume: Option<super::volume::Volume>,
 }
 
 impl View {
@@ -320,6 +321,26 @@ impl View {
         self.snapshot(None)
     }
 
+    fn live_sample(&self) -> Option<proteus_remote::TurnInfo> {
+        let mut sample = self.live_usage.clone();
+        if self.session.running()
+            && let Some(metrics) = self.session.generation_metrics()
+            && let Some(tps) = metrics.live_tps
+        {
+            let name = metrics.model.model.trim();
+            let name = &name[..name.floor_char_boundary(256.min(name.len()))];
+            if sample.as_ref().is_none_or(|s| s.model != name) {
+                sample = Some(proteus_remote::TurnInfo {
+                    input_tokens: None, cached_input_tokens: None, output_tokens: None,
+                    tps: Some(tps), model: name.to_owned(),
+                });
+            } else if let Some(sample) = &mut sample {
+                sample.tps = Some(tps);
+            }
+        }
+        sample
+    }
+
     fn snapshot(&mut self, tools: Option<&super::details::Watch>) -> State {
         let session = &self.session;
         let mut state = State {
@@ -334,7 +355,9 @@ impl View {
                     trigger: c.trigger,
                     breakdown: c.breakdown.as_deref().cloned(),
                 }),
-            live_usage: self.live_usage.clone(),
+            session_usage: self.volume.as_ref().map(|(counts, _)| counts.clone()),
+            cache: self.volume.as_ref().map(|(_, cache)| cache.clone()),
+            live_usage: self.live_sample(),
             model_wait_ms: session
                 .feedback
                 .model_wait_started()
@@ -1126,6 +1149,7 @@ pub(super) fn follow(
         Model,
         Quota(quota::Reply),
         Context(ContextUpdate),
+        Volume(super::volume::Volume),
         History(Read),
         Event(PumpItem),
     }
@@ -1137,6 +1161,7 @@ pub(super) fn follow(
     let (mut limits, replies) =
         quota::Watch::new(&chats.quotas, &address.id, api.clone(), dir.clone());
     let (refresh, projections) = watch_context(api.clone(), dir.clone());
+    let (read_volume, volumes) = super::volume::watch(api.clone(), dir.clone());
     let events = connection::spawn_pump(api.clone(), dir.clone());
     let mut view = View {
         address,
@@ -1153,6 +1178,7 @@ pub(super) fn follow(
         refresh_quota: false,
         quota: None,
         live_usage: None,
+        volume: None,
     };
     // A history query borrows the exact live projection, not a second copy of
     // the transcript. The RPC worker, not this event loop, reads disk pages.
@@ -1161,6 +1187,7 @@ pub(super) fn follow(
             .map(|()| Input::Model)
             .or(titles.map(|()| Input::Title))
             .or(projections.map(Input::Context))
+            .or(volumes.map(Input::Volume))
             .or(tools.requests.clone().map(Input::History))
             .or(events.clone().map(Input::Event))
             .or(replies.map(Input::Quota))
@@ -1171,6 +1198,10 @@ pub(super) fn follow(
         match next.ok_or(Error::Unavailable)? {
             Input::Title => refresh_title = true,
             Input::Model => view.refresh_quota = true,
+            Input::Volume(volume) => {
+                changed = view.volume.as_ref() != Some(&volume);
+                view.volume = Some(volume);
+            }
             Input::Quota(reply) => changed = limits.apply(reply, &mut view.quota),
             Input::History(read) => {
                 let _ = read.reply.send(view.previous(read.cursor));
@@ -1201,6 +1232,7 @@ pub(super) fn follow(
                 if view.baseline && std::mem::take(&mut view.refresh_context) {
                     refresh_title = true;
                     let _ = refresh.try_send(());
+                    let _ = read_volume.try_send(());
                 }
             }
         }
@@ -1384,6 +1416,7 @@ mod tests {
             refresh_quota: false,
             quota: None,
             live_usage: None,
+            volume: None,
         }
     }
 
@@ -2388,7 +2421,7 @@ mod tests {
             (
                 "c",
                 "apply_patch",
-                serde_json::json!({"patch":"界".repeat(12000)}),
+                serde_json::json!({"patch":"界".repeat(15000)}),
             ),
         ] {
             v.session.transcript.apply_runtime_owned(
@@ -2417,7 +2450,7 @@ mod tests {
         );
         assert!(registry.read("one", token, &state.messages[1].id).is_err());
         let patch = registry.read("one", token, &state.messages[2].id).unwrap();
-        assert!(patch.truncated && patch.subject.len() <= 16384);
+        assert!(patch.truncated && patch.subject.len() == 39_999);
         assert!(registry.read("other", token, &first.id).is_err());
         drop(live);
         assert!(registry.read("one", token, &first.id).is_err());

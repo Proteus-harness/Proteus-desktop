@@ -10,6 +10,7 @@ pub(in crate::ui) use picker::Request as PickerRequest;
 mod projection;
 mod projects;
 mod quota;
+mod volume;
 
 use crate::{
     api::Api,
@@ -171,6 +172,7 @@ impl Address {
             title: self.name(row.mark.title.as_deref()),
             workspace: folder(&self.workspace),
             project: self.project,
+            archived: row.mark.archived,
             running: activity.is_some_and(|a| a.running_runs > 0),
             pending: activity.map_or(0, |a| a.pending_approvals + a.pending_user_inputs),
             updated_at_ms: row.summary.updated_at_ms.unwrap_or_default(),

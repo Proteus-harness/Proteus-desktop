@@ -22,6 +22,7 @@ struct Turn {
     other_model: bool,
     hidden_atlas: bool,
     file_seen: bool,
+    image_seen: bool,
     sent: bool,
     approved: bool,
     answered: bool,
@@ -156,6 +157,14 @@ impl Turn {
                         tokens: 1200,
                     }],
                 }),
+            }),
+            session_usage: Some(TurnInfo {
+                input_tokens: Some(3200), cached_input_tokens: Some(200), output_tokens: Some(190),
+                tps: None, model: String::new(),
+            }),
+            cache: Some(crate::CacheStats {
+                requests: 2, input: 1200, hits: 200, unmeasured: 1,
+                mean: Some(1. / 6.), recent: Some(1. / 6.), last: None,
             }),
             live_usage: active.then(|| TurnInfo {
                 input_tokens: Some(1200),
@@ -361,6 +370,7 @@ impl Backend for Fixture {
             workspace: "Proteus".into(),
             project: Uuid::from_u128(42),
             updated_at_ms: 1,
+            archived: true,
             running: false,
             pending: 0,
         }])
@@ -468,7 +478,18 @@ impl Backend for Fixture {
                 turn.other_model = true;
             }
             Action::Send { chat, text, files } if chat == CHAT && text == "Проба" => {
-                turn.file_seen = match files.as_slice() {
+                // Check kind, order and the exact boundary between the two
+                // bodies on the real mobile transport, not just the encoder.
+                let files = match files.as_slice() {
+                    [image, tail @ ..] if image.kind == AttachmentKind::Image
+                        && image.name == "logo.png"
+                        && image.bytes == include_bytes!("../../../assets/icon.png") => {
+                        turn.image_seen = true;
+                        tail
+                    }
+                    rest => rest,
+                };
+                turn.file_seen = match files {
                     [] => false,
                     [file]
                         if file.name == "test.bin"
@@ -1076,7 +1097,7 @@ async fn android_interop() {
     done.expect("Android peer did not finish");
     let turn = *fixture.turn.borrow();
     assert!(turn.sent && turn.answered && turn.approved && turn.stopped);
-    assert!(turn.other_model && turn.file_seen && !turn.queued && turn.edited);
+    assert!(turn.other_model && turn.image_seen && turn.file_seen && !turn.queued && turn.edited);
     let created = fixture.created_project.lock().unwrap().is_some();
     assert_eq!(
         fixture.calls.load(Ordering::SeqCst),

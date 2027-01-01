@@ -32,7 +32,7 @@ pub use remember::TrustedDevices;
 pub use upload::{Attachment, AttachmentKind};
 pub use uuid::Uuid as ActionId;
 pub use wire::{
-    PickerCatalog, PickerChange, PickerEdit, PickerEffort, PickerModel, PickerProvider,
+    CacheStats, PickerCatalog, PickerChange, PickerEdit, PickerEffort, PickerModel, PickerProvider,
 };
 
 pub const ALPN: &[u8] = b"proteus/remote/1";

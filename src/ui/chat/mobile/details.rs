@@ -141,9 +141,9 @@ impl Drop for Watch<'_> {
 }
 
 fn excerpt(value: &str, truncated: &mut bool) -> String {
-    let end = value.floor_char_boundary((16 * 1024).min(value.len()));
+    let end = value.floor_char_boundary(40_000.min(value.len()));
     *truncated |= end < value.len();
-    value[..end].trim_end().to_owned()
+    value[..end].to_owned()
 }
 
 fn preview(tool: &AppTranscriptTool) -> ToolDetail {
@@ -172,4 +172,14 @@ fn preview(tool: &AppTranscriptTool) -> ToolDetail {
         output,
         truncated,
     }
+}
+
+#[test]
+fn detail_preserves_copyable_whitespace_and_never_splits_a_codepoint() {
+    let mut truncated = false;
+    assert_eq!(excerpt("body  \n", &mut truncated), "body  \n");
+    assert!(!truncated);
+    let prefix = "x".repeat(39_999);
+    assert_eq!(excerpt(&format!("{prefix}я"), &mut truncated), prefix);
+    assert!(truncated);
 }
