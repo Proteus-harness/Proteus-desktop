@@ -2,7 +2,7 @@
 use super::widgets::MenuOption;
 use crate::ui::kit::ButtonLabel as _;
 use crate::ui::picker::{Choice, Picker};
-use crate::ui::{kit, motion, prefs};
+use crate::ui::{control_metrics as metrics, kit, motion, prefs, surfaces::model_picker};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -41,7 +41,7 @@ impl PickerMenu {
         picker.update(cx, |picker, _| {
             picker.set_height_limit(|window| {
                 (motion::popup_inner_height(window)
-                    - prefs::scaled(12.).to_pixels(window.rem_size()))
+                    - model_picker::popup_padding().to_pixels(window.rem_size()) * 2.)
                 .max(px(0.))
             })
         });
@@ -142,7 +142,7 @@ pub(super) trait PickerOwner: Sized + 'static {
             .key_context(crate::ui::SETTINGS_CONTEXT)
             .track_focus(&focus)
             .w(width)
-            .p_1p5()
+            .p(model_picker::popup_padding())
             .child(popup.content)
             .when(frame.open, |body| {
                 body.on_action(cx.listener(
@@ -229,7 +229,7 @@ impl<T: Clone + 'static> RenderOnce for Searchable<T> {
                 .small()
                 .faded_label(self.label.clone());
             this.selector = self;
-            this.render_menu(root, button, 300., window, cx)
+            this.render_menu(root, button, metrics::PICKER_WIDTH, window, cx)
         })
     }
 }
@@ -258,8 +258,8 @@ impl<T: Clone + 'static> PickerOwner for ChoiceControl<T> {
         let picker = cx.new(|cx| {
             Picker::new(
                 choices,
-                "Поиск".into(),
-                "Ничего не найдено".into(),
+                metrics::SEARCH.into(),
+                metrics::NO_MATCHES.into(),
                 window,
                 cx,
                 move |index: usize, window, cx| {

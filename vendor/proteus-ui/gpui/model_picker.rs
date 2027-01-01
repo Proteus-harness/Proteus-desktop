@@ -5,20 +5,19 @@ use super::controls::{choice_fill, scaled};
 use crate::primitives::control_metrics as metrics;
 use gpui_kit::*;
 
-pub(crate) const VISIBLE: usize = 8;
+pub(crate) const VISIBLE: usize = metrics::PICKER_ROWS;
 pub(crate) const BACK: &str = "Назад";
 pub(crate) const GROUP: &str = "picker-selection";
 
 pub(crate) fn popup_padding() -> Rems {
-    scaled(6.)
+    scaled(metrics::PICKER_PAD)
 }
 
-pub(crate) fn row_height(window: &Window, minimum: Pixels) -> Pixels {
+pub(crate) fn row_height(window: &Window) -> Pixels {
     // Snap a single item, just like UniformList, not the whole column.
     window.pixel_snap(
         scaled(metrics::COMPACT_ROW_HEIGHT)
-            .to_pixels(window.rem_size())
-            .max(minimum),
+            .to_pixels(window.rem_size()),
     )
 }
 
@@ -27,7 +26,7 @@ pub(crate) fn list_height(height: Pixels, rows: usize) -> Pixels {
 }
 
 pub(crate) fn body() -> Div {
-    div().flex().flex_col().w_full().min_w_0().gap_1()
+    div().flex().flex_col().w_full().min_w_0().gap(scaled(metrics::PICKER_GAP))
 }
 
 fn row() -> Div {
@@ -35,7 +34,7 @@ fn row() -> Div {
 }
 
 pub(crate) fn header() -> Div {
-    row().gap_1()
+    row().gap(scaled(metrics::PICKER_GAP))
 }
 
 pub(crate) fn search_slot() -> Div {
