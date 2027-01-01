@@ -32,7 +32,7 @@ pub(super) fn user_footer(entry: &Entry, copyable: bool, cx: &App) -> Option<Any
         footer_row(view.turn_info_always, cx)
             .self_end()
             .when(copyable, |row| {
-                row.child(
+                row.child(super::shared::copy_cell(
                     kit::Clipboard::new(ElementId::NamedInteger(
                         "copy-user-message".into(),
                         entry.key,
@@ -46,9 +46,9 @@ pub(super) fn user_footer(entry: &Entry, copyable: bool, cx: &App) -> Option<Any
                     })
                     .hint("Копировать сообщение", cx)
                     .xsmall(),
-                )
+                ))
             })
-            .children(time.map(|time| div().flex_none().px_1().text_xs().child(time)))
+            .children(time.map(|time| super::shared::turn_caption().flex_none().child(time)))
             .into_any_element()
     })
 }
@@ -159,12 +159,12 @@ impl Chat {
                     .on_click(cx.listener(move |chat, _, _, cx| {
                         chat.copy_turn(key, end_key, cx);
                     }));
-                row.child(div().flex_none().child(copy))
+                row.child(super::shared::copy_cell(copy))
             })
             .when(!label.is_empty(), |row| {
                 let caption =
                     fade::caption(ElementId::NamedInteger("turn-info".into(), key), label);
-                row.child(div().min_w_0().px_1().text_xs().child(caption))
+                row.child(super::shared::turn_caption().child(caption))
             })
             .into_any_element()
     }

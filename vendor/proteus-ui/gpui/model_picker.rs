@@ -1,7 +1,7 @@
 //! Chat model picker. Adapted from Zed's crates/picker/src/picker.rs and
 //! crates/agent_ui/src/language_model_selector.rs. Hosts own input, focus,
 //! captions/tooltips, the catalog and its source indices, not the row layout.
-use super::controls::{choice_fill, scaled};
+use super::controls::{ChoiceMark, scaled};
 use crate::primitives::control_metrics as metrics;
 use gpui_kit::*;
 
@@ -67,33 +67,32 @@ pub(crate) fn heading(
     heading.child(caption)
 }
 
-/// A committed choice never takes the hover fill. The keyboard cursor and
-/// focus ring are independent of this surface.
-pub(crate) fn marked_background(radius: Pixels, accent: Hsla) -> Div {
-    cursor_background(radius, choice_fill(accent))
-}
-
-pub(crate) fn cursor_background(radius: Pixels, fill: Hsla) -> Div {
-    div()
-        .absolute()
-        .inset_0()
+fn inset(surface: Div) -> Div {
+    surface
         .left(scaled(3.))
         .right(scaled(3.))
         .top(scaled(2.))
         .bottom(scaled(2.))
-        .rounded(radius)
-        .bg(fill)
 }
 
+/// Selected and cursor surfaces are mutually exclusive. A focused row can
+/// still receive a separate keyboard outline from the host.
 pub(crate) fn choice(
     index: usize,
     height: Pixels,
     title: SharedString,
-    selected: bool,
-    background: Option<Div>,
     caption: impl IntoElement,
-    check: Option<impl IntoElement>,
+    mark: Option<ChoiceMark>,
+    cursor: impl FnOnce() -> Div,
 ) -> Stateful<Div> {
+    let selected = mark.is_some();
+    let (surface, check) = match mark {
+        Some(mark) => {
+            let (surface, check) = mark.layers();
+            (surface, Some(check))
+        }
+        None => (cursor(), None),
+    };
     row()
         .id(("picker-row", index))
         .role(Role::ListBoxOption)
@@ -106,7 +105,7 @@ pub(crate) fn choice(
         .gap(scaled(metrics::CHECK_GAP))
         .text_sm()
         .cursor_pointer()
-        .children(background)
+        .child(inset(surface))
         .child(div().flex_1().min_w_0().child(caption))
         .children(check)
 }

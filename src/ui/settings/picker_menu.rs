@@ -268,7 +268,6 @@ impl<T: Clone + 'static> PickerOwner for ChoiceControl<T> {
                     }
                 },
             )
-            .marked_selection()
         });
         self.menu.show_list(picker, window, cx);
     }

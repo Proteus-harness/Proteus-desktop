@@ -272,7 +272,20 @@ pub(crate) fn retained_draft(fill: Hsla, radius: Pixels) -> Div {
 }
 
 pub(crate) fn turn_line() -> Div {
-    horizontal().h_5().gap_1()
+    horizontal().h(scaled(metrics::COPY_CELL)).gap_1()
+}
+
+/// Keep the painted center and caption independent of the platform hit area.
+pub(crate) fn copy_cell(button: impl IntoElement) -> Div {
+    horizontal()
+        .flex_none()
+        .size(scaled(metrics::COPY_CELL))
+        .justify_center()
+        .child(button)
+}
+
+pub(crate) fn turn_caption() -> Div {
+    div().min_w_0().px_1().text_xs()
 }
 
 pub(crate) fn dock_color(background: Hsla, field: Hsla) -> Hsla {
@@ -372,14 +385,47 @@ pub(crate) fn menu_option_width(label: SharedString, window: &Window) -> Pixels 
         + scaled(metrics::CHECK + metrics::CHECK_GAP).to_pixels(rem)
 }
 
+/// One committed value, regardless of option count, query or input method.
+/// Compose against the popup, not a transient native hover/press underneath
+/// the item. The host supplies its check icon, never a second selection fill.
+pub(crate) struct ChoiceMark {
+    radius: Pixels,
+    fill: Hsla,
+    check: AnyElement,
+}
+
+impl ChoiceMark {
+    pub(crate) fn new(radius: Pixels, popup: Hsla, accent: Hsla, check: impl IntoElement) -> Self {
+        Self {
+            radius,
+            fill: popup.blend(choice_fill(accent)),
+            check: check.into_any_element(),
+        }
+    }
+
+    pub(super) fn layers(self) -> (Div, AnyElement) {
+        let surface = div().absolute().inset_0().rounded(self.radius).bg(self.fill);
+        (surface, self.check)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn committed_choice_uses_popup_accent_and_masks_transient_hover() {
+    let popup: Hsla = gpui_kit::rgb(0x282828).into();
+    let hover: Hsla = gpui_kit::rgb(0x303030).into();
+    for color in [0x7c93ff, 0xf16baa] {
+        let accent = gpui_kit::rgb(color).into();
+        let mark = ChoiceMark::new(px(5.), popup, accent, div());
+        assert_eq!(mark.fill, popup.blend(choice_fill(accent)));
+        assert_eq!(hover.blend(mark.fill), mark.fill);
+        assert_ne!(mark.fill, hover);
+    }
+}
+
 /// Keep the check slot even when empty. Only the committed surface extends
 /// through the native row padding; neither caption nor touch hitbox does.
-pub(crate) fn menu_option(
-    caption: impl IntoElement,
-    check: Option<impl IntoElement>,
-    radius: Pixels,
-    selected_fill: Hsla,
-) -> Div {
+pub(crate) fn menu_option(caption: impl IntoElement, mark: Option<ChoiceMark>) -> Div {
     let mut row = horizontal()
         .relative()
         .gap(scaled(metrics::CHECK_GAP))
@@ -387,24 +433,17 @@ pub(crate) fn menu_option(
         .flex_grow(1.)
         .text_sm()
         .min_h(scaled(metrics::OPTION_HEIGHT));
-    if check.is_some() {
+    let mut slot = div().flex_none().size(scaled(metrics::CHECK));
+    if let Some(mark) = mark {
+        let (surface, check) = mark.layers();
         row = row.child(
-            div()
-                .absolute()
+            surface
                 .left(scaled(-metrics::OPTION_PAD_X))
-                .right(scaled(-metrics::OPTION_PAD_X))
-                .top_0()
-                .bottom_0()
-                .rounded(radius)
-                .bg(selected_fill),
+                .right(scaled(-metrics::OPTION_PAD_X)),
         );
+        slot = slot.child(check);
     }
-    row.child(div().flex_1().min_w_0().child(caption)).child(
-        div()
-            .flex_none()
-            .size(scaled(metrics::CHECK))
-            .children(check),
-    )
+    row.child(div().flex_1().min_w_0().child(caption)).child(slot)
 }
 
 /// Keep the track stationary when the number gains a digit. The caller

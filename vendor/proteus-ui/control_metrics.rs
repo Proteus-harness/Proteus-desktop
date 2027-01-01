@@ -6,6 +6,9 @@ pub const SETTING_PAD_Y: f32 = 4.;
 pub const COMPACT_ROW_HEIGHT: f32 = 28.;
 pub const COMPACT_ROW_GAP: f32 = 2.;
 pub const CAPTION_LINE: f32 = 23.;
+// Native XSmall copy button and icon; input hitboxes may extend beyond it.
+pub const COPY_CELL: f32 = 20.;
+pub const COPY_ICON: f32 = 12.;
 pub const SWITCH_WIDTH: f32 = 36.;
 pub const PACKAGE_ICON: f32 = 20.;
 

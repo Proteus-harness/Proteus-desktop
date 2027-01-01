@@ -42,6 +42,18 @@ pub(crate) fn focus(cx: &App) -> Div {
         .border_color(cx.theme().ring)
 }
 
+/// Both native menu options and searchable rows resolve the same theme roles.
+pub(crate) fn menu_mark(theme: &Theme) -> shared::ChoiceMark {
+    shared::ChoiceMark::new(
+        theme.radius,
+        theme.background.blend(theme.popover),
+        theme.list_active_border,
+        Icon::new(IconName::Check)
+            .size(prefs::scaled(control_metrics::CHECK))
+            .text_color(theme.foreground),
+    )
+}
+
 /// A committed single-choice value, independent of the menu's hover/keyboard
 /// cursor. The menu retains its native navigation and intrinsic text width;
 /// the selected value uses the same inset surface as rows and model choices.
@@ -58,13 +70,9 @@ pub(crate) fn menu_option_with_color(
     PopupMenuItem::element(move |window, cx| {
         let theme = cx.theme();
         let width = shared::menu_option_width(label.clone(), window);
-        let check = selected
-            .then(|| Icon::new(IconName::Check).size(prefs::scaled(control_metrics::CHECK)));
         shared::menu_option(
             super::fade::caption("menu-option-caption", label.clone()),
-            check,
-            theme.radius,
-            *theme.tokens.sidebar_accent,
+            selected.then(|| menu_mark(theme)),
         )
         .id("menu-option")
         .aria_label(label.clone())

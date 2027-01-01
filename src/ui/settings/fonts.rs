@@ -193,7 +193,6 @@ impl PickerOwner for FontControl {
                     });
                 },
             )
-            .marked_selection()
             .render_label(move |option, _, cx| {
                 div()
                     .min_w_0()

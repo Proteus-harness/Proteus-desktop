@@ -18,6 +18,7 @@ use gpui_kit::*;
 
 use super::session_list::{ItemId, LayoutSlot, OrderGroup, branch_key};
 use super::session_row::Look;
+use crate::primitives::geometry::RowReveal;
 use crate::sessions::{Project, Row, View};
 use crate::ui::chrome::folder_name;
 use crate::ui::context::RightClickMenu as _;
@@ -114,20 +115,6 @@ impl Item {
             Self::Empty => ItemId::Empty,
         };
         LayoutSlot { id, focus: None }
-    }
-}
-
-/// One moving edge for a whole run of virtual rows. Keep complete rows at
-/// their natural height: clipping every child by the same percentage would
-/// show a strip of every label at once. At most one row straddles the edge.
-struct RowReveal {
-    rows: Range<usize>,
-    edge: f32,
-}
-
-impl RowReveal {
-    fn visible_part(&self, index: usize) -> f32 {
-        (self.edge - (index - self.rows.start) as f32).clamp(0., 1.)
     }
 }
 
