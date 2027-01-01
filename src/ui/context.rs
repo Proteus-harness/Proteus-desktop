@@ -334,6 +334,9 @@ fn open(state: &Entity<MenuState>, build: &Build, inset: Rems, window: &mut Wind
     let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
         let menu = menu
             .appearance(false)
+            // menu_inset handles the outer corners. Match the selected value
+            // and searchable Picker instead of shrinking only the hover fill.
+            .theme_item_radius()
             .min_w(px(0.))
             .max_w(max_width)
             .max_h(max_height);

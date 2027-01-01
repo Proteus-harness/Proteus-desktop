@@ -391,7 +391,7 @@ mod tests {
     fn an_unlabelled_meter_and_refresh_icon_need_no_extra_caption_space() {
         for leaf in [
             json!({"type":"button","label":"","icon":"refresh-cw","action":"refresh"}),
-            json!({"type":"text","text":"7 дн. · осталось 11% · сброс через 124 ч 10 мин"}),
+            json!({"type":"text","text":"7 дн. · осталось 11% · сброс через 5 дн. 4 ч 10 мин"}),
             json!({"type":"progress","value":11,"max":100}),
         ] {
             assert!(!leaf_needs_caption_slack(
