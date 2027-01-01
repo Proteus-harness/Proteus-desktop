@@ -800,7 +800,7 @@ class SettingsMigrationTests(unittest.TestCase):
     def test_export_preferences_removes_window_state_and_preserves_portable_json(self):
         self.preference.write_text(
             '{"label":"старое","tabs":{"session":"inert"},"pinned_projects":["/sample/project"],'
-            '"label":"Кириллица 🦋","pin":true}',
+            '"collapsed_projects":["/sample/closed"],"label":"Кириллица 🦋","pin":true}',
             encoding='utf-8',
         )
         result = self.run_script('export')
@@ -851,6 +851,7 @@ class SettingsMigrationTests(unittest.TestCase):
             'tabs_workspace': {'workspace': workspace, 'profile': None},
             'sessions': {'codex:local': {'title': 'Мой чат', 'pinned': True}},
             'pinned_projects': [workspace],
+            'collapsed_projects': [workspace],
             'recent': [workspace],
         }
         original = json.dumps({'visual_configs': {}, **state}).encode()

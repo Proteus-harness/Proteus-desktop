@@ -12,9 +12,10 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
+use crate::preferences::Preferences;
 use crate::sessions::SessionPlace;
 use crate::ui::workspace::Workspace;
-use crate::ui::{kit, motion};
+use crate::ui::{kit, motion, prefs};
 
 const LIST_CONTEXT: &str = "ProteusSessionList";
 const OVERDRAW: Pixels = px(240.);
@@ -105,8 +106,6 @@ pub(in crate::ui) struct SessionList {
     row_hint: Pixels,
     moving_branches: Vec<Range<usize>>,
     pub focus: FocusHandle,
-    /// Project folders folded shut.
-    pub collapsed: HashSet<PathBuf>,
     /// Search starts expanded. Folding a result must not edit the unfiltered list.
     search_collapsed: HashSet<PathBuf>,
     /// Project folders showing all their chats, not only the latest.
@@ -147,7 +146,6 @@ impl SessionList {
             row_hint,
             moving_branches: Vec::new(),
             focus: cx.focus_handle(),
-            collapsed: HashSet::new(),
             search_collapsed: HashSet::new(),
             expanded: HashSet::new(),
             branches: HashSet::new(),
@@ -164,29 +162,27 @@ impl SessionList {
         }
     }
 
-    pub(super) fn project_open(&self, path: &Path) -> bool {
+    pub(super) fn project_open(&self, path: &Path, prefs: &Preferences) -> bool {
         if self.search.is_empty() {
-            !self.collapsed.contains(path)
+            !prefs.collapsed_projects.contains(path)
         } else {
             !self.search_collapsed.contains(path)
         }
     }
 
-    pub(super) fn toggle_project(&mut self, path: &Path) -> bool {
-        let collapsed = if self.search.is_empty() {
-            &mut self.collapsed
+    pub(super) fn toggle_project(&mut self, path: &Path, cx: &mut App) -> bool {
+        let open = !self.project_open(path, prefs::current(cx));
+        if self.search.is_empty() {
+            prefs::set_project_open(path, open, cx);
+        } else if open {
+            self.search_collapsed.remove(path);
         } else {
-            &mut self.search_collapsed
-        };
-        if collapsed.remove(path) {
-            true
-        } else {
-            collapsed.insert(path.to_path_buf());
-            if self.more_at_top.as_deref() == Some(path) {
-                self.more_at_top = None;
-            }
-            false
+            self.search_collapsed.insert(path.to_path_buf());
         }
+        if !open && self.more_at_top.as_deref() == Some(path) {
+            self.more_at_top = None;
+        }
+        open
     }
 
     pub(super) fn toggle_branch(&mut self, key: &ChatKey, cx: &mut App) {
@@ -694,20 +690,23 @@ mod tests {
         });
         cx.add_empty_window().update(|window, cx| {
             let workspace = cx.new(|cx| Workspace::test_empty(window, cx));
-            workspace.update(cx, |workspace, _| {
+            workspace.update(cx, |workspace, cx| {
                 let list = &mut workspace.session_list;
                 let normal = std::path::Path::new("/normal");
                 let folded = std::path::Path::new("/folded");
-                assert!(!list.toggle_project(folded));
+                assert!(!list.toggle_project(folded, cx));
                 list.set_search("first".into());
-                assert!(list.project_open(folded));
-                assert!(!list.toggle_project(normal));
-                assert!(!list.project_open(normal));
+                assert!(list.project_open(folded, prefs::current(cx)));
+                assert!(!list.toggle_project(normal, cx));
+                assert!(!list.project_open(normal, prefs::current(cx)));
+                let saved = &prefs::current(cx).collapsed_projects;
+                assert!(saved.contains(folded));
+                assert!(!saved.contains(normal));
                 list.set_search("second".into());
-                assert!(list.project_open(normal));
+                assert!(list.project_open(normal, prefs::current(cx)));
                 list.set_search(String::new());
-                assert!(!list.project_open(folded));
-                assert!(list.project_open(normal));
+                assert!(!list.project_open(folded, prefs::current(cx)));
+                assert!(list.project_open(normal, prefs::current(cx)));
             });
         });
     }

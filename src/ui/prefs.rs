@@ -202,6 +202,22 @@ pub(super) fn touch_recent(path: &std::path::Path, cx: &mut App) {
     }
 }
 
+/// Both the sidebar and explicit project navigation change the same fold.
+pub(super) fn set_project_open(path: &std::path::Path, open: bool, cx: &mut App) {
+    let was_open = !current(cx).collapsed_projects.contains(path);
+    if was_open == open {
+        return;
+    }
+    update(cx, |prefs| {
+        if open {
+            prefs.collapsed_projects.remove(path);
+        } else {
+            prefs.collapsed_projects.insert(path.to_path_buf());
+        }
+    });
+    cx.refresh_windows();
+}
+
 /// Applies the change right away and stores it on this device.
 pub fn update(cx: &mut App, change: impl FnOnce(&mut Preferences)) {
     let previous = &cx.global::<ClientPreferences>().value;

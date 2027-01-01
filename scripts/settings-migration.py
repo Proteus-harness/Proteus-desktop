@@ -25,7 +25,7 @@ SECTIONS = {
 }
 SECRET_FIELDS = {'api_key', 'access_token', 'refresh_token', 'password', 'client_secret', 'authorization', 'token'}
 EXCLUDED = {'secrets', 'sessions', '.proteus', '.env', 'environment', '__pycache__', 'cache'}
-WINDOW_STATE = {'tabs', 'tabs_workspace', 'sessions', 'pinned_projects', 'recent'}
+WINDOW_STATE = {'tabs', 'tabs_workspace', 'sessions', 'pinned_projects', 'collapsed_projects', 'recent'}
 TOML_STRING = re.compile(r'# [^\n]*|#[^\n]*|"""[\s\S]*?"""|\x27\x27\x27[\s\S]*?\x27\x27\x27|"(?:\\.|[^"\\])*"|\x27[^\x27\n]*\x27')
 STORAGE_COMPONENT = '''
 [components.session-storage]

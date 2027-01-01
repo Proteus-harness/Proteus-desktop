@@ -316,7 +316,7 @@ impl Workspace {
                 active: current.as_ref(),
             },
             |path| {
-                let open = self.session_list.project_open(path);
+                let open = self.session_list.project_open(path, preferences);
                 if layout.searching {
                     return open.then_some(usize::MAX);
                 }
@@ -355,7 +355,7 @@ impl Workspace {
         if listing
             .projects
             .iter()
-            .any(|p| !self.session_list.project_open(p.path))
+            .any(|p| !self.session_list.project_open(p.path, preferences))
         {
             for summary in self.sessions.iter().filter(|s| {
                 s.activity.as_ref().is_some_and(|a| {
@@ -385,7 +385,7 @@ impl Workspace {
         }
         for (index, project) in listing.projects.iter().enumerate() {
             let path: Rc<Path> = project.path.into();
-            let open = self.session_list.project_open(project.path);
+            let open = self.session_list.project_open(project.path, preferences);
             let all = layout.searching || self.session_list.expanded.contains(project.path);
             let has_more = self
                 .codex_catalogs
@@ -724,7 +724,7 @@ impl Workspace {
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                let open = this.session_list.toggle_project(&path);
+                let open = this.session_list.toggle_project(&path, cx);
                 if this.session_list.search.is_empty() {
                     motion::toggled(fold_key(&path), open, cx);
                 }
@@ -935,11 +935,11 @@ mod tests {
             super::super::session_menu::set_project_pinned(folder, true, cx);
             let _ = workspace.render_sessions(window, cx);
             assert!(chat_slot(workspace, &last) < chat_slot(workspace, &first));
-            assert!(!workspace.session_list.toggle_project(folder));
+            assert!(!workspace.session_list.toggle_project(folder, cx));
             super::super::session_menu::set_project_pinned(folder, false, cx);
             let _ = workspace.render_sessions(window, cx);
             assert!(workspace.session_list.visible_cursor(Some(&last)).is_none());
-            assert!(workspace.session_list.toggle_project(folder));
+            assert!(workspace.session_list.toggle_project(folder, cx));
             let _ = workspace.render_sessions(window, cx);
             assert!(chat_slot(workspace, &first) < chat_slot(workspace, &last));
         });
@@ -1022,8 +1022,32 @@ mod tests {
         let header = cx.debug_bounds("session-project-0").unwrap();
         cx.simulate_click(header.center(), Default::default());
         panel.workspace.read_with(cx, |ws, cx| {
-            assert!(!ws.session_list.project_open(Path::new(a)));
+            assert!(
+                !ws.session_list
+                    .project_open(Path::new(a), prefs::current(cx))
+            );
             assert_eq!(prefs::current(cx).project_order, saved);
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn restored_fold_hides_even_the_active_chat_on_first_catalog() {
+        with_session_panel(|ws, window, cx| {
+            let path = "/first/shared";
+            let active = project_chat(path, 0);
+            ws.active_chat = Some(active.tab_id());
+            prefs::set_project_open(Path::new(path), false, cx);
+            let _ = ws.render_sessions(window, cx);
+            let mut rows = project_chats(path, 2, 1);
+            rows.extend(project_chats("/last/shared", 1, 1));
+            ws.sessions = rows.into();
+            let _ = ws.render_sessions(window, cx);
+            assert!(ws.session_list.visible_cursor(Some(&active)).is_none());
+            chat_slot(ws, &project_chat("/last/shared", 0));
+            assert!(ws.session_list.toggle_project(Path::new(path), cx));
+            assert!(prefs::current(cx).collapsed_projects.is_empty());
+            let _ = ws.render_sessions(window, cx);
+            chat_slot(ws, &active);
         });
     }
 
@@ -1134,7 +1158,7 @@ mod tests {
             let _ = ws.render_sessions(window, cx);
             let next = project_chat("/b", 0);
             let expanded = chat_slot(ws, &next);
-            assert!(!ws.session_list.toggle_project(path));
+            assert!(!ws.session_list.toggle_project(path, cx));
             motion::toggled(fold_key(path), false, cx);
             let now = Instant::now();
             let _ = ws.render_sessions_at(window, cx, now + motion::SLOW / 2);
@@ -1143,7 +1167,7 @@ mod tests {
             assert_eq!(chat_slot(ws, &next), expanded - PROJECT_ROWS - 1);
             cx.set_reduce_motion(true);
             for open in [true, false] {
-                assert_eq!(ws.session_list.toggle_project(path), open);
+                assert_eq!(ws.session_list.toggle_project(path, cx), open);
                 motion::toggled(fold_key(path), open, cx);
                 let _ = ws.render_sessions(window, cx);
                 assert_eq!(
@@ -1471,7 +1495,7 @@ mod tests {
             assert_eq!(chat_slot(ws, &next), first + PROJECT_ROWS + 2 + limit + 2);
             let _ = ws.render_sessions_at(window, cx, at + motion::SLOW);
             assert_eq!(chat_slot(ws, &key(CHILDREN - 1)), first + CHILDREN - 1);
-            assert!(!ws.session_list.toggle_project(path));
+            assert!(!ws.session_list.toggle_project(path, cx));
             motion::toggled(fold_key(path), false, cx);
             let at = Instant::now();
             let _ = ws.render_sessions_at(window, cx, at + motion::SLOW / 2);
@@ -1577,7 +1601,7 @@ mod tests {
                 .sessions
                 .make_mut()
                 .extend(project_chats(later.to_str().unwrap(), 100, 5));
-            assert!(!workspace.session_list.toggle_project(later));
+            assert!(!workspace.session_list.toggle_project(later, cx));
             let _ = workspace.render_sessions(window, cx);
 
             let anchor = project_chat(middle, 2);
@@ -1587,9 +1611,9 @@ mod tests {
             };
             workspace.session_list.scroll.scroll_to(top);
 
-            assert!(!workspace.session_list.toggle_project(earlier));
+            assert!(!workspace.session_list.toggle_project(earlier, cx));
             motion::toggled(fold_key(earlier), false, cx);
-            assert!(workspace.session_list.toggle_project(later));
+            assert!(workspace.session_list.toggle_project(later, cx));
             motion::toggled(fold_key(later), true, cx);
             let at = Instant::now();
             let _ = workspace.render_sessions_at(window, cx, at);
@@ -1599,9 +1623,9 @@ mod tests {
             assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
 
             // Reverse both while the first pair of reveals is in flight.
-            assert!(workspace.session_list.toggle_project(earlier));
+            assert!(workspace.session_list.toggle_project(earlier, cx));
             motion::toggled(fold_key(earlier), true, cx);
-            assert!(!workspace.session_list.toggle_project(later));
+            assert!(!workspace.session_list.toggle_project(later, cx));
             motion::toggled(fold_key(later), false, cx);
             let reversed_at = Instant::now();
             let _ = workspace.render_sessions_at(window, cx, reversed_at);
@@ -1609,7 +1633,7 @@ mod tests {
             assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
             let _ = workspace.render_sessions_at(window, cx, reversed_at + motion::SLOW);
             assert_eq!(workspace.session_list.scroll.logical_scroll_top(), top);
-            assert!(!workspace.session_list.toggle_project(earlier));
+            assert!(!workspace.session_list.toggle_project(earlier, cx));
             motion::toggled(fold_key(earlier), false, cx);
             let _ = workspace.render_sessions_at(window, cx, Instant::now() + motion::SLOW);
             let shifted = ListOffset {

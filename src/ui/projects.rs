@@ -105,7 +105,7 @@ impl Workspace {
         if self.visit_project(project, cx).is_none() {
             return;
         }
-        self.session_list.collapsed.remove(project);
+        prefs::set_project_open(project, true, cx);
         self.open_chat(key.clone(), project_open(), window, cx);
     }
 
@@ -124,7 +124,7 @@ impl Workspace {
         let Some(project) = self.visit_project(&project, cx) else {
             return;
         };
-        self.session_list.collapsed.remove(&project);
+        prefs::set_project_open(&project, true, cx);
         let agent = self.windows.new_chat_agent();
         if agent == AgentKind::Codex {
             if let Some(key) = self.last_project_chat_for(&project, agent, cx) {

@@ -193,6 +193,9 @@ pub struct Preferences {
     pub sessions: SessionMarks,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub pinned_projects: BTreeSet<PathBuf>,
+    /// Folds in the regular session list, keyed by full workspace path.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub collapsed_projects: BTreeSet<PathBuf>,
     /// Manual folder ranks. Pin membership always takes precedence.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_order: BTreeMap<PathBuf, usize>,
@@ -781,15 +784,23 @@ fn save_changes_at(before: &Preferences, after: &Preferences, path: &Path) -> Re
     }
     disk.sessions
         .apply_changes(&before.sessions, &after.sessions);
-    for path in before.pinned_projects.difference(&after.pinned_projects) {
-        disk.pinned_projects.remove(path);
+    for (saved, old, new) in [
+        (
+            &mut disk.pinned_projects,
+            &before.pinned_projects,
+            &after.pinned_projects,
+        ),
+        (
+            &mut disk.collapsed_projects,
+            &before.collapsed_projects,
+            &after.collapsed_projects,
+        ),
+    ] {
+        for path in old.difference(new) {
+            saved.remove(path);
+        }
+        saved.extend(new.difference(old).cloned());
     }
-    disk.pinned_projects.extend(
-        after
-            .pinned_projects
-            .difference(&before.pinned_projects)
-            .cloned(),
-    );
     // A reorder in one pin group must not replace another writer's ranks
     // for other projects (including catalogs not loaded by this process).
     if before.project_order != after.project_order {
@@ -861,6 +872,36 @@ fn project_order_survives_reopen_and_merges_by_full_path() {
     assert_eq!(saved.project_order[&a], 1);
     assert_eq!(saved.project_order[&b], 0);
     assert_eq!(saved.project_order[Path::new("/remote")], 0);
+}
+
+#[test]
+fn project_folds_survive_restart_and_merge_by_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("preferences.json");
+    let base = parse("{}", &file).unwrap();
+    assert!(base.collapsed_projects.is_empty());
+    let mut first = base.clone();
+    let a = PathBuf::from("/one/Проект");
+    let b = PathBuf::from("/two/Проект");
+    first.collapsed_projects.insert(a.clone());
+    save_changes_at(&base, &first, &file).unwrap();
+    assert_eq!(load_at(&file).unwrap(), first);
+    let mut second = base.clone();
+    second.collapsed_projects.insert(b.clone());
+    save_changes_at(&base, &second, &file).unwrap();
+    assert_eq!(
+        load_at(&file).unwrap().collapsed_projects,
+        BTreeSet::from([a, b])
+    );
+    save_changes_at(&first, &base, &file).unwrap();
+    assert_eq!(load_at(&file).unwrap(), second);
+    save_changes_at(&second, &base, &file).unwrap();
+    assert_eq!(load_at(&file).unwrap(), base);
+    assert!(
+        !fs::read_to_string(file)
+            .unwrap()
+            .contains("collapsed_projects")
+    );
 }
 
 #[test]
