@@ -13,7 +13,7 @@ use gpui_kit::{component::*, *};
 use proteus_remote::{Device, Invitation, Phase, Route, Service};
 use std::{rc::Rc, sync::Arc, time::Duration};
 
-fn short_id(id: &str) -> String {
+pub(super) fn short_id(id: &str) -> String {
     if id.len() == 64 && id.is_ascii() {
         format!("{}…{}", &id[..12], &id[52..])
     } else {
@@ -66,7 +66,7 @@ fn qr(invite: Arc<Invitation>) -> impl IntoElement {
 }
 
 impl SettingsView {
-    fn phone_service(&self, cx: &App) -> Option<Rc<Service>> {
+    pub(super) fn phone_service(&self, cx: &App) -> Option<Rc<Service>> {
         self.workspace
             .read_with(cx, |workspace, _| workspace.windows.phone())
             .ok()
@@ -172,17 +172,17 @@ impl SettingsView {
             .items_center()
             .flex_wrap()
             .gap_2()
-            .child(div().font_semibold().child("Удалённый доступ"))
+            .child(div().font_semibold().child("Доступ к этому ПК"))
             .child(chip(label, tone, cx))
             .child(div().ml_auto().child(action));
         let lead = v_flex().w_full().p_4().gap_2().child(heading)
-            .child(div().text_sm().text_color(muted).child("На телефоне можно читать чаты Proteus, отправлять задачи, останавливать ответы и подтверждать действия."))
+            .child(div().text_sm().text_color(muted).child("С другого ПК можно читать чаты Proteus и отправлять сообщения. С телефона также можно останавливать ответы и подтверждать действия."))
             .child(div().text_xs().text_color(muted).child(if available {
                 "Телефон подключится снова, когда вы откроете этот проект с тем же профилем. Для удалённой работы оставьте компьютер включённым и Proteus открытым."
             } else {
-                "Для подключения телефона нужен локальный проект Proteus. При запуске с --origin нельзя подтвердить постоянного владельца сервера."
+                "Для входящих подключений нужен локальный проект Proteus. При запуске с --origin нельзя подтвердить постоянного владельца сервера."
             }));
-        let mut page = vec![card([lead.into_any_element()], cx)];
+        let mut page = vec![self.outbound_panel(cx), card([lead.into_any_element()], cx)];
         if let Some(problem) = problem {
             page.push(
                 div()
@@ -210,8 +210,8 @@ impl SettingsView {
                 if let Some(invite) = status.invitation {
                     let secs = invite.remaining().as_secs().max(1);
                     let details = v_flex().flex_1().min_w_0().flex_basis(prefs::scaled(208.)).gap_3()
-                        .child(div().font_semibold().child("Подключить Android"))
-                        .child(div().text_sm().child("Откройте Proteus на телефоне, отсканируйте QR-код и сверьте код компьютера."))
+                        .child(div().font_semibold().child("Подключить Android или ПК"))
+                        .child(div().text_sm().child("На телефоне отсканируйте QR-код. Для другого ПК скопируйте код и вставьте его в том же разделе настроек. Сверьте код компьютера:"))
                         .child(div().text_sm().font_semibold().child(short_id(status.host.as_deref().unwrap_or_default())))
                         .child(div().text_xs().text_color(muted).child(format!("Одноразовый код · осталось {}:{:02}",secs/60,secs%60)))
                         .child(h_flex().flex_wrap().gap_2()
@@ -264,7 +264,7 @@ impl SettingsView {
                             cx,
                         ))
                         .child(div().text_xs().text_color(muted).child(
-                            "«Отозвать» удаляет привязку выбранного телефона. «Отключить доступ» удаляет все привязки этого проекта и профиля.",
+                            "«Отозвать» удаляет привязку выбранного устройства. «Отключить доступ» удаляет все привязки этого проекта и профиля.",
                         ))
                         .into_any_element(),
                 );

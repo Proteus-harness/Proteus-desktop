@@ -1,7 +1,8 @@
 //! Opt-in iroh transport. No HTTP forwarding or general-purpose desktop control.
-//! Creating a service is the only operation that starts networking.
+//! Networking starts only for a host service or an explicit outbound connection.
 mod access;
 mod dns;
+pub mod outbound;
 mod protocol;
 mod remember;
 mod transport;

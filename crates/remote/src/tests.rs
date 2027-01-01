@@ -13,6 +13,7 @@ use std::{
 use tokio::time::{sleep, timeout};
 use url::Url;
 
+mod desktop;
 mod parity;
 
 const CHAT: &str = "synthetic";
@@ -1076,6 +1077,32 @@ async fn android_interop() {
             .unwrap();
         writeln!(addr, "{local}").unwrap();
     }
+    // An optional second listener exercises the two-host phone flow. Same
+    // chat ids, separate keys, permissions and synthetic backends.
+    let second = if let Some(p) = std::env::var_os("PROTEUS_TEST_SECOND_FILE") {
+        let path = PathBuf::from(p);
+        assert!(direct && path.is_absolute());
+        let (base, server, service) = start(Arc::default(), true).await;
+        let local = *server
+            .addr()
+            .ip_addrs()
+            .find(|ip| ip.ip().is_loopback())
+            .unwrap();
+        let write = |path: &std::path::Path, value: &str| {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .unwrap();
+            writeln!(file, "{value}").unwrap();
+        };
+        write(&path.with_extension("addr"), &local.to_string());
+        write(&path, &service.status().invitation.unwrap().link);
+        Some((base, server, service, path))
+    } else {
+        None
+    };
     let mut ticket = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1094,6 +1121,12 @@ async fn android_interop() {
     let _ = fs::remove_file(path);
     drop(service);
     server.close().await;
+    if let Some((_base, server, service, path)) = second {
+        let _ = fs::remove_file(path);
+        assert!(service.status().invitation.is_none() && service.status().devices.is_empty());
+        drop(service);
+        server.close().await;
+    }
     done.expect("Android peer did not finish");
     let turn = *fixture.turn.borrow();
     assert!(turn.sent && turn.answered && turn.approved && turn.stopped);
