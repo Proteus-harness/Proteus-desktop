@@ -28,6 +28,7 @@ mod models;
 mod modes;
 mod modules;
 mod nav;
+mod outbound;
 mod packages;
 mod params;
 mod phone;
@@ -119,6 +120,7 @@ pub struct SettingsView {
     feedback: Option<Feedback>,
     feedback_timer: Option<Task<()>>,
     phone_refresh: Option<Task<()>>,
+    outbound: outbound::Panel,
     /// A write acknowledgement overlaps newer local edits. Keep the
     /// warning visible through unrelated edits until Save or a reset.
     profile_conflict: Option<SharedString>,
@@ -239,6 +241,7 @@ impl SettingsView {
             feedback: None,
             feedback_timer: None,
             phone_refresh: None,
+            outbound: outbound::Panel::default(),
             profile_conflict: None,
             page,
             tabs: tabs::Tabs::default(),
