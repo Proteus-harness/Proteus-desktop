@@ -16,6 +16,7 @@ fn export(t: Theme) -> Value {
     let base = t.background;
     let surface = |color| rgb(base.blend(color));
     let field = base.blend(t.secondary);
+    let menu = base.blend(t.popover);
     let disabled = field.blend(t.button_primary.opacity(0.15));
     let mut syntax = serde_json::Map::new();
     // Tree-sitter Bash query roles used by phone tool details.
@@ -32,6 +33,7 @@ fn export(t: Theme) -> Value {
             "bg": rgb(base), "field": surface(t.secondary), "surface": surface(t.muted),
             "rail": surface(t.sidebar), "selected": rgb(t.sidebar.blend(t.sidebar_accent)),
             "tab_active": rgb(t.sidebar.blend(t.tab_active)), "tab_ink": rgb(t.sidebar.blend(t.tab_foreground)),
+            "menu_selected": rgb(menu.blend(t.sidebar_accent)), "menu_hover": rgb(menu.blend(t.list_hover)),
             "marked": rgb(t.list_active_border), "group": surface(t.group_box),
             "track": surface(t.switch), "thumb": surface(t.slider_thumb), "slider": surface(t.slider_bar),
             "input": surface(t.input_background()), "popover": surface(t.popover),
@@ -54,13 +56,21 @@ fn phone_palettes_match_resolved_desktop() {
     // Stable order independent of source-file order. One line per theme keeps
     // changes to a single palette local in the mobile snapshot.
     let mut themes = effective_themes().map(export).collect::<Vec<_>>();
-    themes.sort_by_cached_key(|t| {
-        let name = t["name"].as_str().unwrap();
-        (
-            !t["dark"].as_bool().unwrap(),
-            !name.starts_with("Proteus "),
-            name.to_lowercase(),
-        )
+    // Ship the picker order, not an approximation based on brand prefixes.
+    // Only bundled themes: never inspect the local configuration directory.
+    let mut registry = gpui_kit::component::ThemeRegistry::default();
+    for source in super::tests::sources() {
+        registry.load_themes_from_str(source).unwrap();
+    }
+    let order: Vec<_> = [true, false]
+        .into_iter()
+        .flat_map(|dark| super::super::names_in(&registry, dark))
+        .collect();
+    themes.sort_by_key(|t| {
+        order
+            .iter()
+            .position(|name| name.as_ref() == t["name"].as_str().unwrap())
+            .expect("missing theme in desktop settings")
     });
     let rows = themes
         .iter()

@@ -12,7 +12,7 @@ use std::rc::Rc;
 use super::kit::{ButtonLabel as _, Hint as _};
 use super::{fade, prefs, selection, surfaces::model_picker};
 
-pub(super) use model_picker::VISIBLE;
+use model_picker::VISIBLE;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Choice<T, S = SharedString> {
@@ -441,7 +441,7 @@ fn visible_matches(
 impl<T: Clone + PartialEq + 'static> Render for Picker<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = row_count(&self.matches);
-        let row_height = model_picker::row_height(window, px(0.));
+        let row_height = model_picker::row_height(window);
         let has_header = self.searchable || self.title.is_some() || self.back.is_some();
         let focused = self.contains_focused(window, cx);
         let rows = uniform_list(

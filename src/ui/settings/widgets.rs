@@ -489,7 +489,7 @@ pub(super) fn select_menu_in<T: Clone + 'static>(
 ) -> AnyElement {
     let select = Rc::new(select);
     let options = Rc::new(options);
-    if options.len() > crate::ui::picker::VISIBLE {
+    if crate::ui::control_metrics::searchable(options.len()) {
         return super::picker_menu::Searchable {
             id,
             label: label.into(),

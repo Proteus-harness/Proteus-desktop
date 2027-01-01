@@ -18,13 +18,30 @@ pub const ACTION_SLOT: f32 = COMPACT_ROW_HEIGHT;
 pub const CARET: f32 = 12.;
 pub const CARET_GAP: f32 = 4.;
 
-// PopupMenu supplies the item's horizontal padding and the panel's p_1.
-// Neither belongs in the intrinsic width of the custom item itself.
+/// When choices fill a page, both clients switch to a searchable picker.
+/// Decide before filtering: a single result must not make search disappear.
+pub const PICKER_ROWS: usize = 8;
+pub const PICKER_WIDTH: f32 = 300.;
+pub const PICKER_PAD: f32 = 6.;
+pub const PICKER_GAP: f32 = 4.;
+pub const SEARCH: &str = "Поиск";
+pub const NO_MATCHES: &str = "Ничего не найдено";
+
+pub const fn searchable(choices: usize) -> bool {
+    choices >= PICKER_ROWS
+}
+
+#[test]
+fn palettes_use_a_picker_even_at_exactly_one_page() {
+    assert!(searchable(8) && searchable(9));
+    assert!(!searchable(7) && !searchable(2));
+    assert_eq!(OPTION_HEIGHT + OPTION_GAP, COMPACT_ROW_HEIGHT);
+}
+
 pub const MENU_PAD: f32 = 4.;
 pub const OPTION_PAD_X: f32 = 8.;
 pub const OPTION_HEIGHT: f32 = 26.;
 // Native PopupMenu applies gap_y_0p5 itself; only the touch host lays out the panel.
-#[cfg(target_os = "android")]
 pub const OPTION_GAP: f32 = 2.;
 pub const CHECK: f32 = 14.;
 pub const CHECK_GAP: f32 = 8.;
