@@ -42,6 +42,8 @@ pub struct Chat {
     pub workspace: String,
     /// An opaque, service-local ID distinguishes folders with the same name.
     pub project: Uuid,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     pub running: bool,
     pub pending: usize,
     pub updated_at_ms: u64,
@@ -61,6 +63,11 @@ pub struct State {
     /// Latest provider sample from the active root run, not a completed turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_usage: Option<TurnInfo>,
+    /// Full session counters; absent on older Desktop/Core versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<TurnInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<Quota>,
     pub messages: Vec<Message>,
@@ -250,6 +257,18 @@ impl Message {
             && member(self)
             && member(next)
     }
+}
+
+/// Only requests with a measured cache counter contribute to `input`.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct CacheStats {
+    pub requests: u64,
+    pub input: u64,
+    pub hits: u64,
+    pub unmeasured: u64,
+    pub mean: Option<f64>,
+    pub recent: Option<f64>,
+    pub last: Option<f64>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

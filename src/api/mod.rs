@@ -454,6 +454,10 @@ impl Api {
         )
     }
 
+    pub(crate) fn usage_summary<T: DeserializeOwned>(&self, dir: &Path) -> Result<T> {
+        self.get("/usage/summary", Some(dir))
+    }
+
     pub fn context_usage(&self, session_dir: &Path) -> Result<ContextSnapshot> {
         // Older servers ignore the view query. Both response shapes have the
         // same latest_usage field, so a retry or capability probe is unnecessary.
