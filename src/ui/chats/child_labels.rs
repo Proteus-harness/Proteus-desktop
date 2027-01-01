@@ -5,7 +5,26 @@ use crate::transcript::{
     Change, Entry,
     subagent::{is_task, status, task_caption, task_link},
 };
-use proteus_contracts::app_protocol::AppSubagentSession;
+use proteus_contracts::app_protocol::{AppSubagentSession, AppTranscriptTool};
+
+mod saved;
+pub(super) use saved::ChildReads;
+
+const UNNAMED: &str = "Субагент №";
+
+// A follow-up message contains new instructions, not a rename. The target
+// is the original logical name, even if the spawn has left the live window.
+fn task_title(tool: &AppTranscriptTool) -> (&str, Option<&str>) {
+    let (role, title) = task_caption(tool);
+    if tool.metadata["tool"] == "followup_task" {
+        let name = crate::transcript::tool_args(tool)["target"]
+            .as_str()
+            .map(|s| s.strip_prefix("/root/").unwrap_or(s));
+        ("Субагент", name)
+    } else {
+        (role, title)
+    }
+}
 
 #[derive(Default, PartialEq)]
 pub(super) struct ChildLabels {
@@ -25,6 +44,13 @@ struct Label {
 fn caption(text: &str) -> Option<&str> {
     match format::title_excerpt(text) {
         "" | crate::sessions::UNTITLED_SESSION | "Субагент" => None,
+        title
+            if title
+                .strip_prefix(UNNAMED)
+                .is_some_and(|n| n.parse::<usize>().is_ok()) =>
+        {
+            None
+        }
         title => Some(title),
     }
 }
@@ -60,7 +86,7 @@ impl ChildLabels {
                 && let Some((_, binding)) = task_link(tool)
             {
                 // A recorded spawn or followup only acknowledges the call.
-                let (role, name) = task_caption(tool);
+                let (role, name) = task_title(tool);
                 children.offer(&binding, role, name, "unknown");
             }
         }
@@ -162,19 +188,14 @@ impl Workspace {
                 change: Change::Spliced { .. },
                 ..
             } => {}
-            ChatEvent::SessionEntriesChanged {
-                change: Change::Updated(index),
-                ..
-            } => {
-                if !chat
-                    .read(cx)
-                    .session
-                    .transcript
-                    .entries()
-                    .get(*index)
-                    .and_then(|row| row.tool.as_deref())
-                    .is_some_and(is_task)
-                {
+            ChatEvent::SessionEntriesChanged { change, .. } => {
+                let entries = chat.read(cx).session.transcript.entries();
+                let row = match *change {
+                    Change::Updated(index) => entries.get(index),
+                    Change::Pushed => entries.last(),
+                    _ => None,
+                };
+                if !row.is_some_and(|row| row.tool.as_deref().is_some_and(is_task)) {
                     return;
                 }
             }
@@ -208,10 +229,17 @@ impl Workspace {
     // refresh without promoting an automatic label to a manual rename.
     pub(super) fn retain_child_titles(&self, incoming: &mut [AppSessionSummary]) {
         let mut blank = HashMap::new();
-        for row in incoming {
-            if row.parent_session_id.is_some() && row.preview.as_deref().and_then(caption).is_none()
-            {
-                row.preview = Some("Субагент".into());
+        // /sessions returns newest first. Number in creation order, before
+        // any filtering, reordering, or archive grouping in the sidebar.
+        let mut numbers = HashMap::<_, usize>::new();
+        for row in incoming.iter_mut().rev() {
+            let Some(parent) = row.parent_session_id else {
+                continue;
+            };
+            let number = numbers.entry(parent).or_default();
+            *number += 1;
+            if row.preview.as_deref().and_then(caption).is_none() {
+                row.preview = Some(format!("{UNNAMED}{number}"));
                 blank.insert(row.session_id, row);
             }
         }
@@ -223,10 +251,13 @@ impl Workspace {
                 && let Some(row) = blank.get_mut(&id)
                 && old.key.proteus_dir().map(Path::as_os_str) == Some(row.session_dir.as_os_str())
                 && let Some(title) = old.preview.as_deref().and_then(caption)
-                && !old
-                    .parent
-                    .as_ref()
-                    .is_some_and(|parent| self.chats.contains_key(&parent.tab_id()))
+                // A page can slide out of an *open* parent's transcript too.
+                // Let the current card replace the old title only when it
+                // actually has a name (a role alone isn't a rename).
+                && !old.parent.as_ref()
+                    .and_then(|parent| self.chats.get(&parent.tab_id()))
+                    .and_then(|open| open.children.get(old))
+                    .is_some_and(|label| label.named)
             {
                 row.preview = Some(title.to_owned());
             }
@@ -260,7 +291,9 @@ fn fill_child_titles_in<'a>(
     for index in 0..sessions.len() {
         let row = &sessions[index];
         let Some(parent) = &row.parent else { continue };
-        let Some(label) = label_for(parent, row) else { continue };
+        let Some(label) = label_for(parent, row) else {
+            continue;
+        };
         // Replace our own role fallback when a late task caption arrives,
         // not a real catalog preview. Manual names stay in SessionMarks.
         let preview = row.preview.as_deref().unwrap_or_default();
@@ -316,6 +349,49 @@ mod tests {
             "subagent":{"role":"editor", "description":name, "status":state, "tools":[],
                 "child_thread_id":"logical", "session":{"session_id":Uuid::from_u128(2), "session_dir":"/synthetic/2"}}
         })).unwrap()
+    }
+
+    #[::core::prelude::v1::test]
+    fn continuation_keeps_the_target_not_the_instructions() {
+        let mut followup = task().tool.unwrap();
+        followup.metadata["tool"] = json!("followup_task");
+        for target in ["/root/check_layout", "check_layout"] {
+            followup.effective_args = Some(json!({"target":target,"message":"private body"}));
+            assert_eq!(task_title(&followup).1, Some("check_layout"));
+        }
+        followup.effective_args = Some(json!({"message":"private body"}));
+        assert_eq!(task_title(&followup).1, None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn older_parent_page_recovers_titles_only_from_the_exact_binding() {
+        let id = Uuid::from_u128(2);
+        let mut children = HashMap::from([(id, PathBuf::from("/synthetic/2"))]);
+        let page = |start, message| AppTranscriptPage {
+            revision: "a".into(),
+            start,
+            total: 2,
+            messages: vec![message],
+            base: None,
+        };
+        let first = page(1, card("running", None));
+        let (names, complete) = saved::scan(&children, Some(first.clone()), |cursor| {
+            assert_eq!((cursor.revision.as_str(), cursor.before), ("a", 1));
+            Some(page(0, task()))
+        });
+        assert!(complete);
+        assert_eq!(names[&id], "Проверка кэша");
+        for mut old in [page(0, task()), page(1, task())] {
+            if old.start == 0 {
+                old.revision = "b".into();
+            }
+            let (names, complete) =
+                saved::scan(&children, Some(first.clone()), |_| Some(old.clone()));
+            assert!(!complete && names.is_empty());
+        }
+        children.insert(id, "/synthetic/3".into());
+        let (names, complete) = saved::scan(&children, Some(first), |_| Some(page(0, task())));
+        assert!(complete && names.is_empty());
     }
 
     #[::core::prelude::v1::test]
@@ -387,6 +463,8 @@ mod tests {
                 let mut rows = catalog();
                 rows[1].preview = Some("Новая сессия".into());
                 ws.set_sessions(rows.clone(), cx);
+                assert_eq!(ws.sessions[1].preview.as_deref(), Some("Субагент №2"));
+                assert_eq!(ws.sessions[2].preview.as_deref(), Some("Субагент №1"));
                 let tab = ws.sessions[0].key.tab_id();
                 let key = ws.sessions[1].key.clone();
                 ws.spaces.select(&tab);
@@ -467,6 +545,12 @@ mod tests {
                 );
                 assert!(!ws.child_running(&ws.sessions[1], cx));
                 assert!(!ws.test_tab_busy(&document, cx));
+                chat.update(cx, |chat, _| {
+                    chat.session.transcript.replace_snapshot(vec![])
+                });
+                ws.on_chat_event(&tab, &chat, &ChatEvent::RunSettled, cx);
+                ws.set_sessions(rows.clone(), cx);
+                assert_eq!(ws.session_title_text(&key, cx), "Проверка кэша");
                 rows[1].preview = Some("Из каталога".into());
                 ws.set_sessions(rows, cx);
                 assert_eq!(ws.session_title_text(&key, cx), "Из каталога");

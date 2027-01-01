@@ -375,6 +375,7 @@ pub struct PopupMenu {
     scrollable: bool,
     external_scroll: bool,
     appearance: bool,
+    theme_item_radius: bool,
     /// Whether a scrollable menu opens scrolled to its checked item, as a
     /// picker opens on its current value. A context menu holds commands, where
     /// a check shows a toggle's state, so it opens on its first item instead,
@@ -435,6 +436,7 @@ impl PopupMenu {
             scrollable: false,
             external_scroll: false,
             appearance: true,
+            theme_item_radius: false,
             opens_on_checked_item: true,
             scroll_to_checked_frames: SCROLL_TO_CHECKED_FRAMES,
             scroll_handle: ScrollHandle::default(),
@@ -580,6 +582,13 @@ impl PopupMenu {
     /// item styling, and submenu appearance are unaffected.
     pub fn appearance(mut self, visible: bool) -> Self {
         self.appearance = visible;
+        self
+    }
+
+    /// Use the theme's full row radius for both mouse and keyboard highlights.
+    /// A host that supplies outer corner clearance need not inset it twice.
+    pub fn theme_item_radius(mut self) -> Self {
+        self.theme_item_radius = true;
         self
     }
 
@@ -1839,8 +1848,12 @@ impl Render for PopupMenu {
         let options = RenderOptions {
             has_left_icon,
             check_side: self.check_side,
-            // Rows sit the items list's `p_1` inside the popup's corners.
-            radius: concentric_radius(cx.theme().radius, rems(0.25).to_pixels(window.rem_size())),
+            radius: if self.theme_item_radius {
+                cx.theme().radius
+            } else {
+                // Native menus nest the items list's `p_1` inside the popover.
+                concentric_radius(cx.theme().radius, rems(0.25).to_pixels(window.rem_size()))
+            },
         };
 
         v_flex()

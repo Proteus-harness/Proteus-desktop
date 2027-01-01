@@ -236,6 +236,9 @@ impl Workspace {
                             cx.stop_propagation();
                             if branch_toggleable && this.session_list.search.is_empty() {
                                 this.session_list.toggle_branch(&branch, cx);
+                                if this.session_list.branches.contains(branch.as_ref()) {
+                                    this.restore_child_names(&branch, cx);
+                                }
                                 cx.notify();
                             }
                         })),

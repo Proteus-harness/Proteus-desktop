@@ -109,6 +109,7 @@ pub(super) struct SessionCatalogReceipt {
 
 #[derive(Default)]
 pub(super) struct SessionCatalogRead {
+    child_reads: child_labels::ChildReads,
     serial: u64,
     pending: Option<PendingCatalog>,
     // A metadata read belongs to the panel, not the currently focused chat.
